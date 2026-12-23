@@ -200,6 +200,8 @@ mod tests {
         git(&r, &["init", "-b", "master"]).unwrap();
         git(&r, &["config", "user.name", "t"]).unwrap();
         git(&r, &["config", "user.email", "t@example.com"]).unwrap();
+        // Windows runners turn line ends into CRLF, which is not what is tested here.
+        git(&r, &["config", "core.autocrlf", "false"]).unwrap();
         write(&r, "a.txt", "one\n");
         write(&r, "b.txt", "one\n");
         git(&r, &["add", "-A"]).unwrap();
