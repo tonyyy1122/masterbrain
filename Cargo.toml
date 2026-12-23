@@ -1,0 +1,50 @@
+[package]
+name = "masterbrain"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Send builds and VMware tests to your other computers, by free memory and CPU"
+license = "Apache-2.0"
+repository = "https://github.com/tonyyy1122/masterbrain"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+data-encoding = "2"
+flate2 = "1"
+globset = "0.4"
+ignore = "0.4"
+iroh = "1.7"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "0.9"
+zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_JobObjects",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+iroh = { version = "1.7", features = ["test-utils"] }
+
+[profile.release]
+strip = true
+lto = "thin"

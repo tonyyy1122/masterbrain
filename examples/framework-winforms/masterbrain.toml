@@ -1,0 +1,25 @@
+# A small Windows Forms program in the old project format: built with MSBuild on
+# a Windows machine, then tried out in a clean VMware VM.
+project = "winforms-demo"
+flow = ["build", "vmtest"]
+
+[tasks.build]
+kind = "build"
+needs = { memory_mb = 2048, cpus = 2, os = "windows" }
+timeout_minutes = 20
+outputs = ["bin/Release/**"]
+steps = [
+  { name = "restore", run = ["msbuild", "Demo.sln", "/t:Restore", "/p:RestorePackagesConfig=true", "/nologo"] },
+  { name = "build", run = ["msbuild", "Demo.sln", "/p:Configuration=Release", "/m", "/nr:false", "/nologo", "/v:minimal"] },
+]
+
+[tasks.vmtest]
+kind = "vmtest"
+timeout_minutes = 20
+steps = [
+  { name = "start the program", run = ['C:\masterbrain\app\Demo.exe', "--check"] },
+]
+
+[tasks.vmtest.vm]
+copy_in = [{ from = "bin/Release/**", to = "app" }]
+screenshot = true

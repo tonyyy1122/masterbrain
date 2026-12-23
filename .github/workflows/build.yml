@@ -1,0 +1,48 @@
+# Tests on real Windows, Mac and Linux machines, and makes trial builds to
+# download from the run's page. Nothing is released from here.
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: masterbrain-windows }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: masterbrain-mac }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: masterbrain-linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+        env:
+          MASTERBRAIN_LANG: en
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Add the Intel half (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          packaging/mac-app.sh target/aarch64-apple-darwin/release/masterbrain target/x86_64-apple-darwin/release/masterbrain
+      - name: Collect (Windows, Linux)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: mkdir -p dist && cp target/${{ matrix.target }}/release/masterbrain${{ runner.os == 'Windows' && '.exe' || '' }} dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          retention-days: 14
