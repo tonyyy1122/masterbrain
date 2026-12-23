@@ -17,7 +17,8 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: masterbrain-windows }
-          - { os: macos-latest, target: aarch64-apple-darwin, name: masterbrain-mac }
+          # Intel, because the Apple chip runners are often all taken. The app holds both.
+          - { os: macos-15-intel, target: x86_64-apple-darwin, name: masterbrain-mac }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: masterbrain-linux }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -31,11 +32,11 @@ jobs:
         env:
           MASTERBRAIN_LANG: en
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Add the Intel half (Mac)
+      - name: Add the Apple chip half (Mac)
         if: runner.os == 'macOS'
         run: |
-          rustup target add x86_64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
           packaging/mac-app.sh target/aarch64-apple-darwin/release/masterbrain target/x86_64-apple-darwin/release/masterbrain
       - name: Collect (Windows, Linux)
         if: runner.os != 'macOS'
