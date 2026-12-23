@@ -41,6 +41,23 @@ jobs:
         if: runner.os != 'macOS'
         shell: bash
         run: mkdir -p dist && cp target/${{ matrix.target }}/release/masterbrain${{ runner.os == 'Windows' && '.exe' || '' }} dist/
+      - name: Start and stop the finished program
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            ditto -x -k dist/*.zip try
+            program=$(find try -type f -path '*/Contents/MacOS/*')
+          else
+            program=$(ls dist/masterbrain*)
+          fi
+          "$program" --version
+          "$program" start
+          # A machine that is not set up yet says so.
+          "$program" machines 2>&1 | tee said.txt || true
+          grep -q "not set up yet" said.txt
+          "$program" stop
+        env:
+          MASTERBRAIN_LANG: en
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

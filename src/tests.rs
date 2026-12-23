@@ -579,6 +579,7 @@ async fn builds_a_real_framework_project() {
     if !host.view().await.machines[0].resources.tools.contains_key("msbuild")
         && crate::sys::Sampler::new().read(&Default::default(), std::path::Path::new("C:\\")).tools.get("msbuild").is_none()
     {
+        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "this runner should have it");
         eprintln!("skipped: no MSBuild here");
         return;
     }
@@ -613,6 +614,7 @@ async fn builds_a_real_framework_project() {
 #[tokio::test(flavor = "multi_thread")]
 async fn builds_a_real_dotnet_project() -> Result<()> {
     if crate::sys::which("dotnet").is_none() {
+        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "this runner should have it");
         eprintln!("skipped: no dotnet here");
         return Ok(());
     }
