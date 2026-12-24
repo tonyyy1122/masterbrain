@@ -1,49 +1,100 @@
 # masterbrain
 
-[中文](README.md)
+**Your laptop is out of memory. Your other computers aren't.**
 
-Your laptop is out of memory. Your other computers aren't. masterbrain sends builds and VMware tests to your own other computers, choosing one by free memory and CPU, and shows you how each is going. Ask for it in Claude Desktop or Claude Code.
+[中文](README.md) · [Install](docs/install.en.md) · [Security](docs/security.en.md) · [Contributing](CONTRIBUTING.md)
 
-> This is a trial version (0.4). Its automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware, so try it on something unimportant first. After 0.2 nothing has to be paired again; after 0.1 it does. See the [installation guide](docs/install.en.md#updating).
+[![build](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+Tell Claude “build this with masterbrain”, and the build runs on another computer you own: one that is on, has the right tools, and has enough free memory and CPU. The same goes for tests in a clean VMware machine. Your laptop stays free for the editor and the AI session.
+
+![You and Claude on the laptop send a job to the host, a computer that stays on. The host picks a computer with room, which builds or tests, and the results come back to the laptop.](docs/how-it-works.en.svg)
+
+> **Trial version (0.4).** There is no ready-made download yet, so for now you [build it from source](#get-started). The automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware. Try it on something unimportant first.
+
+## How it works
+
+1. **Install one program on each computer.** One that stays on is the *host*. The others join it with a one-time code. No account and no router settings, at home, at the office, or both.
+2. **Choose what each computer may do.** You tick it on that computer. Everything starts off.
+3. **Add a project.** .NET projects are recognised, and a `masterbrain.toml` is proposed for you to look over.
+4. **Ask Claude, or use the page or the command line.** The host picks a computer with room. If none has room, the job waits, and you see why for each computer.
+5. **Approve the exact commands** the first time they run, and again whenever they change.
+6. **Get the results.** Progress, errors and finished files come back to your laptop. Once builds and tests pass, merging is one press, and it is yours to make.
 
 ## What it does
 
-- **Places work by memory.** Each computer is used up to 70% of its total memory and CPU unless you change it, counting the system, other programs and running VMs. A job that would go past that goes elsewhere or waits, and you see why for each computer.
-- **Builds .NET.** Both `dotnet` and the MSBuild that older .NET Framework projects need. A project that only builds on Windows is never sent to a Mac.
-- **Tests in a clean VMware VM.** Revert to a snapshot, copy files in, run, take a picture, turn off. Only VMs you marked for testing are touched.
-- **One branch per task.** Several goals can go on at once without overwriting each other. When builds and tests pass, you press merge; on a conflict it stops.
-- **Development elsewhere.** A Claude Code session on another computer can write the code, which is then built and tested.
-- **Home and office together.** One program to install, no router settings and no account.
-- **Update every computer with one press.** Each checks the signature itself, lets its work finish, and goes back to the old version if the new one does not work.
-- **Set up the host with only a phone.** Scan a code with an authenticator app and take a picture there; at home, six digits make your laptop an owner device.
+- **Goes by memory.** A computer is filled up to 70% of its memory and CPU unless you change it, counting the system, your other programs and running VMs.
+- **Knows .NET.** Both `dotnet` and the MSBuild that older .NET Framework projects need. A project that only builds on Windows is never sent to a Mac.
+- **Tests in a clean VM.** Revert a VMware VM to its snapshot, copy the build in, run it, take a picture, turn it off. Only VMs you marked for testing are touched.
+- **Keeps tasks apart.** Each has its own git branch, so several can go on at once. On a conflict, merging stops.
+- **Can write code elsewhere too.** A Claude Code session on another computer can make the change, which is then built and tested.
+- **Can be set up with only a phone.** Scan a code at the host with an authenticator app, and add your laptop later from home.
 
-## Install
+## Get started
 
-See the [installation guide](docs/install.en.md).
+With [Rust](https://rustup.rs) 1.91 or newer, and the C compiler for your system (on Windows, the Visual Studio C++ build tools):
+
+```
+git clone https://github.com/tonyyy1122/masterbrain
+cd masterbrain
+cargo build --release
+```
+
+The finished program is `target/release/masterbrain` (`masterbrain.exe` on Windows). Open it and its page appears in your browser. Build it once for each kind of system you have, and copy it to the others of that kind.
+
+From there, follow the [installation guide](docs/install.en.md): set up the host, add computers, add a project, connect Claude Desktop or Claude Code. It also covers ChatGPT desktop and Codex.
+
+A task is a few lines of `masterbrain.toml`:
+
+```toml
+project = "winforms-demo"
+flow = ["build"]
+
+[tasks.build]
+kind = "build"
+needs = { memory_mb = 2048, cpus = 2, os = "windows" }
+outputs = ["bin/Release/**"]
+steps = [
+  { name = "build", run = ["msbuild", "Demo.sln", "/p:Configuration=Release"] },
+]
+```
+
+The [example project](examples/framework-winforms) also has a VMware test.
+
+## Is it for you?
+
+**Probably**, if you work on a laptop, have other computers standing idle, and your builds or VMs no longer fit next to your AI session. Windows and .NET are what it knows best.
+
+**Probably not**, if:
+
+- **you have one Linux machine to run things on.** Plain SSH is simpler.
+- **you want one build spread over many computers.** masterbrain sends each job to a single computer as a whole.
+- **you need a GPU.** It looks at memory and CPU only.
+
+## What to know before you try it
+
+- **Not proven in daily use.** The VMware and Claude Code session tests use stand-ins for those programs. Builds with real `dotnet` and real MSBuild do run in the automatic tests.
+- **Other languages are up to you.** `masterbrain.toml` takes any build command, but only .NET is recognised by itself and built for real in the tests.
+- **VM tests need Windows inside the VM.**
+- **Not signed.** Windows and macOS warn when you first open it.
+- **Updating every computer with one press** is built and tested, but starts working only with the first public version.
+- **Linux** is built and tested automatically, but the installation guide covers only Windows and Mac.
 
 ## Security
 
-- Every computer has its own key. One that was never paired does not get a single request read.
-- A pairing code works once, for 10 minutes, and you compare a number and agree on both computers.
-- Joining by phone takes both the picture from the host and the digits on the phone. It closes after 10 wrong tries, and by itself once the first laptop is in.
-- Traffic is encrypted from end to end. A relay learns which two computers talk and how much, not what.
-- Nothing runs arbitrary commands. You approve each task's exact commands before its first run, and again after any change.
-- Approvals are signed by your owner devices, and each computer checks that itself before it does anything.
-- What a computer may do is ticked on that computer, and everything starts off.
-- `.env` files, keys, certificates and database backups are not sent, and passwords in output are blanked.
-- The page opens on the computer itself only; other web pages and people on the network cannot reach it.
-- A computer can be removed at any time and is cut off at once.
+A program that runs things on your other computers deserves some suspicion. In short:
 
-Read about what this does not stop in [security](docs/security.en.md).
+- **Only paired computers get in,** each with its own key. Traffic is encrypted from end to end, also when it passes through a relay.
+- **Nothing runs that you have not approved.** Approvals are signed, and each computer checks them itself instead of trusting the host.
+- **The tools given to the AI cannot approve, pair or merge,** and none of them runs arbitrary commands on your computers.
+- **Secrets stay home.** `.env` files, keys, certificates and database backups are not sent unless you say so.
 
-## Build from source
+There has been no independent audit. What it does not stop is written down too: please read [security](docs/security.en.md) before you rely on it.
 
-With Rust 1.91 or newer:
+## Help and feedback
 
-```
-cargo build --release
-cargo test
-```
+Tried it on real computers? That is the most useful thing you can tell us, whether it worked or not: [open an issue](https://github.com/tonyyy1122/masterbrain/issues/new/choose). To change something, see [contributing](CONTRIBUTING.md). For a security problem, see [this first](SECURITY.md).
 
 ## Licence
 

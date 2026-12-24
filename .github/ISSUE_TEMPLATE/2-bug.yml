@@ -1,0 +1,41 @@
+name: Something is wrong / 出了问题
+description: It does not do what it should. / 它没有照应该的方式运作。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Leave out pairing codes, the host's 8 lines of digits, QR codes, passwords and private code.
+        issue 是公开的。不要贴配对码、主机的 8 行数字、QR 码、密码和不能公开的程式码。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect? / 发生了什么？你原本预期什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again / 怎么重现
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / 版本
+      description: From `masterbrain --version`. / 用 `masterbrain --version` 查看。
+    validations:
+      required: true
+  - type: textarea
+    id: systems
+    attributes:
+      label: Systems / 系统
+      description: The computer it happened on, and the host. / 出问题的那台，还有主机。
+      placeholder: "PC: Windows 11, host: macOS 26 (Apple chip)"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Message or log / 讯息或记录
+      description: The lines that matter, after checking them for anything private. / 只贴相关的几行，先看过有没有不能公开的内容。
+      render: text

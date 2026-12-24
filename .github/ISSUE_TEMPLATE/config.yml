@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem / 安全问题
+    url: https://github.com/tonyyy1122/masterbrain/blob/main/SECURITY.md
+    about: Read this first, and leave the details out of a public issue. / 请先看这里，不要在公开的 issue 里写细节。
