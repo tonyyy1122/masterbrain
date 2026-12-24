@@ -92,6 +92,20 @@ Before relying on it for daily work, run your own: `iroh-relay`, from the iroh p
 
 ## Updating
 
+### From 0.4 on
+
+1. When there is a new version, an owner device's page shows what changed and which computers it is for.
+2. Press **Update all**. Each computer downloads it, checks its signature, and changes over once its work is done. The host goes after the others, and the computer in front of you goes last.
+3. When that one changes over, the page loses its connection. Open masterbrain again.
+
+- **Computers that are off** update by themselves if they connect within 30 days. After that, press **Update all** again.
+- **Where it does not work,** the old version comes back by itself and the page says why. Press **Try again** once that is dealt with.
+- **To keep a computer as it is,** untick **Change to a new version here once I agree to it on an owner device** on its own page.
+- **On a Mac,** the system may ask again to find devices on local networks; press **Allow**. If nobody is there, it goes over the relay until then.
+- **The file you first downloaded** does not bring the old version back when you open it.
+
+0.4 itself still has to be put on every computer by hand.
+
 ### From 0.2
 
 Put the new version in place and open it. Nothing has to be paired or approved again. 0.2 and 0.3 work together; only setting up by phone needs 0.3 on both the host and the laptop.

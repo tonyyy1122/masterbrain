@@ -50,7 +50,33 @@ What to know:
 - While it is open, the authenticator's key is kept on the host, protected in the same way as the host's own key.
 - SPAKE2 comes from RustCrypto's `spake2`, which according to its authors has had no independent audit. Should it have a flaw, an attacker would still need the picture first.
 
+## New versions
+
+A computer changes to a new version only if both of these are right, and it checks them itself:
+
+1. **You want it:** an owner device signed “go to version X” after you pressed **Update all**. A yes counts for 30 days.
+2. **The publisher made it:** the version and the hash of its file are signed with the publishing key. Its public half is built into masterbrain. The key itself is on no computer and not on GitHub: the publisher keeps it as a line of text and pastes it in to sign.
+
+So these alone are not enough:
+
+- **The download page or the publisher's GitHub account.** Whoever takes it over can put other files there, but they carry no good signature.
+- **The host.** It passes your decision on. It can hold it back, but not make one up or bring an old one back.
+- **The publishing key.** Whoever steals it also has to get a file onto the download page and you to agree to it.
+
+And:
+
+- It never goes back to an older version, however well signed.
+- Only the signed file is started, and only after its hash was checked.
+- Each computer can turn updates off on its own page.
+- If the new version does not start, or cannot connect where the old one could, the old one is put back.
+
+**What looking gives away:** owner devices ask GitHub for one small file every 6 hours. It is the same request from everyone, with no name, number, version or project in it. GitHub sees your network address, as with any web page. It stops when you turn updates off on that computer. Nothing is counted.
+
 ## What it does not stop
+
+- **A bad version that you agree to and that the publisher signed.** Signatures say who made it, not that it is good. Someone who controls the source code before it is signed gets past them.
+- **Someone who has both the publishing key and an owner device.** They can put any program on every computer that takes updates, also those that you allow no work.
+- **A new version that connects but is broken in some other way.** It is not noticed by itself. The way out is a newer version with the fault mended.
 
 - **Someone who breaks into a host that may still approve.** Its key can approve anything. Take approving away from it to avoid this.
 - **Someone who breaks into a host that may not approve.** They cannot make other computers run anything new. They can still see the code and results that pass through, delay or cancel work, run work from the last 7 days again, and keep from the others that a computer was removed, an approval taken back, or the host itself may no longer approve.
@@ -97,6 +123,8 @@ Only the newer way of connecting is used (version 3 of iroh's relay protocol). W
 `audit.log` on the host records who paired, approved and sent what, where it ran and how it ended. See it with `masterbrain audit`. It lives on the host, so it proves nothing once someone has broken into the host.
 
 ## Updating
+
+0.4 adds updates by themselves. It works together with 0.2 and 0.3, but those have to be brought to 0.4 by hand once.
 
 0.3 adds joining by phone. All other checks are those of 0.2; the two work together, and nothing has to be paired again.
 
