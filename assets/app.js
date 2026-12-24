@@ -268,12 +268,13 @@ function phone() {
       p(T("3. 用手机拍下这 8 行数字，这是主机的身份码。", "3. Take a picture of these 8 lines. They are the host’s code.")),
       el("div", { class: "lines" }, wizard.lines.join("\n")),
       wizard.relay && p(T("也拍下中转点地址：", "And of the relay address: "), el("b", {}, wizard.relay)),
-      dim(T("照片不要传给别人。别人有照片还不能加入，但再拿到你手机上的数字就可以。笔电加好后可以删掉。", "Do not pass the picture on. It is not enough to get in, but together with the digits on your phone it is. Delete it once the laptop is in.")),
+      dim(T("照片不要传给别人。只有照片加入不了，但可以故意输错 10 次，把入口锁掉。笔电加好后可以删掉。", "Do not pass the picture on. It is not enough to get in, but someone who has it could type wrong digits until this is locked. Delete it once the laptop is in.")),
       p(T("离开之前看一下：", "Before you leave:")),
       el("ul", { class: "plain" },
         line(S.reachable, S.reachable ? T("从别的网络连得到这台主机", "This host can be reached from other networks") : T("现在从别的网络还连不到这台主机。请先看网络，等这里变成打勾再走。", "This host cannot be reached from other networks yet. Look at its network, and wait for a tick here before you leave.")),
         line(true, T("接着电源，盖子打开，屏幕锁定。不要登出。", "It is on power with the lid open, and the screen is locked. Do not sign out.")),
-        el("li", {}, el("label", { class: "check" }, auto, T("开机登录后自动执行", "Start when you sign in to this computer")))),
+        el("li", {}, el("label", { class: "check" }, auto, T("开机登录后自动执行", "Start when you sign in to this computer"))),
+        line(false, T("如果它重新开机，要有人登录一次才会再连上。", "If it restarts, someone has to sign in once before it can be reached again."))),
       p(T("回家后：在笔电打开 masterbrain，在“加入主机”贴上这 8 行数字，再输入手机上的 6 位数。", "At home: open masterbrain on the laptop, paste these 8 lines under “Join a host”, and type the 6 digits on your phone.")),
       button(T("拍好了", "I have the picture"), () => { wizard = null; }, "main"));
   }
@@ -289,7 +290,7 @@ function phone() {
         !S.reachable && el("div", { class: "amber" }, T("现在从别的网络连不到这台主机。", "This host cannot be reached from other networks just now.")),
         el("div", { class: "row" },
           button(T("再看一次身份码", "Show the code again"), async () => { wizard = await ask("phone_code"); }),
-          careful(T("重新来过", "Start over"), T("旧的照片和 Authenticator 里的那一笔会失效。", "The old picture and the entry in the authenticator stop working."), async () => { wizard = await ask("phone_start"); }),
+          careful(T("重新来过", "Start over"), T("新的确认之后，旧的照片和 Authenticator 里的那一笔就失效。", "Once the new one is confirmed, the old picture and the entry in the authenticator stop working."), async () => { wizard = await ask("phone_start"); }),
           careful(T("关掉入口", "Close it"), T("照片会失效。", "The picture stops working."), () => ask("phone_close")))]
       : [p(T("笔电不在身边时用这个：现在用手机扫码、拍照，回家再用手机上的 6 位数把笔电加成管理装置。不用另外装 App，有 Authenticator 就行。", "For when the laptop is not here: scan and take a picture with your phone now, and at home use the 6 digits on the phone to make the laptop an owner device. All it needs is an authenticator app.")),
         said && dim(said), start(past ? T("重新开一次", "Open it again") : T("开始", "Start"), S.devices.length === 1 ? "main" : "")]);

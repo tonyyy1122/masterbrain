@@ -85,9 +85,9 @@ pub struct Hub {
     pub store: Store,
     ep: OnceLock<Endpoint>,
     inner: Mutex<Inner>,
-    /// Cuts the line instead of telling a laptop that it is in.
+    /// How often to cut the line instead of telling a laptop that it is in.
     #[cfg(test)]
-    pub lose_answer: std::sync::atomic::AtomicBool,
+    pub lose_answers: std::sync::atomic::AtomicU32,
 }
 
 fn new_id() -> String {
@@ -168,7 +168,7 @@ impl Hub {
                 phone,
             }),
             #[cfg(test)]
-            lose_answer: Default::default(),
+            lose_answers: Default::default(),
         };
         {
             let mut inner = hub.lock();
@@ -248,7 +248,8 @@ impl Hub {
         let n = inner.strangers.1;
         drop(inner);
         if n <= 5 {
-            self.audit(&short(id), action, detail);
+            // Part of it may be what the stranger sent.
+            self.audit(&short(id), action, detail.chars().take(120).collect::<String>());
         }
     }
 
@@ -258,21 +259,33 @@ impl Hub {
     pub async fn listen(self: Arc<Self>, ep: Endpoint) {
         let _ = self.ep.set(ep.clone());
         let slots = Arc::new(tokio::sync::Semaphore::new(64));
+        // Machines that are joining wait for a person. They must not keep out those that belong here.
+        let guests = Arc::new(tokio::sync::Semaphore::new(64));
         while let Some(incoming) = ep.accept().await {
             let Ok(slot) = slots.clone().try_acquire_owned() else {
                 incoming.refuse();
                 continue;
             };
-            let hub = self.clone();
-            tokio::spawn(async move { hub.greet(incoming, slot).await });
+            let (hub, guests) = (self.clone(), guests.clone());
+            tokio::spawn(async move { hub.greet(incoming, slot, guests).await });
         }
     }
 
-    async fn greet(self: Arc<Self>, incoming: Incoming, slot: tokio::sync::OwnedSemaphorePermit) {
+    async fn greet(self: Arc<Self>, incoming: Incoming, slot: tokio::sync::OwnedSemaphorePermit, guests: Arc<tokio::sync::Semaphore>) {
         let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await else { return };
         let id = conn.remote_id().to_string();
+        let mut slot = Some(slot);
+        let _guest = if conn.alpn() == ALPN_MAIN {
+            None
+        } else {
+            let Ok(g) = guests.try_acquire_owned() else {
+                conn.close(503u32.into(), b"busy");
+                return;
+            };
+            slot = None;
+            Some(g)
+        };
         if conn.alpn() == ALPN_PAIR {
-            // Keeps its slot, so waiting strangers are limited too.
             if let Err(e) = self.pair(&id, &conn).await {
                 self.audit_stranger(&id, "pair_refused", e.to_string());
                 conn.close(403u32.into(), b"refused");
@@ -392,16 +405,25 @@ impl Hub {
         let (mut tx, mut rx) = tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await??;
         let hello: PhoneHello = tokio::time::timeout(Duration::from_secs(10), read_small(&mut rx)).await??;
         // Whoever does not know the code's secret is sent away here, and uses up no tries.
-        let greeting = self.lock().phone.greet(&hello.gate, id, &self.name, now())?;
+        let greeting = {
+            let mut inner = self.lock();
+            let owner = inner.rules.owner(id);
+            inner.phone.greet(&hello.gate, id, owner, &self.name, now())?
+        };
         let (say, over) = match greeting {
             Greeting::Ready(say) => (say, false),
             Greeting::Over(say) => (say, true),
             Greeting::Again { index, proof } => (self.phone_in(index, proof), true),
         };
+        #[cfg(test)]
+        self.lose(&say)?;
         write_msg(&mut tx, &say).await?;
         tx.finish()?;
         // The person now looks at the phone and types.
-        while !over {
+        loop {
+            if over {
+                break;
+            }
             let Ok(next) = tokio::time::timeout(Duration::from_secs(15 * 60), conn.accept_bi()).await else { break };
             let Ok((mut tx, mut rx)) = next else { return Ok(()) };
             let t: PhoneTry = tokio::time::timeout(Duration::from_secs(10), read_small(&mut rx)).await??;
@@ -410,10 +432,7 @@ impl Hub {
             let proofs: Vec<String> = tokio::time::timeout(Duration::from_secs(20), read_small(&mut rx)).await??;
             let say = self.phone_judge(id, &t, &attempt, &proofs)?;
             #[cfg(test)]
-            if self.lose_answer.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                conn.close(0u32.into(), b"lost");
-                return Ok(());
-            }
+            self.lose(&say)?;
             write_msg(&mut tx, &say).await?;
             tx.finish()?;
             if !matches!(say, PhoneSay::Wrong { .. }) {
@@ -424,10 +443,18 @@ impl Hub {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn lose(&self, say: &PhoneSay) -> Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let lose = matches!(say, PhoneSay::In { .. }) && self.lose_answers.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok();
+        ensure!(!lose, "lost");
+        Ok(())
+    }
+
     /// All in one go, so that two laptops cannot both be the first.
     fn phone_judge(&self, id: &str, t: &PhoneTry, attempt: &crate::phone::Try, proofs: &[String]) -> Result<PhoneSay> {
         let mut inner = self.lock();
-        let Some(index) = inner.phone.judge(attempt, proofs, now())? else {
+        let Some(index) = inner.phone.judge(attempt, id, proofs, now())? else {
             let say = inner.phone.wrong();
             drop(inner);
             let left = if let PhoneSay::Wrong { left, .. } = say { left } else { 0 };
@@ -439,9 +466,8 @@ impl Hub {
         let rule = inner.rules.write(&self.key, Change::Device { device })?;
         // This also closes the way in.
         ensure!(matches!(self.change(&mut inner, &self.id, &self.name, rule)?, Reply::Ok), "the rules have changed");
-        let proof = inner.phone.told(attempt, index)?;
         drop(inner);
-        Ok(self.phone_in(index, proof))
+        Ok(self.phone_in(index, attempt.proof(index)))
     }
 
     fn phone_in(&self, index: usize, proof: String) -> PhoneSay {
@@ -572,7 +598,11 @@ impl Hub {
                 }
                 // The phone is for the first owner device only, however that came in,
                 // and only while the host itself may decide.
-                let end = if d.id == self.id { (!d.owner).then_some((Why::Closed, None)) } else { d.owner.then_some((Why::Used, Some(&d))) };
+                let end = if d.id == self.id {
+                    (!d.owner).then_some((Why::Closed, None))
+                } else {
+                    (d.owner && !before.owner(&d.id)).then_some((Why::Used, Some(&d)))
+                };
                 if let Some((why, by)) = end {
                     inner.phone.close(why, by)?;
                 }

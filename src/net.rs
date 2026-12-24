@@ -42,7 +42,7 @@ pub async fn read_small<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin)) -
     read_up_to(r, 8 * 1024).await
 }
 
-async fn read_up_to<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin), max: u32) -> Result<T> {
+pub async fn read_up_to<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin), max: u32) -> Result<T> {
     let n = r.read_u32().await?;
     ensure!(n <= max, "message too large");
     // Grow with what really arrives rather than trust the length.

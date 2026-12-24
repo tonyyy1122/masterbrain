@@ -6,7 +6,7 @@ use crate::config::{Config, Home, Role, TestVm, read_json, write_json, write_pri
 use crate::git::{self, Merge, Place};
 use crate::hub::Hub;
 use crate::net::{self, Code, Link, Setup, same_text};
-use crate::phone::{self, Answer, Caller, Joined};
+use crate::phone::{self, Answer, Caller, Joined, Reached};
 use crate::project::{self, FILE, Project};
 use crate::proto::*;
 use crate::trust::{Rules, Trust, approval_key, files_hash};
@@ -568,13 +568,19 @@ impl Daemon {
         let joined = self.by_phone(&ep, at, secret, &config.name).await;
         ep.close().await;
         let Joined { host_name, addr, rules } = joined?;
-        self.settle(&host_name, rules, config.name, relay, addr).await
+        let out = self.settle(&host_name, rules, config.name, relay, addr).await?;
+        phone::forget_sent(&self.home);
+        Ok(out)
     }
 
     async fn by_phone(&self, ep: &iroh::Endpoint, at: HostAddr, secret: [u8; 8], name: &str) -> Result<Joined> {
         let (send, mut digits) = tokio::sync::mpsc::channel(1);
-        let (mut caller, left, time) = Caller::reach(ep, at, secret, name).await?;
-        let ahead = |time: u64| time as i64 - now() as i64;
+        let (mut caller, reached) = Caller::reach(&self.home, ep, at, secret, name).await?;
+        let (left, time) = match reached {
+            Reached::Ready { left, time } => (left, time),
+            Reached::In(joined) => return Ok(*joined),
+        };
+        let ahead = |time: u64| i64::try_from(time).unwrap_or(i64::MAX).saturating_sub(now() as i64);
         let mut view = ByPhone { host: caller.host_name.clone(), left, busy: false, said: String::new(), ahead: ahead(time), digits: send };
         let show = |v: &ByPhone| {
             if let Some(j) = self.joining.lock().unwrap().as_mut() {
@@ -591,7 +597,10 @@ impl Daemon {
                     (view.left, view.ahead) = (left, ahead(time));
                     t!("数字不对或刚过期。请等下一组数字出现再输入。", "Those digits are wrong or have just run out. Wait for the next ones.")
                 }
-                Answer::Lost => t!("刚才断线了，请输入现在的 6 位数。", "The line was cut. Type the digits that show now."),
+                Answer::Lost { left } => {
+                    view.left = left;
+                    t!("刚才断线了，请输入现在的 6 位数。", "The line was cut. Type the digits that show now.")
+                }
             };
         }
     }

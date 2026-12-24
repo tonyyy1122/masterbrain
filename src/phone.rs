@@ -14,7 +14,8 @@
 //! digits, and after some days. It can only be opened at the host itself.
 
 use crate::config::{Home, read_json, write_json};
-use crate::net::{addr_of_text, read_small, same_text, write_msg};
+use crate::hub::clean_name;
+use crate::net::{addr_of_text, read_small, read_up_to, same_text, write_msg};
 use crate::proto::*;
 use crate::trust::{Rules, sha};
 use crate::{secret, t};
@@ -37,6 +38,8 @@ pub const TRIES: u32 = 10;
 const STEP: u64 = 30;
 /// The digits before, now and next, as clocks differ a little.
 const SETS: usize = 3;
+/// The host's list of rules at most, from a host that has not proven anything yet.
+const WHOLE_LIST: u32 = 4 * 1024 * 1024;
 
 // ---- The authenticator's digits (RFC 6238) ----
 
@@ -210,6 +213,19 @@ struct Open {
     after: u64,
     /// Owner devices there were already.
     owners: Vec<String>,
+    /// Set just before the rules change, so that stopping at any moment leaves
+    /// either nothing or all of it.
+    #[serde(default)]
+    granted: Option<Granted>,
+}
+
+/// The machine that had the right digits, and what it is told. Kept, in case the
+/// answer gets lost on the way: it can then ask again.
+#[derive(Clone, Serialize, Deserialize)]
+struct Granted {
+    by: String,
+    index: usize,
+    proof: String,
 }
 
 /// How it ended. Holds nothing that lets anyone in.
@@ -218,15 +234,11 @@ struct Past {
     gate: String,
     why: Why,
     at: u64,
-    /// The machine that came in, and what it was told, in case that got lost.
-    #[serde(default)]
-    by: String,
+    /// The machine that came in.
     #[serde(default)]
     name: String,
     #[serde(default)]
-    index: usize,
-    #[serde(default)]
-    proof: String,
+    granted: Option<Granted>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -247,6 +259,13 @@ pub struct Entry {
 pub struct Try {
     gate: String,
     runs: Vec<Proofs>,
+}
+
+impl Try {
+    /// What shows the laptop that the host knew the digits as well.
+    pub fn proof(&self, index: usize) -> String {
+        self.runs[index].host.clone()
+    }
 }
 
 const FILE: &str = "phone.json";
@@ -303,6 +322,7 @@ impl Entry {
             wrong: 0,
             after: used,
             owners: rules.members.values().filter(|m| m.owner).map(|m| m.id.clone()).collect(),
+            granted: None,
         });
         self.saved.past = None;
         self.save()?;
@@ -314,15 +334,18 @@ impl Entry {
     pub fn close(&mut self, why: Why, by: Option<&Device>) -> Result<()> {
         self.draft = None;
         let Some(o) = self.saved.open.take() else { return Ok(()) };
-        let (by, name) = by.map(|d| (d.id.clone(), d.name.clone())).unwrap_or_default();
-        self.saved.past = Some(Past { gate: o.gate, why, at: now(), by, name, index: 0, proof: String::new() });
+        let granted = o.granted.filter(|g| by.is_some_and(|d| d.id == g.by));
+        self.saved.past = Some(Past { gate: o.gate, why, at: now(), name: by.map(|d| d.name.clone()).unwrap_or_default(), granted });
         self.save()
     }
 
     fn expire(&mut self, now: u64) {
-        if self.saved.open.as_ref().is_some_and(|o| o.until <= now)
-            && let Err(e) = self.close(Why::Expired, None)
-        {
+        let why = match &self.saved.open {
+            Some(o) if o.wrong >= TRIES => Why::Locked,
+            Some(o) if o.until <= now => Why::Expired,
+            _ => return,
+        };
+        if let Err(e) = self.close(why, None) {
             eprintln!("{FILE}: {e:#}");
         }
     }
@@ -350,14 +373,15 @@ impl Entry {
 
     /// Answers a laptop that names a code. One that this host never made, or that
     /// is long gone, gets no answer.
-    pub fn greet(&mut self, gate: &str, who: &str, host_name: &str, now: u64) -> Result<Greeting> {
+    pub fn greet(&mut self, gate: &str, who: &str, owner: bool, host_name: &str, now: u64) -> Result<Greeting> {
         self.expire(now);
         if let Some(o) = self.saved.open.as_ref().filter(|o| same_text(&o.gate, gate)) {
             return Ok(Greeting::Ready(PhoneSay::Ready { host_name: host_name.into(), time: now, left: TRIES - o.wrong }));
         }
         let p = self.saved.past.as_ref().filter(|p| same_text(&p.gate, gate)).context("unknown code")?;
-        if p.by == who && !p.proof.is_empty() {
-            return Ok(Greeting::Again { index: p.index, proof: p.proof.clone() });
+        // Not once it has been removed again.
+        if let Some(g) = p.granted.as_ref().filter(|g| owner && g.by == who) {
+            return Ok(Greeting::Again { index: g.index, proof: g.proof.clone() });
         }
         Ok(Greeting::Over(PhoneSay::Closed { why: p.why, at: p.at, name: p.name.clone() }))
     }
@@ -382,26 +406,25 @@ impl Entry {
     /// Which set of digits the laptop had, if any. Every call uses up a try, and
     /// that is on disk before anything is compared, so neither many calls at once
     /// nor cutting the power gives more of them.
-    pub fn judge(&mut self, t: &Try, proofs: &[String], now: u64) -> Result<Option<usize>> {
+    ///
+    /// If they were right, the caller lets `who` in next.
+    pub fn judge(&mut self, t: &Try, who: &str, proofs: &[String], now: u64) -> Result<Option<usize>> {
         self.expire(now);
         let o = self.saved.open.as_mut().filter(|o| o.gate == t.gate && o.wrong < TRIES).context("not open")?;
         o.wrong += 1;
-        let last = o.wrong >= TRIES;
         self.save()?;
         let hit = t.runs.iter().zip(proofs).position(|(mine, theirs)| same_text(&mine.laptop, theirs));
-        if hit.is_none() && last {
-            self.close(Why::Locked, None)?;
+        match hit {
+            None => self.expire(now),
+            Some(index) => {
+                let proof = t.runs[index].host.clone();
+                if let Some(o) = &mut self.saved.open {
+                    o.granted = Some(Granted { by: who.into(), index, proof });
+                }
+                self.save()?;
+            }
         }
         Ok(hit)
-    }
-
-    /// Notes what the laptop is told, to tell it again if that gets lost.
-    pub fn told(&mut self, t: &Try, index: usize) -> Result<String> {
-        let p = self.saved.past.as_mut().filter(|p| p.gate == t.gate).context("not closed")?;
-        (p.index, p.proof) = (index, t.runs[index].host.clone());
-        let proof = p.proof.clone();
-        self.save()?;
-        Ok(proof)
     }
 
     /// Wrong digits, or closed because of them.
@@ -428,14 +451,38 @@ pub enum Greeting {
 
 /// A laptop on the line with a host, before it belongs to it.
 pub struct Caller<'a> {
+    home: &'a Home,
     ep: &'a Endpoint,
     host: HostAddr,
     secret: [u8; 8],
     name: String,
     conn: Connection,
     pub host_name: String,
-    /// The host's proofs for digits that were sent off, until there is an answer.
-    waiting: Vec<String>,
+    sent: Sent,
+}
+
+/// The host's proofs for every set of digits that was tried. On disk before the
+/// host can say yes, so that a laptop that stops at that moment is not left outside.
+#[derive(Default, Serialize, Deserialize)]
+struct Sent {
+    host: String,
+    proofs: Vec<Vec<String>>,
+}
+
+const SENT: &str = "phone-sent.json";
+
+/// Once this machine belongs to the host.
+pub fn forget_sent(home: &Home) {
+    let _ = std::fs::remove_file(home.path(SENT));
+}
+
+pub enum Reached {
+    Ready {
+        left: u32,
+        time: u64,
+    },
+    /// It had been let in before, and only had not heard of it.
+    In(Box<Joined>),
 }
 
 pub enum Answer {
@@ -445,8 +492,10 @@ pub enum Answer {
         /// The host's clock.
         time: u64,
     },
-    /// The line was cut before the host had judged anything.
-    Lost,
+    /// The line was cut before the host had said yes.
+    Lost {
+        left: u32,
+    },
 }
 
 pub struct Joined {
@@ -458,18 +507,17 @@ pub struct Joined {
 impl<'a> Caller<'a> {
     /// Reaches the host. Nothing about the digits is needed or sent yet, so if the
     /// host is asleep, no try is used up.
-    pub async fn reach(ep: &'a Endpoint, host: HostAddr, secret: [u8; 8], name: &str) -> Result<(Caller<'a>, u32, u64)> {
+    pub async fn reach(home: &'a Home, ep: &'a Endpoint, host: HostAddr, secret: [u8; 8], name: &str) -> Result<(Caller<'a>, Reached)> {
         let (conn, say) = Self::dial(ep, &host, &secret).await?;
-        match say {
-            PhoneSay::Ready { host_name, time, left } => {
-                let c = Caller { ep, host, secret, name: name.into(), conn, host_name, waiting: vec![] };
-                Ok((c, left, time))
-            }
-            PhoneSay::Closed { why, at, name } => bail!(closed(why, at, &name)),
-            PhoneSay::In { .. } => bail!(t!(
-                "主机已经加了这台电脑，但确认没有传到。请在主机的页面移除它，再重新开一次手机入口。",
-                "the host has added this computer, but its answer never arrived; remove it on the host's page and open setting up by phone again"
-            )),
+        let sent = read_json::<Sent>(&home.path(SENT)).ok().flatten().filter(|s| s.host == host.id);
+        let sent = sent.unwrap_or_else(|| Sent { host: host.id.clone(), proofs: vec![] });
+        let mut c = Caller { home, ep, host, secret, name: name.into(), conn, host_name: String::new(), sent };
+        if let PhoneSay::Ready { host_name, time, left } = say {
+            c.host_name = clean_name(&host_name);
+            return Ok((c, Reached::Ready { left, time }));
+        }
+        match c.judge(say)? {
+            Answer::In(j) => Ok((c, Reached::In(j))),
             _ => bail!("unexpected reply"),
         }
     }
@@ -485,7 +533,7 @@ impl<'a> Caller<'a> {
             let (mut tx, mut rx) = conn.open_bi().await?;
             write_msg(&mut tx, &PhoneHello { gate: gate(secret) }).await?;
             tx.finish()?;
-            anyhow::Ok(timeout(Duration::from_secs(30), crate::net::read_msg::<PhoneSay>(&mut rx)).await??)
+            anyhow::Ok(timeout(Duration::from_secs(30), read_up_to::<PhoneSay>(&mut rx, WHOLE_LIST)).await??)
         };
         match talk.await {
             Ok(say) => Ok((conn, say)),
@@ -507,7 +555,6 @@ impl<'a> Caller<'a> {
     }
 
     async fn exchange(&mut self, typed: &str) -> Result<PhoneSay> {
-        self.waiting.clear();
         let me = self.ep.id().to_string();
         let (mut tx, mut rx) = timeout(Duration::from_secs(10), self.conn.open_bi()).await??;
         let (keep, xs): (Vec<_>, Vec<_>) = (0..SETS).map(|_| begin(true, &self.secret, typed, &me, &self.host.id)).unzip();
@@ -518,10 +565,11 @@ impl<'a> Caller<'a> {
         };
         let runs = keep.into_iter().zip(&ys).map(|(k, y)| k.end(y)).collect::<Result<Vec<_>>>()?;
         let (mine, theirs): (Vec<_>, Vec<_>) = runs.into_iter().map(|p| (p.laptop, p.host)).unzip();
-        self.waiting = theirs;
+        self.sent.proofs.push(theirs);
+        write_json(&self.home.path(SENT), &self.sent)?;
         write_msg(&mut tx, &mine).await?;
         tx.finish()?;
-        Ok(timeout(Duration::from_secs(30), crate::net::read_msg(&mut rx)).await??)
+        timeout(Duration::from_secs(30), read_up_to(&mut rx, WHOLE_LIST)).await?
     }
 
     /// Asks again after the line was cut. If the host has let this machine in, it
@@ -531,9 +579,9 @@ impl<'a> Caller<'a> {
         for wait in [0, 2, 5, 10, 20] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             match Self::dial(self.ep, &self.host, &self.secret).await {
-                Ok((conn, PhoneSay::Ready { .. })) => {
+                Ok((conn, PhoneSay::Ready { left, .. })) => {
                     self.conn = conn;
-                    return Ok(Answer::Lost);
+                    return Ok(Answer::Lost { left });
                 }
                 Ok((conn, say)) => {
                     self.conn = conn;
@@ -549,17 +597,18 @@ impl<'a> Caller<'a> {
     fn judge(&self, say: PhoneSay) -> Result<Answer> {
         match say {
             PhoneSay::Wrong { left, time } => Ok(Answer::Wrong { left, time }),
-            PhoneSay::Closed { why, at, name } => bail!(closed(why, at, &name)),
+            PhoneSay::Closed { why, at, name } => bail!(closed(why, at, &clean_name(&name))),
             PhoneSay::In { index, proof, host_name, addr, rules } => {
                 let me = self.ep.id().to_string();
-                let rules = self.waiting.get(index).filter(|p| same_text(p, &proof)).and_then(|_| Rules::read(&rules).ok());
+                let known = self.sent.proofs.iter().any(|p| p.get(index).is_some_and(|p| same_text(p, &proof)));
+                let rules = known.then(|| Rules::read(&rules).ok()).flatten();
                 let rules = rules.filter(|r| r.host == self.host.id && r.owner(&me) && addr.id == self.host.id).with_context(|| {
                     t!(
                         "这台主机证明不了它认得你的手机，没有加入。请确认身份码是从你自己的主机拍的。",
                         "this host could not prove that it knows your phone, so this computer did not join. Check that the code is from your own host."
                     )
                 })?;
-                Ok(Answer::In(Box::new(Joined { host_name, addr, rules })))
+                Ok(Answer::In(Box::new(Joined { host_name: clean_name(&host_name), addr, rules })))
             }
             _ => bail!("unexpected reply"),
         }
@@ -687,7 +736,7 @@ pub mod tests {
             let (keep, xs): (Vec<_>, Vec<_>) = (0..SETS).map(|_| begin(true, secret, typed, LAPTOP, &self.id)).unzip();
             let (t, ys) = self.e.begin(&gate(&self.secret), LAPTOP, &self.id, &xs, now)?;
             let runs: Vec<Proofs> = keep.into_iter().zip(&ys).map(|(k, y)| k.end(y).unwrap()).collect();
-            let hit = self.e.judge(&t, &runs.iter().map(|r| r.laptop.clone()).collect::<Vec<_>>(), now)?;
+            let hit = self.e.judge(&t, LAPTOP, &runs.iter().map(|r| r.laptop.clone()).collect::<Vec<_>>(), now)?;
             if let Some(i) = hit {
                 assert_eq!(runs[i].host, t.runs[i].host, "the host proves it too");
             }
@@ -730,6 +779,26 @@ pub mod tests {
         assert!(!file.contains("\"key\"") && !file.contains("\"secret\""), "{file}");
     }
 
+    /// Killed between any two of its writes, the host still knows whom it let in.
+    #[test]
+    fn a_host_that_stops_half_way_does_not_forget_who_came_in() {
+        let mut h = Host::new();
+        let (now, secret, right, g) = (T0 + 3600, h.secret, app(&h.key, T0 + 3600), gate(&h.secret));
+        assert!(h.attempt(&right, &secret, now).unwrap().is_some());
+        // Before the rules changed: nobody is in, and it is still open.
+        h.e = Entry::load(&h.e.home, &h.rules).unwrap();
+        assert!(matches!(h.e.greet(&g, LAPTOP, false, "host", now).unwrap(), Greeting::Ready(_)));
+        assert!(h.attempt(&right, &secret, now).unwrap().is_some());
+        // After they changed, but before it was closed.
+        let d = Device { id: LAPTOP.into(), name: LAPTOP.into(), os: String::new(), owner: true, submit: true, work: true, paired: 0 };
+        h.rules.members.insert(LAPTOP.into(), d);
+        h.e = Entry::load(&h.e.home, &h.rules).unwrap();
+        assert!(matches!(h.e.greet(&g, LAPTOP, true, "host", now).unwrap(), Greeting::Again { .. }));
+        // Others, and that one after it was removed, are only told that it is over.
+        assert!(matches!(h.e.greet(&g, "other", true, "host", now).unwrap(), Greeting::Over(_)));
+        assert!(matches!(h.e.greet(&g, LAPTOP, false, "host", now).unwrap(), Greeting::Over(_)));
+    }
+
     #[test]
     fn tries_made_at_once_do_not_give_more_guesses() {
         let mut h = Host::new();
@@ -739,7 +808,7 @@ pub mod tests {
             let xs: Vec<_> = (0..SETS).map(|_| begin(true, &secret, "000000", LAPTOP, &h.id).1).collect();
             open.push(h.e.begin(&gate(&secret), LAPTOP, &h.id, &xs, now).unwrap().0);
         }
-        let judged = open.iter().filter(|t| h.e.judge(t, &["x".into(), "y".into(), "z".into()], now).is_ok()).count();
+        let judged = open.iter().filter(|t| h.e.judge(t, LAPTOP, &["x".into(), "y".into(), "z".into()], now).is_ok()).count();
         assert_eq!(judged as u32, TRIES);
     }
 
@@ -754,10 +823,10 @@ pub mod tests {
         let (old, rules) = (gate(&h.secret), h.rules.clone());
         let (_, key) = h.e.draft("host").unwrap();
         // Until the new one is confirmed, the old one stays.
-        assert!(h.e.greet(&old, LAPTOP, "host", T0).is_ok());
+        assert!(h.e.greet(&old, LAPTOP, false, "host", T0).is_ok());
         h.e.confirm(&app(&key, T0), &rules, T0).unwrap();
-        assert!(h.e.greet(&old, LAPTOP, "host", T0).is_err());
-        assert!(h.e.greet(&gate(&[0; 8]), LAPTOP, "host", T0).is_err());
+        assert!(h.e.greet(&old, LAPTOP, false, "host", T0).is_err());
+        assert!(h.e.greet(&gate(&[0; 8]), LAPTOP, false, "host", T0).is_err());
     }
 
     #[test]

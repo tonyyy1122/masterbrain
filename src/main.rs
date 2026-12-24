@@ -106,6 +106,9 @@ enum Command {
     /// Join a host with a pairing code, or with its 8 lines of digits and a phone
     Join {
         code: String,
+        /// The host's own relay, if it has one. A pairing code says so by itself
+        #[arg(long, default_value = "")]
+        relay: String,
     },
     /// Show paired computers
     Devices,
@@ -224,9 +227,9 @@ async fn run(command: Command) -> Result<()> {
             }
         }
         Command::Pair => pair(&home).await?,
-        Command::Join { code } => {
+        Command::Join { code, relay } => {
             start(&home).await?;
-            let ask = Ask::Join { code, name: String::new(), relay: String::new() };
+            let ask = Ask::Join { code, name: String::new(), relay };
             let join = daemon::call(&home, &ask);
             let confirm = async {
                 let check = loop {

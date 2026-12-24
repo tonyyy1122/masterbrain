@@ -18,6 +18,33 @@ Open the program again whenever you want the page back.
 
 On the host's page, press **Make it the host**.
 
+If the laptop is not with you, set it up with your phone as below. Otherwise go on to step 3.
+
+### With only a phone at the host
+
+The phone needs an authenticator app, such as Google's or Microsoft's.
+
+**At the host:**
+
+1. On the host's page, under **Set up with your phone, add the laptop from home**, press **Start**.
+2. Scan the QR code with the authenticator, type the 6 digits it shows into the host's page and press **Next**. Do not take a picture of the QR code.
+3. Take a picture of the 8 lines of digits and press **I have the picture**. They are the host's code.
+4. Wait for the tick at **This host can be reached from other networks**, and tick **Start when you sign in to this computer**. Leave it on power with the lid open and the screen locked.
+
+**At the laptop:**
+
+1. Open masterbrain, put the 8 lines under **Join a host** and press **Join**. You can type them from the picture, and are told which line has a mistake. Or press and hold the digits in the picture on the phone, copy them, and send them to the laptop.
+2. Type the 6 digits that the authenticator shows now and press **Join**. The laptop is now an owner device.
+3. Press **Take approving from the host**, as the page suggests.
+4. Delete the picture, and the digits you sent to the laptop.
+
+The code is good for 14 days and for one laptop. Add other computers from the laptop, as in step 3 below.
+
+- **The host cannot be reached:** it may be asleep or without a network. That does not count as a wrong try.
+- **After 10 wrong tries, when it has expired, or without the phone:** it has to be opened again at the host.
+- **The phone is lost before the laptop is in:** whoever finds it has to unlock it first. Go to the host soon, press **Close it**, and look through **Paired devices** for any that you do not recognise.
+- **The host uses a relay of its own:** its address is shown too. Take it down and enter it on the laptop under **Does the host use a relay of its own?**
+
 ## 3. Add the other computers
 
 1. On the host's page, press **Add a computer** and copy the code.
@@ -26,7 +53,7 @@ On the host's page, press **Make it the host**.
 
 Add the laptop you carry first, with **Agree, as an owner device**. From then on you can add computers from the laptop, with nobody at the host. Agree on the same computer that made the code.
 
-Once the laptop is in, find the host under **Paired devices** on its page and press **Take approving from the host**. Then nobody who breaks into the host can make the others run what you have not approved.
+Once the laptop is in, its page suggests taking approving away from the host. You can also find the host under **Paired devices** on its page and press **Take approving from the host** there. Then nobody who breaks into the host can make the others run what you have not approved.
 
 Other computers only do work. To send work from one of them, press **Let it send work too**.
 
@@ -63,9 +90,15 @@ Before relying on it for daily work, run your own: `iroh-relay`, from the iroh p
 - **Turn on FileVault,** in **System Settings**, **Privacy & Security**. The host stores the code that passes through it.
 - **If it asks to find devices on local networks,** press **Allow**, so that computers on the same network can connect directly.
 
-## Updating from 0.1
+## Updating
 
-The two versions cannot be mixed, and pairing and approving have to be done once more.
+### From 0.2
+
+Put the new version in place and open it. Nothing has to be paired or approved again. 0.2 and 0.3 work together; only setting up by phone needs 0.3 on both the host and the laptop.
+
+### From 0.1
+
+0.1 cannot be mixed with newer versions, and pairing and approving have to be done once more.
 
 1. Put the new version on every computer and open it there.
 2. The host stays the host. The others go back to the first screen.

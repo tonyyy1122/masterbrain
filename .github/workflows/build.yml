@@ -39,7 +39,7 @@ jobs:
       - name: Pair once over the public relays
         continue-on-error: true
         timeout-minutes: 5
-        run: cargo test --locked pairs_over_the_public_relays -- --ignored
+        run: cargo test --locked over_the_public_relays -- --ignored
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Add the Apple chip half (Mac)
         if: runner.os == 'macOS'
@@ -125,6 +125,35 @@ jobs:
           "$program" stop
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --locked
+
+  # Presses the buttons on the real pages in Chrome: sets a host up with "a phone"
+  # and adds a laptop. Reads the QR code and the picture with Apple's own library.
+  # Goes over relays that belong to someone else, so it only informs.
+  phone:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: macos-15-intel
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: masterbrain-mac
+          path: app
+      - run: |
+          ditto -x -k app/masterbrain-mac.zip app
+          swiftc -O .github/phone/read.swift -o read-picture
+          node --version
+          node .github/phone/page.mjs app/masterbrain.app/Contents/MacOS/masterbrain ./read-picture pictures
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: phone-pictures
+          path: pictures/*
+          retention-days: 14
 
   # Known holes in the libraries that this is built from.
   advisories:

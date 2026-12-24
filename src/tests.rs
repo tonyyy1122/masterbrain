@@ -847,7 +847,7 @@ async fn a_false_host_neither_takes_the_laptop_in_nor_learns_the_digits() {
     let e = laptop.by_phone(&swapped, &[&right]).await.unwrap_err().to_string();
     println!("{e}");
     assert_eq!(laptop.ask(Ask::State).await.unwrap()["role"], "new");
-    let seen = seen.lock().unwrap();
+    let seen = seen.lock().unwrap().clone();
     assert!(!seen.is_empty() && seen.iter().all(|s| !s.contains(&right)));
     // The real host was not touched.
     assert_eq!((host.devices().await.len(), &host.phone().await["open"]["left"]), (1, &json!(10)));
@@ -858,11 +858,42 @@ async fn a_cut_line_does_not_leave_the_laptop_outside() {
     let host = Node::host(&lan()).await;
     let laptop = host.elsewhere().await;
     let (picture, key) = with_a_phone(&host).await;
-    host.d.live_hub().await.lose_answer.store(true, std::sync::atomic::Ordering::Relaxed);
+    host.d.live_hub().await.lose_answers.store(1, std::sync::atomic::Ordering::Relaxed);
     laptop.by_phone(&picture, &[&fresh(&key).await]).await.unwrap();
     assert_eq!(laptop.view().await.machines.len(), 2);
+    assert!(!laptop.d.home.path("phone-sent.json").exists());
+}
 
-    // The host was off when the laptop first tried. That costs no try.
+/// The laptop itself stops at that moment. The next time, the picture is enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_laptop_that_stops_just_then_is_let_in_the_next_time() {
+    let host = Node::host(&lan()).await;
+    let laptop = host.elsewhere().await;
+    let (picture, key) = with_a_phone(&host).await;
+    let hub = host.d.live_hub().await;
+    hub.lose_answers.store(1000, std::sync::atomic::Ordering::Relaxed);
+    let (id, secret) = crate::phone::read_code(&picture).unwrap();
+    let ep = net::endpoint(crate::secret::machine_key(&laptop.d.home).unwrap(), &lan(), false).await.unwrap();
+    let at = HostAddr { id, relay: None, direct: laptop.d.setup.host_at.clone() };
+    let digits = fresh(&key).await;
+    let (mut caller, _) = crate::phone::Caller::reach(&laptop.d.home, &ep, at, secret, "laptop").await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(3), caller.attempt(&digits)).await.is_err());
+    drop(caller);
+    ep.close().await;
+    assert_eq!(hub.rules().members.len(), 2);
+    hub.lose_answers.store(0, std::sync::atomic::Ordering::Relaxed);
+    let again = Node { d: Daemon::with_setup(laptop.d.home.clone(), laptop.d.setup.clone()).unwrap(), dir: temp() };
+    again.by_phone(&picture, &[]).await.unwrap();
+    assert_eq!(again.view().await.machines.len(), 2);
+    // Once it has been removed, that picture shows it nothing any more.
+    host.ask(Ask::RemoveDevice { id: host.id_of("laptop").await }).await.unwrap();
+    again.ask(Ask::Leave).await.unwrap();
+    assert!(again.by_phone(&picture, &[]).await.is_err());
+}
+
+/// The host was off when the laptop first tried. That costs no try.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_is_asleep_costs_no_try() {
     let host = Node::host(&lan()).await;
     let laptop = host.elsewhere().await;
     let (picture, key) = with_a_phone(&host).await;
