@@ -31,7 +31,24 @@ The host only passes things on and hands them out. Before a computer does any wo
 
 When you fetch results or merge, your computer checks signatures too, and does not rely on the host saying that everything passed.
 
-A new computer learns from the pairing code which list to believe, so copy the code from one to the other yourself. The numbers on both have to match, and you confirm on both.
+A new computer that joins with a pairing code learns from it which list to believe, so copy the code from one to the other yourself. The numbers on both have to match, and you confirm on both.
+
+## Adding the first laptop with a phone
+
+Getting in takes two things: the picture from the host's screen, and the 6 digits of the authenticator on your phone.
+
+- **What is in the picture:** the host's public key and a random secret. Someone who only knows which machine the host is does not get to try digits at all.
+- **The digits are never sent.** Both sides prove to each other that they know the same ones (SPAKE2). If the code was swapped for that of another host, that host does not learn your digits, and the laptop does not join it.
+- **Guesses run out.** There are 10 wrong tries in all, also after a restart. Each compares 3 sets of digits at most, so someone with the picture has a chance of about 3 in 100,000.
+- **It closes by itself:** when another owner device has joined, after 10 wrong tries, after 14 days, or when the host may no longer approve. The authenticator's key is then deleted from the host. It can only be opened again at the host.
+- **The host is trusted at that moment.** It signs for the laptop, so it has to be allowed to approve. Someone who had broken into it could add owner devices anyway; this does not change that. Take approving away from the host once the laptop is in.
+
+What to know:
+
+- Someone who has both the picture and your unlocked phone can get in. Remove any owner device that you do not recognise at once.
+- Someone who has only the picture cannot get in, but can use up the 10 tries, and then you have to go to the host again.
+- While it is open, the authenticator's key is kept on the host, protected in the same way as the host's own key.
+- SPAKE2 comes from RustCrypto's `spake2`, which according to its authors has had no independent audit. Should it have a flaw, an attacker would still need the picture first.
 
 ## What it does not stop
 
@@ -79,9 +96,11 @@ Only the newer way of connecting is used (version 3 of iroh's relay protocol). W
 
 `audit.log` on the host records who paired, approved and sent what, where it ran and how it ended. See it with `masterbrain audit`. It lives on the host, so it proves nothing once someone has broken into the host.
 
-## From 0.1 to 0.2
+## Updating
 
-Pairing and approving work differently, and the two versions cannot be mixed. Every computer needs the new version, and has to be paired again; tasks have to be approved again. The steps are in the [install guide](install.en.md#updating-from-01).
+0.3 adds joining by phone. All other checks are those of 0.2; the two work together, and nothing has to be paired again.
+
+In 0.1, pairing and approving worked differently, and it cannot be mixed with newer versions. Every computer needs the new version, and has to be paired again; tasks have to be approved again. The steps are in the [install guide](install.en.md#updating).
 
 ## Reporting a problem
 

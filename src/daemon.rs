@@ -5,7 +5,8 @@ use crate::blobs::Store;
 use crate::config::{Config, Home, Role, TestVm, read_json, write_json, write_private};
 use crate::git::{self, Merge, Place};
 use crate::hub::Hub;
-use crate::net::{self, Code, Link, Setup};
+use crate::net::{self, Code, Link, Setup, same_text};
+use crate::phone::{self, Answer, Caller, Joined, Reached};
 use crate::project::{self, FILE, Project};
 use crate::proto::*;
 use crate::trust::{Rules, Trust, approval_key, files_hash};
@@ -39,6 +40,18 @@ pub enum Ask {
     JoinConfirm {
         yes: bool,
     },
+    /// The digits on the phone, when `Join` was given a host's code from a
+    /// picture. Empty to stop.
+    PhoneDigits {
+        digits: String,
+    },
+    // At the host only: a way in for the first laptop, with a phone.
+    PhoneStart,
+    PhoneCheck {
+        digits: String,
+    },
+    PhoneCode,
+    PhoneClose,
     Leave,
     Settings {
         lang: Option<String>,
@@ -183,6 +196,22 @@ struct Joining {
     /// Empty until the other side has answered.
     check: String,
     answer: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// With a phone instead of a pairing code.
+    phone: Option<ByPhone>,
+}
+
+/// What the page shows while the host waits for the phone's digits.
+#[derive(Clone, Serialize)]
+struct ByPhone {
+    host: String,
+    left: u32,
+    /// Digits have been typed and are being tried.
+    busy: bool,
+    said: String,
+    /// How far the host's clock is ahead of this one, in seconds.
+    ahead: i64,
+    #[serde(skip)]
+    digits: tokio::sync::mpsc::Sender<String>,
 }
 
 const CODE_LIFETIME: u64 = 10 * 60;
@@ -338,6 +367,11 @@ impl Daemon {
         Ok(l.link.clone())
     }
 
+    async fn hub(&self) -> Result<Arc<Hub>> {
+        let live = self.live.read().await;
+        live.as_ref().and_then(|l| l.hub.clone()).context(t!("这一步只能在主机上做", "this can only be done at the host"))
+    }
+
     fn key(&self) -> Result<iroh::SecretKey> {
         secret::machine_key(&self.home)
     }
@@ -479,7 +513,7 @@ impl Daemon {
         {
             let mut joining = self.joining.lock().unwrap();
             ensure!(joining.is_none(), t!("已经在加入了", "already joining"));
-            *joining = Some(Joining { check: String::new(), answer: Some(answer) });
+            *joining = Some(Joining { check: String::new(), answer: Some(answer), phone: None });
         }
         let _done = Done(&self.joining);
         set_name(&mut config, name);
@@ -503,12 +537,82 @@ impl Daemon {
         let joined = tokio::try_join!(net::join(&ep, &code, &config.name, show), sure);
         ep.close().await;
         let ((host, rules), ()) = joined?;
+        self.settle(&host, rules, config.name, relay, code.host.clone()).await
+    }
+
+    /// Joins with a host's code from a picture and the digits on the phone.
+    async fn join_by_phone(&self, code: &str, name: &str, relay: &str) -> Result<Value> {
+        let (id, secret) = phone::read_code(code)?;
+        let mut config = self.home.load()?;
+        ensure!(config.role != Role::Host, t!("这台电脑是主机，不能加入别的主机", "this machine is a host and cannot join another"));
+        {
+            let mut joining = self.joining.lock().unwrap();
+            ensure!(joining.is_none(), t!("已经在加入了", "already joining"));
+            *joining = Some(Joining { check: String::new(), answer: None, phone: None });
+        }
+        let _done = Done(&self.joining);
+        set_name(&mut config, name);
+        let relay = check_relay(relay)?;
+        let setup = self.setup(&relay);
+        // The code only says who the host is. Where it is gets looked up, or the
+        // person's own relay knows.
+        let at = HostAddr {
+            id,
+            relay: (!setup.relay.is_empty() && setup.relay != "off").then(|| setup.relay.clone()),
+            #[cfg(test)]
+            direct: setup.host_at.clone(),
+            #[cfg(not(test))]
+            direct: vec![],
+        };
+        let ep = net::endpoint(self.key()?, &setup, false).await?;
+        let joined = self.by_phone(&ep, at, secret, &config.name).await;
+        ep.close().await;
+        let Joined { host_name, addr, rules } = joined?;
+        let out = self.settle(&host_name, rules, config.name, relay, addr).await?;
+        phone::forget_sent(&self.home);
+        Ok(out)
+    }
+
+    async fn by_phone(&self, ep: &iroh::Endpoint, at: HostAddr, secret: [u8; 8], name: &str) -> Result<Joined> {
+        let (send, mut digits) = tokio::sync::mpsc::channel(1);
+        let (mut caller, reached) = Caller::reach(&self.home, ep, at, secret, name).await?;
+        let (left, time) = match reached {
+            Reached::Ready { left, time } => (left, time),
+            Reached::In(joined) => return Ok(*joined),
+        };
+        let ahead = |time: u64| i64::try_from(time).unwrap_or(i64::MAX).saturating_sub(now() as i64);
+        let mut view = ByPhone { host: caller.host_name.clone(), left, busy: false, said: String::new(), ahead: ahead(time), digits: send };
+        let show = |v: &ByPhone| {
+            if let Some(j) = self.joining.lock().unwrap().as_mut() {
+                j.phone = Some(v.clone());
+            }
+        };
+        loop {
+            show(&view);
+            let typed = tokio::time::timeout(Duration::from_secs(14 * 60), digits.recv()).await.ok().flatten().unwrap_or_default();
+            ensure!(!typed.is_empty(), t!("没有加入：没有输入 6 位数", "did not join: no digits were typed"));
+            view.said = match caller.attempt(&typed).await? {
+                Answer::In(joined) => return Ok(*joined),
+                Answer::Wrong { left, time } => {
+                    (view.left, view.ahead) = (left, ahead(time));
+                    t!("数字不对或刚过期。请等下一组数字出现再输入。", "Those digits are wrong or have just run out. Wait for the next ones.")
+                }
+                Answer::Lost { left } => {
+                    view.left = left;
+                    t!("刚才断线了，请输入现在的 6 位数。", "The line was cut. Type the digits that show now.")
+                }
+            };
+        }
+    }
+
+    /// Belongs to that host from now on.
+    async fn settle(&self, host: &str, rules: Rules, name: String, relay: String, addr: HostAddr) -> Result<Value> {
         self.stop().await;
         let me = self.key()?.public().to_string();
-        let name = rules.members.get(&me).map_or(config.name, |m| m.name.clone());
+        let name = rules.members.get(&me).map_or(name, |m| m.name.clone());
         self.trust.set(Some(rules))?;
         self.home.update(|c| {
-            (c.role, c.name, c.relay, c.host) = (Role::Member, name, relay, code.host.clone());
+            (c.role, c.name, c.relay, c.host) = (Role::Member, name, relay, addr);
             // What another host was allowed to have done here is not passed on.
             c.grants = Grants::default();
             Ok(())
@@ -573,7 +677,48 @@ impl Daemon {
                 self.start().await?;
                 Ok(json!({}))
             }
+            Ask::Join { code, name, relay } if phone::is_code(&code) => {
+                // Goes on if the page is closed: the host may have said yes already.
+                let me = self.clone();
+                tokio::spawn(async move { me.join_by_phone(&code, &name, &relay).await }).await?
+            }
             Ask::Join { code, name, relay } => self.join(&code, &name, &relay).await,
+            Ask::PhoneDigits { digits } => {
+                let digits = if digits.trim().is_empty() { String::new() } else { phone::six(&digits)? };
+                let mut joining = self.joining.lock().unwrap();
+                let to = joining.as_mut().and_then(|j| j.phone.as_mut()).filter(|p| !p.busy);
+                let to = to.with_context(|| t!("现在没有在等数字", "no digits are being waited for"))?;
+                // At once, so that a second press cannot use up a second try.
+                to.busy = true;
+                to.digits.try_send(digits)?;
+                Ok(json!({}))
+            }
+            Ask::PhoneStart => {
+                let config = self.home.load()?;
+                ensure!(
+                    config.relay != "off",
+                    t!("中转点关掉了，从别的网络连不到这台主机", "relays are off, so this host cannot be reached from another network")
+                );
+                let (rows, key) = self.hub().await?.with_phone(|p, _| p.draft(&config.name))?;
+                Ok(json!({ "qr": rows, "key": key }))
+            }
+            Ask::PhoneCheck { digits } => {
+                let hub = self.hub().await?;
+                hub.with_phone(|p, rules| p.confirm(&digits, rules, now()))?;
+                hub.note_phone("phone_opened");
+                Box::pin(self.ask(Ask::PhoneCode)).await
+            }
+            Ask::PhoneCode => {
+                let hub = self.hub().await?;
+                let lines = hub.with_phone(|p, _| p.code(hub.id(), now()))?;
+                Ok(json!({ "lines": lines, "relay": self.home.load()?.relay }))
+            }
+            Ask::PhoneClose => {
+                let hub = self.hub().await?;
+                hub.with_phone(|p, _| p.close(Why::Closed, None))?;
+                hub.note_phone("phone_closed");
+                Ok(json!({}))
+            }
             Ask::JoinConfirm { yes } => {
                 let tell = self.joining.lock().unwrap().as_mut().filter(|j| !j.check.is_empty()).and_then(|j| j.answer.take());
                 let _ = tell.context(t!("现在没有在加入", "nothing is being joined"))?.send(yes);
@@ -739,8 +884,7 @@ impl Daemon {
                     let me = self.key()?.public().to_string();
                     ensure!(id != me, "that is this machine");
                     self.change(|rules| {
-                        let taken = |n: &str| rules.members.values().any(|m| m.id != id && m.name == n);
-                        let name = (1..).map(|n| if n == 1 { info.name.clone() } else { format!("{}-{n}", info.name) }).find(|n| !taken(n)).unwrap_or_default();
+                        let name = crate::hub::free_name(rules, &id, &info.name);
                         // A new machine does work. That it may send work too is a choice of its own.
                         Ok(Change::Device { device: Device { id: id.clone(), name, os: info.os.clone(), owner, submit: owner, work: true, paired: now() } })
                     })
@@ -821,12 +965,19 @@ impl Daemon {
             "tasks_here": self.places()?,
             "autostart": claude::autostart_on(&self.home),
             "trouble": *self.trouble.lock().unwrap(),
-            "joining": self.joining.lock().unwrap().as_ref().filter(|j| !j.check.is_empty()).map(|j| json!({ "check": j.check })),
+            "joining": self.joining.lock().unwrap().as_ref().and_then(|j| match &j.phone {
+                Some(p) => Some(json!({ "phone": p })),
+                None => (!j.check.is_empty()).then(|| json!({ "check": j.check })),
+            }),
         });
         let live = self.live.read().await;
         let Some(l) = live.as_ref() else { return Ok(out) };
         out["me"] = json!(l.ep.id().to_string());
         out["is_host"] = json!(l.hub.is_some());
+        if let Some(hub) = &l.hub {
+            out["phone"] = hub.phone_view();
+            out["reachable"] = json!(net::reachable(&l.ep));
+        }
         out["check"] = serde_json::to_value(l.worker.latest())?;
         if let Some(trouble) = net::relay_trouble(&l.ep) {
             out["trouble"] = json!(trouble);
@@ -1214,11 +1365,6 @@ fn web(daemon: Arc<Daemon>, door: Door) -> axum::Router {
 
 fn wrong_key() -> String {
     t!("这个页面已经失效，请再点一次 masterbrain 重新打开", "this page is no longer valid; open masterbrain again")
-}
-
-/// Compares without stopping at the first difference.
-fn same_text(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |x, (a, b)| x | (a ^ b)) == 0
 }
 
 /// Asks the running program something, from another process on this machine.

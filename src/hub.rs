@@ -3,7 +3,8 @@
 use crate::blobs::{Store, tree_hash};
 use crate::config::{Home, read_json, write_json};
 use crate::ledger::{self, Load};
-use crate::net::{self, Rx, Tx, read_msg, write_msg};
+use crate::net::{self, Rx, Tx, read_msg, read_small, write_msg};
+use crate::phone::{Entry, Greeting, TRIES};
 use crate::proto::*;
 use crate::t;
 use crate::trust::{Rules, approval_key, overlay};
@@ -72,21 +73,33 @@ struct Inner {
     seen: HashMap<String, Seen>,
     conns: HashMap<String, Vec<Connection>>,
     pairing: Pairing,
+    phone: Entry,
 }
 
 pub struct Hub {
     id: String,
+    /// Only to let in a laptop by phone, which nobody is here to sign for.
+    key: SecretKey,
     name: String,
     home: Home,
     pub store: Store,
     ep: OnceLock<Endpoint>,
     inner: Mutex<Inner>,
+    /// How often to cut the line instead of telling a laptop that it is in.
+    #[cfg(test)]
+    pub lose_answers: std::sync::atomic::AtomicU32,
 }
 
 fn new_id() -> String {
     // Without letters and digits that look alike.
     const SET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
     (0..7).map(|_| SET[rand::random_range(0..SET.len())] as char).collect()
+}
+
+/// The name it asks for, or one like it if another machine has that already.
+pub fn free_name(rules: &Rules, id: &str, want: &str) -> String {
+    let taken = |n: &str| rules.members.values().any(|m| m.id != id && m.name == n);
+    (1..).map(|n| if n == 1 { want.to_string() } else { format!("{want}-{n}") }).find(|n| !taken(n)).unwrap_or_default()
 }
 
 /// Which stage a work is in, from its latest jobs.
@@ -135,8 +148,10 @@ impl Hub {
         let rules = Rules::read(&saved.rules).context("host.json")?;
         ensure!(rules.host == id, "host.json belongs to another machine's key");
         std::fs::create_dir_all(home.path("jobs"))?;
+        let phone = Entry::load(home, &rules)?;
         let hub = Hub {
             id,
+            key: key.clone(),
             name,
             store: Store::at(home.path("files"))?,
             home: home.clone(),
@@ -150,7 +165,10 @@ impl Hub {
                 seen: HashMap::new(),
                 conns: HashMap::new(),
                 pairing: Pairing::default(),
+                phone,
             }),
+            #[cfg(test)]
+            lose_answers: Default::default(),
         };
         {
             let mut inner = hub.lock();
@@ -230,7 +248,8 @@ impl Hub {
         let n = inner.strangers.1;
         drop(inner);
         if n <= 5 {
-            self.audit(&short(id), action, detail);
+            // Part of it may be what the stranger sent.
+            self.audit(&short(id), action, detail.chars().take(120).collect::<String>());
         }
     }
 
@@ -240,23 +259,42 @@ impl Hub {
     pub async fn listen(self: Arc<Self>, ep: Endpoint) {
         let _ = self.ep.set(ep.clone());
         let slots = Arc::new(tokio::sync::Semaphore::new(64));
+        // Machines that are joining wait for a person. They must not keep out those that belong here.
+        let guests = Arc::new(tokio::sync::Semaphore::new(64));
         while let Some(incoming) = ep.accept().await {
             let Ok(slot) = slots.clone().try_acquire_owned() else {
                 incoming.refuse();
                 continue;
             };
-            let hub = self.clone();
-            tokio::spawn(async move { hub.greet(incoming, slot).await });
+            let (hub, guests) = (self.clone(), guests.clone());
+            tokio::spawn(async move { hub.greet(incoming, slot, guests).await });
         }
     }
 
-    async fn greet(self: Arc<Self>, incoming: Incoming, slot: tokio::sync::OwnedSemaphorePermit) {
+    async fn greet(self: Arc<Self>, incoming: Incoming, slot: tokio::sync::OwnedSemaphorePermit, guests: Arc<tokio::sync::Semaphore>) {
         let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await else { return };
         let id = conn.remote_id().to_string();
+        let mut slot = Some(slot);
+        let _guest = if conn.alpn() == ALPN_MAIN {
+            None
+        } else {
+            let Ok(g) = guests.try_acquire_owned() else {
+                conn.close(503u32.into(), b"busy");
+                return;
+            };
+            slot = None;
+            Some(g)
+        };
         if conn.alpn() == ALPN_PAIR {
-            // Keeps its slot, so waiting strangers are limited too.
             if let Err(e) = self.pair(&id, &conn).await {
                 self.audit_stranger(&id, "pair_refused", e.to_string());
+                conn.close(403u32.into(), b"refused");
+            }
+            return;
+        }
+        if conn.alpn() == ALPN_PHONE {
+            if let Err(e) = self.phone(&id, &conn).await {
+                self.audit_stranger(&id, "phone_refused", e.to_string());
                 conn.close(403u32.into(), b"refused");
             }
             return;
@@ -289,7 +327,7 @@ impl Hub {
             ensure!(!inner.pairing.codes.is_empty(), "no code is open");
         }
         let (mut tx, mut rx) = tokio::time::timeout(Duration::from_secs(20), conn.accept_bi()).await??;
-        let req: PairRequest = tokio::time::timeout(Duration::from_secs(20), read_msg(&mut rx)).await??;
+        let req: PairRequest = tokio::time::timeout(Duration::from_secs(20), read_small(&mut rx)).await??;
         let commit: String = req.commit.chars().take(64).collect();
         let (send_nonce, nonce) = oneshot::channel();
         let (send_answer, answer) = oneshot::channel();
@@ -312,7 +350,7 @@ impl Hub {
         let talk = async {
             let nonce = tokio::time::timeout(Duration::from_secs(50), nonce).await??;
             write_msg(&mut tx, &Reply::PairNonce { nonce }).await?;
-            let reveal: String = tokio::time::timeout(Duration::from_secs(20), read_msg(&mut rx)).await??;
+            let reveal: String = tokio::time::timeout(Duration::from_secs(20), read_small(&mut rx)).await??;
             ensure!(reveal.len() == 64, "bad reveal");
             if let Some(j) = self.lock().pairing.pending.get_mut(id).filter(|j| j.info.commit == commit) {
                 j.info.reveal = reveal;
@@ -339,6 +377,105 @@ impl Hub {
         tx.finish()?;
         let _ = tokio::time::timeout(Duration::from_secs(10), conn.closed()).await;
         Ok(())
+    }
+
+    // ---- Setting up by phone. See `phone` ----
+
+    /// Only this machine's own page gets here, never a request over the network.
+    pub fn with_phone<T>(&self, f: impl FnOnce(&mut Entry, &Rules) -> Result<T>) -> Result<T> {
+        let mut inner = self.lock();
+        let Inner { phone, rules, .. } = &mut *inner;
+        ensure!(
+            rules.owner(&self.id),
+            t!("这台主机已经不能核准，请用管理装置加电脑", "this host may not approve any more; add computers from an owner device")
+        );
+        f(phone, rules)
+    }
+
+    pub fn phone_view(&self) -> serde_json::Value {
+        self.lock().phone.view(now())
+    }
+
+    pub fn note_phone(&self, action: &str) {
+        self.audit(&self.name, action, "");
+    }
+
+    async fn phone(&self, id: &str, conn: &Connection) -> Result<()> {
+        ensure!(self.lock().phone.listening(now()), "not open");
+        let (mut tx, mut rx) = tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await??;
+        let hello: PhoneHello = tokio::time::timeout(Duration::from_secs(10), read_small(&mut rx)).await??;
+        // Whoever does not know the code's secret is sent away here, and uses up no tries.
+        let greeting = {
+            let mut inner = self.lock();
+            let owner = inner.rules.owner(id);
+            inner.phone.greet(&hello.gate, id, owner, &self.name, now())?
+        };
+        let (say, over) = match greeting {
+            Greeting::Ready(say) => (say, false),
+            Greeting::Over(say) => (say, true),
+            Greeting::Again { index, proof } => (self.phone_in(index, proof), true),
+        };
+        #[cfg(test)]
+        self.lose(&say)?;
+        write_msg(&mut tx, &say).await?;
+        tx.finish()?;
+        // The person now looks at the phone and types.
+        loop {
+            if over {
+                break;
+            }
+            let Ok(next) = tokio::time::timeout(Duration::from_secs(15 * 60), conn.accept_bi()).await else { break };
+            let Ok((mut tx, mut rx)) = next else { return Ok(()) };
+            let t: PhoneTry = tokio::time::timeout(Duration::from_secs(10), read_small(&mut rx)).await??;
+            let (attempt, halves) = self.lock().phone.begin(&hello.gate, id, &self.id, &t.halves, now())?;
+            write_msg(&mut tx, &PhoneSay::Halves { halves }).await?;
+            let proofs: Vec<String> = tokio::time::timeout(Duration::from_secs(20), read_small(&mut rx)).await??;
+            let say = self.phone_judge(id, &t, &attempt, &proofs)?;
+            #[cfg(test)]
+            self.lose(&say)?;
+            write_msg(&mut tx, &say).await?;
+            tx.finish()?;
+            if !matches!(say, PhoneSay::Wrong { .. }) {
+                break;
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(10), conn.closed()).await;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn lose(&self, say: &PhoneSay) -> Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let lose = matches!(say, PhoneSay::In { .. }) && self.lose_answers.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok();
+        ensure!(!lose, "lost");
+        Ok(())
+    }
+
+    /// All in one go, so that two laptops cannot both be the first.
+    fn phone_judge(&self, id: &str, t: &PhoneTry, attempt: &crate::phone::Try, proofs: &[String]) -> Result<PhoneSay> {
+        let mut inner = self.lock();
+        let Some(index) = inner.phone.judge(attempt, id, proofs, now())? else {
+            let say = inner.phone.wrong();
+            drop(inner);
+            let left = if let PhoneSay::Wrong { left, .. } = say { left } else { 0 };
+            self.audit(&short(id), "phone_wrong", t!("还能试 {} 次，共 {} 次", "{} of {} tries left", left, TRIES));
+            return Ok(say);
+        };
+        let name = free_name(&inner.rules, id, &clean_name(&t.name));
+        let device = Device { id: id.into(), name, os: clean_name(&t.os), owner: true, submit: true, work: true, paired: now() };
+        let rule = inner.rules.write(&self.key, Change::Device { device })?;
+        // This also closes the way in.
+        ensure!(matches!(self.change(&mut inner, &self.id, &self.name, rule)?, Reply::Ok), "the rules have changed");
+        drop(inner);
+        Ok(self.phone_in(index, attempt.proof(index)))
+    }
+
+    fn phone_in(&self, index: usize, proof: String) -> PhoneSay {
+        PhoneSay::In { index, proof, host_name: self.name.clone(), addr: self.addr(), rules: self.lock().saved.rules.clone() }
+    }
+
+    fn addr(&self) -> HostAddr {
+        self.ep.get().map(net::addr_of).unwrap_or_else(|| HostAddr { id: self.id.clone(), ..Default::default() })
     }
 
     // ---- Requests ----
@@ -459,6 +596,16 @@ impl Hub {
                 if let Some(tell) = inner.pairing.pending.get_mut(&d.id).and_then(|j| j.answer.take()) {
                     let _ = tell.send(true);
                 }
+                // The phone is for the first owner device only, however that came in,
+                // and only while the host itself may decide.
+                let end = if d.id == self.id {
+                    (!d.owner).then_some((Why::Closed, None))
+                } else {
+                    (d.owner && !before.owner(&d.id)).then_some((Why::Used, Some(&d)))
+                };
+                if let Some((why, by)) = end {
+                    inner.phone.close(why, by)?;
+                }
             }
             Change::Remove { id } => {
                 self.audit(who_name, "removed", format!("{} {}", before.members.get(&id).map_or("", |d| &d.name), short(&id)));
@@ -520,10 +667,7 @@ impl Hub {
         let mut inner = self.lock();
         let who_name = inner.rules.members.get(who).map(|d| d.name.clone()).unwrap_or_default();
         let reply = match req {
-            Request::Hello => Reply::Hello {
-                host_name: self.name.clone(),
-                addr: self.ep.get().map(net::addr_of).unwrap_or_else(|| HostAddr { id: self.id.clone(), ..Default::default() }),
-            },
+            Request::Hello => Reply::Hello { host_name: self.name.clone(), addr: self.addr() },
             Request::Overview => Reply::Overview(Box::new(self.overview(&inner, who))),
             Request::MissingBlobs { hashes } => {
                 drop(inner);

@@ -4,7 +4,7 @@
 
 Your laptop is out of memory. Your other computers aren't. masterbrain sends builds and VMware tests to your own other computers, choosing one by free memory and CPU, and shows you how each is going. Ask for it in Claude Desktop or Claude Code.
 
-> This is a trial version (0.2). Its automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware, so try it on something unimportant first. After 0.1, computers have to be paired again; see the [installation guide](docs/install.en.md#updating-from-01).
+> This is a trial version (0.3). Its automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware, so try it on something unimportant first. After 0.2 nothing has to be paired again; after 0.1 it does. See the [installation guide](docs/install.en.md#updating).
 
 ## What it does
 
@@ -14,6 +14,7 @@ Your laptop is out of memory. Your other computers aren't. masterbrain sends bui
 - **One branch per task.** Several goals can go on at once without overwriting each other. When builds and tests pass, you press merge; on a conflict it stops.
 - **Development elsewhere.** A Claude Code session on another computer can write the code, which is then built and tested.
 - **Home and office together.** One program to install, no router settings and no account.
+- **Set up the host with only a phone.** Scan a code with an authenticator app and take a picture there; at home, six digits make your laptop an owner device.
 
 ## Install
 
@@ -23,6 +24,7 @@ See the [installation guide](docs/install.en.md).
 
 - Every computer has its own key. One that was never paired does not get a single request read.
 - A pairing code works once, for 10 minutes, and you compare a number and agree on both computers.
+- Joining by phone takes both the picture from the host and the digits on the phone. It closes after 10 wrong tries, and by itself once the first laptop is in.
 - Traffic is encrypted from end to end. A relay learns which two computers talk and how much, not what.
 - Nothing runs arbitrary commands. You approve each task's exact commands before its first run, and again after any change.
 - Approvals are signed by your owner devices, and each computer checks that itself before it does anything.

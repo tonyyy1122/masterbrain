@@ -21,7 +21,7 @@ struct Node {
 }
 
 fn lan() -> Setup {
-    Setup { relay: "off".into(), test_ca: true, relay_only: false }
+    Setup { relay: "off".into(), test_ca: true, relay_only: false, host_at: vec![] }
 }
 
 impl Node {
@@ -77,7 +77,13 @@ impl Node {
         let join = self.ask(Ask::Join { code: code.into(), name: name.into(), relay: String::new() });
         tokio::pin!(join, answer);
         tokio::select! {
-            r = &mut join => r,
+            r = &mut join => {
+                // The one who agreed is still taking in the new list.
+                if r.is_ok() {
+                    answer.await?;
+                }
+                r
+            }
             a = &mut answer => {
                 a?;
                 join.await
@@ -622,7 +628,7 @@ async fn a_machine_cannot_touch_jobs_that_are_not_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn works_across_networks_and_after_moving() {
     let (_, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
-    let away = Setup { relay: url.to_string(), test_ca: true, relay_only: true };
+    let away = Setup { relay: url.to_string(), test_ca: true, relay_only: true, host_at: vec![] };
     let office = Node::host(&away).await;
     let home = Node::member(&away, &office, "home-pc", false).await;
     home.grant(|g| g.build = true).await;
@@ -643,12 +649,337 @@ async fn works_across_networks_and_after_moving() {
     assert_eq!(jobs[0].state, State::Succeeded, "{}", jobs[0].error);
 }
 
+// ---- Only a phone at the host ----
+
+/// Does what the person does at the host: scans, types the digits, takes a picture.
+/// Returns the picture's text and the key that the phone now holds.
+async fn with_a_phone(host: &Node) -> (String, String) {
+    let key = host.ask(Ask::PhoneStart).await.unwrap()["key"].as_str().unwrap().to_string();
+    let v = host.ask(Ask::PhoneCheck { digits: digits(&key, 0) }).await.unwrap();
+    let lines: Vec<&str> = v["lines"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+    (lines.join("\n"), key)
+}
+
+/// What the phone shows, some steps from now.
+fn digits(key: &str, steps: u64) -> String {
+    crate::phone::tests::app(key, now() + 30 * steps)
+}
+
+/// The next digits. The ones showing now may be used up at the host, and a clock
+/// that is a step ahead is let pass, so the tests need not wait.
+async fn fresh(key: &str) -> String {
+    // Not at the very end of a step, or they would be too far ahead by the time they arrive.
+    while now() % 30 > 25 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    digits(key, 1)
+}
+
+impl Node {
+    /// A computer that can find this host, as it would by its key alone.
+    async fn elsewhere(&self) -> Node {
+        self.code().await;
+        let addr = self.addr().await;
+        Node::new(&Setup { host_at: addr.direct, ..lan() })
+    }
+    async fn addr(&self) -> HostAddr {
+        let Reply::Hello { addr, .. } = self.d.live_link().await.call(&Request::Hello).await.unwrap() else { panic!() };
+        addr
+    }
+    /// Waits until the page would ask for digits, then types these.
+    async fn types(&self, digits: &str) {
+        for _ in 0..600 {
+            if self.ask(Ask::State).await.unwrap()["joining"]["phone"]["busy"] == false {
+                return self.ask(Ask::PhoneDigits { digits: digits.into() }).await.map(drop).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("it never asked for digits")
+    }
+    async fn by_phone(&self, code: &str, tries: &[&str]) -> Result<Value> {
+        let join = self.ask(Ask::Join { code: code.into(), name: "laptop".into(), relay: String::new() });
+        let typing = async {
+            for t in tries {
+                self.types(t).await;
+            }
+            // Asked for more: give up rather than wait.
+            self.types("").await;
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            r = join => r,
+            _ = typing => unreachable!(),
+        }
+    }
+    async fn phone(&self) -> Value {
+        self.ask(Ask::State).await.unwrap()["phone"].clone()
+    }
+    fn all_files(&self) -> String {
+        ["phone.json", "host.json", "config.json", "audit.log"].iter().filter_map(|f| std::fs::read_to_string(self.d.home.path(f)).ok()).collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_laptop_comes_in_with_a_phone_from_home() {
+    let host = Node::host(&lan()).await;
+    let laptop = host.elsewhere().await;
+    let (picture, key) = with_a_phone(&host).await;
+    // The digits that were typed at the host do not count again, nor do made-up ones.
+    let right = fresh(&key).await;
+    laptop.by_phone(&picture, &["000 000", &right]).await.unwrap();
+
+    // It is an owner device in every way: it lets the next one in with nobody at the host.
+    let me = laptop.devices().await.into_iter().find(|d| d.name == "laptop").unwrap();
+    assert!(me.owner && me.submit);
+    let pc = Node::member(&lan(), &laptop, "pc", false).await;
+    assert_eq!(pc.view().await.machines.len(), 3);
+
+    // The way in is closed, also for the same picture and digits.
+    let phone = host.phone().await;
+    assert_eq!((&phone["open"], &phone["past"]["why"], &phone["past"]["name"]), (&Value::Null, &json!("used"), &json!("laptop")));
+    let thief = host.elsewhere().await;
+    let e = thief.by_phone(&picture, &[&digits(&key, 1)]).await.unwrap_err().to_string();
+    assert!(e.contains("laptop"), "the owner is told who came in: {e}");
+    assert_eq!(host.devices().await.len(), 3);
+
+    // Nothing that lets anyone in is left behind or written down.
+    let files = host.all_files();
+    for secret in [key.replace(' ', ""), right, picture.lines().last().unwrap().replace(' ', "")] {
+        assert!(!files.contains(&secret), "{secret}");
+    }
+    let state = host.ask(Ask::State).await.unwrap().to_string();
+    assert!(!state.contains(&key.replace(' ', "")) && !state.contains(picture.lines().next().unwrap()));
+
+    // The host stops deciding, and then cannot open it again either.
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false }).await.unwrap();
+    laptop.view().await;
+    assert!(host.ask(Ask::PhoneStart).await.is_err());
+    assert!(laptop.ask(Ask::PhoneStart).await.is_err() && pc.ask(Ask::PhoneStart).await.is_err(), "only at the host");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guessing_the_digits_locks_the_way_in() {
+    let host = Node::host(&lan()).await;
+    let thief = host.elsewhere().await;
+    let (picture, key) = with_a_phone(&host).await;
+    // Has the picture, but not the phone.
+    let e = thief.by_phone(&picture, &["000000"; 10]).await;
+    let e = e.unwrap_err().to_string();
+    println!("{e}");
+    assert_eq!(host.phone().await["past"]["why"], "locked");
+    // Now even the right ones do not work, for anyone.
+    let right = fresh(&key).await;
+    assert!(host.elsewhere().await.by_phone(&picture, &[&right]).await.is_err());
+    assert_eq!(host.devices().await.len(), 1);
+    let Reply::Audit { entries } = host.call(Request::Audit { last: 100 }).await.unwrap() else { panic!() };
+    assert_eq!(entries.iter().filter(|e| e.action == "phone_wrong").count(), 10);
+    // At the host it can be opened again, with a new picture.
+    let (again, key) = with_a_phone(&host).await;
+    assert_ne!(again, picture);
+    let laptop = host.elsewhere().await;
+    laptop.by_phone(&again, &[&fresh(&key).await]).await.unwrap();
+}
+
+/// Someone who only knows which machine is the host cannot try digits, and cannot
+/// use up the owner's tries either.
+#[tokio::test(flavor = "multi_thread")]
+async fn knowing_the_host_alone_is_not_enough() {
+    let host = Node::host(&lan()).await;
+    let thief = host.elsewhere().await;
+    // Closed: not even listened to.
+    let made_up = crate::phone::write_code(&host.id_of("host").await, &[7; 8]).unwrap().join("\n");
+    assert!(thief.by_phone(&made_up, &[]).await.is_err());
+    let (picture, key) = with_a_phone(&host).await;
+    for _ in 0..15 {
+        assert!(thief.by_phone(&made_up, &[]).await.is_err());
+    }
+    assert_eq!(host.phone().await["open"]["left"], 10);
+
+    // Straight at the host's door, with halves but the wrong code, or far too much.
+    let ep = net::endpoint(iroh::SecretKey::generate(), &lan(), false).await.unwrap();
+    for junk in [vec![b'x'; 100_000], b"\0\0\0\x02{}".to_vec(), vec![0xff; 4]] {
+        let conn = ep.connect(net::addr_of_text(&host.addr().await).unwrap(), ALPN_PHONE).await.unwrap();
+        let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+        let _ = tx.write_all(&junk).await;
+        let _ = tx.finish();
+        let mut buf = [0; 16];
+        assert!(!matches!(tokio::time::timeout(Duration::from_secs(20), rx.read(&mut buf)).await.unwrap(), Ok(Some(_))));
+    }
+    let laptop = host.elsewhere().await;
+    laptop.by_phone(&picture, &[&fresh(&key).await]).await.unwrap();
+}
+
+/// The picture was swapped for one of a host that belongs to someone else, who even
+/// knows the secret in the real one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_false_host_neither_takes_the_laptop_in_nor_learns_the_digits() {
+    let host = Node::host(&lan()).await;
+    let (picture, key) = with_a_phone(&host).await;
+    let secret = crate::phone::read_code(&picture).unwrap().1;
+
+    let false_key = iroh::SecretKey::generate();
+    let ep = net::endpoint(false_key.clone(), &lan(), true).await.unwrap();
+    let id = false_key.public().to_string();
+    let at = net::addr_of(&ep);
+    let seen = Arc::new(std::sync::Mutex::new(vec![]));
+    let (heard, server, fk) = (seen.clone(), ep.clone(), false_key.clone());
+    tokio::spawn(async move {
+        while let Some(i) = server.accept().await {
+            let conn = i.await.unwrap();
+            let who = conn.remote_id().to_string();
+            let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+            let _: Value = net::read_msg(&mut rx).await.unwrap();
+            net::write_msg(&mut tx, &PhoneSay::Ready { host_name: "host".into(), time: now(), left: 10 }).await.unwrap();
+            let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+            let t: PhoneTry = net::read_msg(&mut rx).await.unwrap();
+            heard.lock().unwrap().push(serde_json::to_string(&t).unwrap());
+            // It answers as a real one would, only without knowing the digits.
+            net::write_msg(&mut tx, &PhoneSay::Halves { halves: t.halves.iter().map(|h| h.replacen("41", "42", 1)).collect() }).await.unwrap();
+            let proofs: Vec<String> = net::read_msg(&mut rx).await.unwrap();
+            heard.lock().unwrap().extend(proofs.clone());
+            let mut rules = vec![crate::trust::Rules::found(&fk, "host", "macos").unwrap()];
+            let device = Device { id: who, name: "laptop".into(), os: String::new(), owner: true, submit: true, work: true, paired: 0 };
+            rules.push(crate::trust::Rules::read(&rules).unwrap().write(&fk, Change::Device { device }).unwrap());
+            let addr = HostAddr { id: fk.public().to_string(), ..Default::default() };
+            let say = PhoneSay::In { index: 0, proof: proofs[0].clone(), host_name: "host".into(), addr, rules };
+            net::write_msg(&mut tx, &say).await.unwrap();
+            conn.closed().await;
+        }
+    });
+
+    let laptop = Node::new(&Setup { host_at: at.direct, ..lan() });
+    let swapped = crate::phone::write_code(&id, &secret).unwrap().join("\n");
+    let right = fresh(&key).await;
+    let e = laptop.by_phone(&swapped, &[&right]).await.unwrap_err().to_string();
+    println!("{e}");
+    assert_eq!(laptop.ask(Ask::State).await.unwrap()["role"], "new");
+    let seen = seen.lock().unwrap().clone();
+    assert!(!seen.is_empty() && seen.iter().all(|s| !s.contains(&right)));
+    // The real host was not touched.
+    assert_eq!((host.devices().await.len(), &host.phone().await["open"]["left"]), (1, &json!(10)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_line_does_not_leave_the_laptop_outside() {
+    let host = Node::host(&lan()).await;
+    let laptop = host.elsewhere().await;
+    let (picture, key) = with_a_phone(&host).await;
+    host.d.live_hub().await.lose_answers.store(1, std::sync::atomic::Ordering::Relaxed);
+    laptop.by_phone(&picture, &[&fresh(&key).await]).await.unwrap();
+    assert_eq!(laptop.view().await.machines.len(), 2);
+    assert!(!laptop.d.home.path("phone-sent.json").exists());
+}
+
+/// The laptop itself stops at that moment. The next time, the picture is enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_laptop_that_stops_just_then_is_let_in_the_next_time() {
+    let host = Node::host(&lan()).await;
+    let laptop = host.elsewhere().await;
+    let (picture, key) = with_a_phone(&host).await;
+    let hub = host.d.live_hub().await;
+    hub.lose_answers.store(1000, std::sync::atomic::Ordering::Relaxed);
+    let (id, secret) = crate::phone::read_code(&picture).unwrap();
+    let ep = net::endpoint(crate::secret::machine_key(&laptop.d.home).unwrap(), &lan(), false).await.unwrap();
+    let at = HostAddr { id, relay: None, direct: laptop.d.setup.host_at.clone() };
+    let digits = fresh(&key).await;
+    let (mut caller, _) = crate::phone::Caller::reach(&laptop.d.home, &ep, at, secret, "laptop").await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(3), caller.attempt(&digits)).await.is_err());
+    drop(caller);
+    ep.close().await;
+    assert_eq!(hub.rules().members.len(), 2);
+    hub.lose_answers.store(0, std::sync::atomic::Ordering::Relaxed);
+    let again = Node { d: Daemon::with_setup(laptop.d.home.clone(), laptop.d.setup.clone()).unwrap(), dir: temp() };
+    again.by_phone(&picture, &[]).await.unwrap();
+    assert_eq!(again.view().await.machines.len(), 2);
+    // Once it has been removed, that picture shows it nothing any more.
+    host.ask(Ask::RemoveDevice { id: host.id_of("laptop").await }).await.unwrap();
+    again.ask(Ask::Leave).await.unwrap();
+    assert!(again.by_phone(&picture, &[]).await.is_err());
+}
+
+/// The host was off when the laptop first tried. That costs no try.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_is_asleep_costs_no_try() {
+    let host = Node::host(&lan()).await;
+    let laptop = host.elsewhere().await;
+    let (picture, key) = with_a_phone(&host).await;
+    let port = laptop.d.setup.host_at.clone();
+    host.d.stop().await;
+    let e = laptop.by_phone(&picture, &[]).await.unwrap_err().to_string();
+    assert!(e.contains("0.3"), "{e}");
+    // It starts again, at another address, and still knows.
+    host.d.start().await.unwrap();
+    assert_eq!(host.phone().await["open"]["left"], 10);
+    let laptop = host.elsewhere().await;
+    assert_ne!(laptop.d.setup.host_at, port);
+    laptop.by_phone(&picture, &[&fresh(&key).await]).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_paired_in_the_usual_way_closes_the_phone_too() {
+    let host = Node::host(&lan()).await;
+    let _pc = Node::member(&lan(), &host, "pc", false).await;
+    with_a_phone(&host).await;
+    // A plain machine does not count as the first laptop.
+    let _pc2 = Node::member(&lan(), &host, "pc2", false).await;
+    assert!(host.phone().await["open"].is_object());
+    let _laptop = Node::member(&lan(), &host, "laptop", true).await;
+    assert_eq!((&host.phone().await["open"], &host.phone().await["past"]["why"]), (&Value::Null, &json!("used")));
+    // After losing that laptop it can be opened again, and stays open over a restart.
+    with_a_phone(&host).await;
+    host.d.start().await.unwrap();
+    assert!(host.phone().await["open"].is_object());
+    host.ask(Ask::PhoneClose).await.unwrap();
+    assert_eq!(host.phone().await["past"]["why"], "closed");
+}
+
+/// Office and home: found by the host's key alone, with no path but a relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_works_across_networks() {
+    let (_, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let away = Setup { relay: url.to_string(), test_ca: true, relay_only: true, host_at: vec![] };
+    let host = Node::host(&away).await;
+    host.code().await;
+    let (picture, key) = with_a_phone(&host).await;
+    // The page says so once the relay has answered.
+    for n in 0.. {
+        if host.ask(Ask::State).await.unwrap()["reachable"] == true {
+            break;
+        }
+        assert!(n < 200, "it never said that the host can be reached");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let laptop = Node::new(&away);
+    laptop.by_phone(&picture, &[&fresh(&key).await]).await.unwrap();
+    assert_eq!(laptop.view().await.machines.len(), 2);
+}
+
+/// The same over the public relays and iroh's public lookup, as at the office.
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_works_over_the_public_relays() {
+    let far = Setup { relay: String::new(), test_ca: false, relay_only: true, host_at: vec![] };
+    let host = Node::host(&far).await;
+    let (picture, key) = with_a_phone(&host).await;
+    let mut said = String::new();
+    // The host's address takes a moment to be known everywhere.
+    for _ in 0..10 {
+        let laptop = Node::new(&far);
+        match laptop.by_phone(&picture, &[&fresh(&key).await]).await {
+            Ok(_) => return assert_eq!(laptop.view().await.machines.len(), 2),
+            Err(e) => said = e.to_string(),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    panic!("{said}");
+}
+
 /// Pairs over iroh's public relays, as two people trying it out would. Run by
 /// hand, or once in each check on GitHub: the relays belong to someone else.
 #[ignore]
 #[tokio::test(flavor = "multi_thread")]
 async fn pairs_over_the_public_relays() {
-    let far = Setup { relay: String::new(), test_ca: false, relay_only: true };
+    let far = Setup { relay: String::new(), test_ca: false, relay_only: true, host_at: vec![] };
     let host = Node::host(&far).await;
     let pc = Node::member(&far, &host, "pc", false).await;
     assert_eq!(pc.view().await.machines.len(), 2);
