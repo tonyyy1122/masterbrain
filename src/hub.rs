@@ -66,6 +66,9 @@ struct Inner {
     rules: Rules,
     /// The minute of the last note about a stranger, and how many came in it.
     strangers: (u64, u32),
+    heard: HashMap<String, Signed>,
+    /// When this run began. Before that, nobody could be heard.
+    since: u64,
     seen: HashMap<String, Seen>,
     conns: HashMap<String, Vec<Connection>>,
     pairing: Pairing,
@@ -138,7 +141,16 @@ impl Hub {
             store: Store::at(home.path("files"))?,
             home: home.clone(),
             ep: OnceLock::new(),
-            inner: Mutex::new(Inner { saved, rules, strangers: (0, 0), seen: HashMap::new(), conns: HashMap::new(), pairing: Pairing::default() }),
+            inner: Mutex::new(Inner {
+                saved,
+                rules,
+                strangers: (0, 0),
+                heard: HashMap::new(),
+                since: now(),
+                seen: HashMap::new(),
+                conns: HashMap::new(),
+                pairing: Pairing::default(),
+            }),
         };
         {
             let mut inner = hub.lock();
@@ -168,6 +180,11 @@ impl Hub {
         let mut inner = self.lock();
         let j = Job { id: id.into(), state: State::Running, delivered: false, ..inner.saved.jobs[like].clone() };
         inner.saved.jobs.insert(id.into(), j);
+    }
+    #[cfg(test)]
+    pub fn hand_out_to(&self, like: &str, id: &str, machine: &str) {
+        self.hand_out(like, id);
+        self.lock().saved.jobs.get_mut(id).unwrap().machine = machine.into();
     }
     #[cfg(test)]
     pub fn forget_last_rule(&self) {
@@ -273,11 +290,11 @@ impl Hub {
         }
         let (mut tx, mut rx) = tokio::time::timeout(Duration::from_secs(20), conn.accept_bi()).await??;
         let req: PairRequest = tokio::time::timeout(Duration::from_secs(20), read_msg(&mut rx)).await??;
+        let commit: String = req.commit.chars().take(64).collect();
         let (send_nonce, nonce) = oneshot::channel();
         let (send_answer, answer) = oneshot::channel();
         {
             let mut inner = self.lock();
-            ensure!(!inner.pairing.pending.contains_key(id), "already waiting");
             let at = inner.pairing.codes.iter().position(|(g, until)| *g == req.gate && *until > now()).context("unknown or expired code")?;
             // Works once, whatever the person answers.
             inner.pairing.codes.remove(at);
@@ -286,9 +303,10 @@ impl Hub {
                 name: clean_name(&req.name),
                 os: clean_name(&req.os),
                 gate: req.gate,
-                commit: req.commit.chars().take(64).collect(),
+                commit: commit.clone(),
                 reveal: String::new(),
             };
+            // A second try by the same machine takes the place of its first one.
             inner.pairing.pending.insert(id.into(), Joining { info, nonce: Some(send_nonce), answer: Some(send_answer) });
         }
         let talk = async {
@@ -296,7 +314,7 @@ impl Hub {
             write_msg(&mut tx, &Reply::PairNonce { nonce }).await?;
             let reveal: String = tokio::time::timeout(Duration::from_secs(20), read_msg(&mut rx)).await??;
             ensure!(reveal.len() == 64, "bad reveal");
-            if let Some(j) = self.lock().pairing.pending.get_mut(id) {
+            if let Some(j) = self.lock().pairing.pending.get_mut(id).filter(|j| j.info.commit == commit) {
                 j.info.reveal = reveal;
             }
             anyhow::Ok(tokio::time::timeout(Duration::from_secs(CODE_LIFETIME), answer).await??)
@@ -307,7 +325,9 @@ impl Hub {
         };
         let rules = {
             let mut inner = self.lock();
-            inner.pairing.pending.remove(id);
+            if inner.pairing.pending.get(id).is_some_and(|j| j.info.commit == commit) {
+                inner.pairing.pending.remove(id);
+            }
             inner.saved.rules.clone()
         };
         let reply = if yes {
@@ -425,6 +445,12 @@ impl Hub {
         let before = inner.rules.clone();
         let change = inner.rules.add(&rule)?;
         inner.saved.rules.push(rule);
+        // Others never go back to an older list, so it must not be lost here.
+        if let Err(e) = write_json(&self.home.path("host.json"), &inner.saved) {
+            inner.saved.rules.pop();
+            inner.rules = before;
+            return Err(e);
+        }
         match change {
             Change::Start { .. } => {}
             Change::Device { device: d } => {
@@ -440,6 +466,7 @@ impl Hub {
                     c.close(403u32.into(), b"removed");
                 }
                 inner.seen.remove(&id);
+                inner.heard.remove(&id);
                 for j in inner.saved.jobs.values_mut().filter(|j| j.machine == id && j.state.active()) {
                     interrupt(j, t!("那台电脑已被移除", "that machine was removed"));
                 }
@@ -456,6 +483,11 @@ impl Hub {
                 self.audit(who_name, "unapprove", short(&key));
                 inner.saved.approvals.remove(&key);
                 self.refuse(inner, &key);
+                // What is running stops, too.
+                let running: Vec<String> = inner.saved.jobs.values().filter(|j| j.approval == key && j.state.active()).map(|j| j.id.clone()).collect();
+                for id in running {
+                    self.cancel(inner, &id);
+                }
             }
         }
         self.schedule(inner);
@@ -499,6 +531,7 @@ impl Hub {
             }
 
             Request::StartWork { title, project, branch } => {
+                ensure!(title.len() + project.len() + branch.len() <= 4000, "too much at once");
                 let id = new_id();
                 self.audit(&who_name, "start_work", format!("{id} {project}: {title}"));
                 let work = Work { branch, ..blank_work(&id, title, project, who, &who_name) };
@@ -550,6 +583,9 @@ impl Hub {
                         self.make_ready(&mut inner, j)?;
                     }
                 }
+                if let Some(w) = inner.saved.works.get_mut(&id) {
+                    w.dropped = false;
+                }
                 self.audit(&who_name, "retry", id);
                 self.schedule(&mut inner);
                 self.save(&inner);
@@ -593,6 +629,7 @@ impl Hub {
                 Reply::Ok
             }
             Request::Note { id, note } => {
+                let note: String = note.chars().take(4000).collect();
                 if let Some(w) = inner.saved.works.get_mut(&id) {
                     w.note = note;
                 }
@@ -600,7 +637,14 @@ impl Hub {
                 Reply::Ok
             }
 
-            Request::Sync { resources, active } => Reply::Sync(self.sync(&mut inner, who, *resources, active)),
+            Request::Sync { resources, active, heard } => {
+                // Everyone is shown this, so one machine must not make it too long to send.
+                ensure!(serde_json::to_vec(&resources)?.len() <= 256 * 1024 && active.len() <= 1000, "too much at once");
+                if heard.by == who && heard.body.len() < 1000 {
+                    inner.heard.insert(who.into(), heard);
+                }
+                Reply::Sync(self.sync(&mut inner, who, *resources, active))
+            }
             Request::Source { id } => {
                 // The steps before it, from the first on.
                 let mut before: Vec<String> = vec![];
@@ -694,6 +738,7 @@ impl Hub {
     fn submit(&self, inner: &mut Inner, who: &str, who_name: &str, s: Submit) -> Result<Reply> {
         ensure!(!inner.saved.stopped, t!("现在是“全部停止”，先按恢复", "everything is stopped; resume first"));
         ensure!(s.order.by == who, "that order is signed by another machine");
+        ensure!(s.order.body.len() <= 256 * 1024 && s.title.len() <= 1000, "too much at once");
         let order = inner.rules.check_order(&s.order, Some(now()))?;
         inner.rules.files_for(&s.order, &order, 0, s.files.clone(), &[])?;
         let missing = self.store.missing(s.files.iter().map(|f| f.hash.clone()));
@@ -762,8 +807,8 @@ impl Hub {
         let job = inner.saved.jobs.get(id).context("no such job")?;
         if let Some(prev) = &job.after {
             let (files, _) = self.files(prev, "source")?;
-            let kind = inner.saved.jobs.get(prev).map_or(Kind::Build, |p| p.task.kind);
-            let files = overlay(files, &self.result(prev)?.open()?, kind)?;
+            let task = inner.saved.jobs.get(prev).context("no such job")?.task.clone();
+            let files = overlay(files, &self.result(prev)?.open()?, &task)?;
             if inner.saved.jobs.get(prev).is_some_and(|p| p.task.kind == Kind::Develop)
                 && let Some(w) = inner.saved.works.get_mut(&job.work)
             {
@@ -833,7 +878,7 @@ impl Hub {
         }
         self.fail_followers(inner);
         self.schedule(inner);
-        let mut out = SyncReply::default();
+        let mut out = SyncReply { rules: inner.rules.seq, ..Default::default() };
         for id in &active {
             match inner.saved.jobs.get(id) {
                 Some(j) if j.machine == who && j.state.active() => {
@@ -863,6 +908,7 @@ impl Hub {
     }
 
     fn progress(&self, inner: &mut Inner, id: &str, p: Progress) -> Result<()> {
+        ensure!(p.log.len() <= 1024 * 1024 && p.step.len() <= 2000, "too much at once");
         let job = inner.saved.jobs.get_mut(id).context("no such job")?;
         if !job.state.active() {
             return Ok(());
@@ -893,6 +939,8 @@ impl Hub {
         let (order, index) = self.order(inner, id)?;
         let done = inner.rules.check_result(&order, &order.open()?, index, &signed)?;
         ensure!(done.ok == f.ok, "the result contradicts itself");
+        let cut = |s: String| s.chars().take(2000).collect::<String>();
+        let f = Finish { error: cut(f.error), summary: f.summary.into_iter().take(40).map(cut).collect(), ..f };
         let missing = self.store.missing(done.outputs.iter().map(|o| o.hash.clone()));
         ensure!(missing.is_empty(), "{} output files were not sent", missing.len());
         let job = inner.saved.jobs.get_mut(id).context("no such job")?;
@@ -959,7 +1007,7 @@ impl Hub {
                 .rules
                 .members
                 .values()
-                .filter(|d| !set_aside.contains(&d.id))
+                .filter(|d| d.work && !set_aside.contains(&d.id))
                 .filter_map(|d| {
                     let seen = inner.seen.get(&d.id)?;
                     Some(ledger::Machine {
@@ -1016,9 +1064,11 @@ impl Hub {
         let mut inner = self.lock();
         let time = now();
         let mut changed = false;
+        let since = inner.since;
         let last: HashMap<String, u64> = inner.seen.iter().map(|(k, s)| (k.clone(), s.at)).collect();
         for j in inner.saved.jobs.values_mut().filter(|j| j.state.active()) {
-            let quiet = time.saturating_sub(last.get(&j.machine).copied().unwrap_or(j.started));
+            // After a restart of the host, give each machine the time to come back.
+            let quiet = time.saturating_sub(last.get(&j.machine).copied().unwrap_or(j.started).max(since));
             if quiet > OFFLINE_AFTER {
                 j.lost = true;
             }
@@ -1100,8 +1150,17 @@ impl Hub {
         works.sort_by_key(|w| std::cmp::Reverse(w.created));
         works.truncate(200);
         let shown: HashSet<&String> = works.iter().flat_map(|w| &w.jobs).collect();
-        let jobs = inner.saved.jobs.values().filter(|j| shown.contains(&j.id) && sees(j)).cloned().collect();
-        Overview { host_name: self.name.clone(), stopped: inner.saved.stopped, machines, works, jobs, owner: inner.rules.owner(who), rules: inner.rules.seq }
+        let jobs = inner.saved.jobs.values().filter(|j| shown.contains(&j.id) && sees(j)).map(|j| Job { instruction: String::new(), ..j.clone() }).collect();
+        Overview {
+            host_name: self.name.clone(),
+            stopped: inner.saved.stopped,
+            machines,
+            works,
+            jobs,
+            owner: inner.rules.owner(who),
+            rules: inner.rules.seq,
+            heard: inner.heard.values().cloned().collect(),
+        }
     }
 }
 

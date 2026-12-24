@@ -430,6 +430,14 @@ pub struct Outcome {
     pub deleted: Vec<String>,
 }
 
+/// The latest rule that a machine knows, as signed by it. Until an owner device
+/// has seen this, an old rule may still count there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Heard {
+    pub group: String,
+    pub seq: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Approved {
     pub at: u64,
@@ -450,6 +458,8 @@ pub struct Assignment {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncReply {
+    /// The number of the latest rule.
+    pub rules: u64,
     pub start: Vec<Assignment>,
     pub cancel: Vec<String>,
     pub keep: Vec<String>,
@@ -523,6 +533,8 @@ pub struct Overview {
     pub owner: bool,
     /// The number of the latest rule.
     pub rules: u64,
+    /// What each machine last said that it knows.
+    pub heard: Vec<Signed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -534,6 +546,9 @@ pub struct Device {
     pub owner: bool,
     /// May send work, not only do it.
     pub submit: bool,
+    /// May do work, so its results are believed. Taken from a host that is only
+    /// to pass things on.
+    pub work: bool,
     pub paired: u64,
 }
 
@@ -631,6 +646,7 @@ pub enum Request {
     Sync {
         resources: Box<Resources>,
         active: Vec<String>,
+        heard: Signed,
     },
     Source {
         id: String,

@@ -149,6 +149,18 @@ struct Live {
 struct OpenCode {
     code: Code,
     until: u64,
+    /// The one machine that has used it. A second one is not listened to, or a
+    /// dishonest host could try until the numbers happen to match.
+    used: Option<String>,
+}
+
+/// Clears `joining` however joining ends, also when the page that asked goes away.
+struct Done<'a>(&'a Mutex<Option<Joining>>);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// A machine that used one of those codes.
@@ -168,6 +180,7 @@ struct Pairing {
 
 /// This machine on its way into a group.
 struct Joining {
+    /// Empty until the other side has answered.
     check: String,
     answer: Option<tokio::sync::oneshot::Sender<bool>>,
 }
@@ -337,7 +350,10 @@ impl Daemon {
             let rule = rules.write(&key, make(&rules)?)?;
             // Try it here first, for a plain reason if it cannot be.
             rules.clone().add(&rule)?;
-            match link.call(&Request::Change { rule }).await? {
+            // Once it is sent, it is signed. If the answer gets lost, it may still count.
+            let sent = link.call(&Request::Change { rule }).await;
+            match sent.with_context(|| t!("不确定有没有生效，请重新看一次名单", "it is not certain whether this took effect; look at the list again"))?
+            {
                 Reply::Ok => return self.trust.catch_up(&link).await.map(drop),
                 Reply::Behind => continue,
                 _ => bail!("unexpected reply"),
@@ -387,7 +403,7 @@ impl Daemon {
         let until = now() + CODE_LIFETIME;
         let start = {
             let mut p = self.pairing.lock().unwrap();
-            p.codes.insert(code.gate(), OpenCode { code, until });
+            p.codes.insert(code.gate(), OpenCode { code, until, used: None });
             !std::mem::replace(&mut p.watching, true)
         };
         if start {
@@ -422,9 +438,11 @@ impl Daemon {
             p.candidates.retain(|id, c| pending.iter().any(|n| n.id == *id && n.commit == c.info.commit));
             let Pairing { codes, candidates, .. } = &mut *p;
             for n in pending {
-                let Some(open) = codes.get(&n.gate) else { continue };
+                let Some(open) = codes.get_mut(&n.gate) else { continue };
                 match candidates.get_mut(&n.id) {
+                    None if open.used.is_some() => send.push(Request::PairRefuse { id: n.id }),
                     None => {
+                        open.used = Some(n.id.clone());
                         let nonce = net::nonce();
                         send.push(Request::PairNonce { id: n.id.clone(), nonce: nonce.clone() });
                         // Names are shown to the person and signed, so keep them plain whoever sent them.
@@ -457,14 +475,23 @@ impl Daemon {
         let code = Code::decode(code)?;
         let mut config = self.home.load()?;
         ensure!(config.role != Role::Host, t!("这台电脑是主机，不能加入别的主机", "this machine is a host and cannot join another"));
-        ensure!(self.joining.lock().unwrap().is_none(), t!("已经在加入了", "already joining"));
+        let (answer, sure) = tokio::sync::oneshot::channel();
+        {
+            let mut joining = self.joining.lock().unwrap();
+            ensure!(joining.is_none(), t!("已经在加入了", "already joining"));
+            *joining = Some(Joining { check: String::new(), answer: Some(answer) });
+        }
+        let _done = Done(&self.joining);
         set_name(&mut config, name);
         // A host with its own relay hands that on in the code.
         let own = code.host.relay.clone().filter(|r| !r.contains("iroh.link") && !r.contains("iroh.network"));
         let relay = if relay.is_empty() { own.unwrap_or_default() } else { check_relay(relay)? };
         let ep = net::endpoint(self.key()?, &self.setup(&relay), false).await?;
-        let (answer, sure) = tokio::sync::oneshot::channel();
-        let show = |check| *self.joining.lock().unwrap() = Some(Joining { check, answer: Some(answer) });
+        let show = |check| {
+            if let Some(j) = self.joining.lock().unwrap().as_mut() {
+                j.check = check;
+            }
+        };
         // Without a yes here too, someone who had swapped the code could take this
         // machine in while the real host knows nothing of it.
         let sure = async {
@@ -474,7 +501,6 @@ impl Daemon {
             }
         };
         let joined = tokio::try_join!(net::join(&ep, &code, &config.name, show), sure);
-        *self.joining.lock().unwrap() = None;
         ep.close().await;
         let ((host, rules), ()) = joined?;
         self.stop().await;
@@ -483,6 +509,8 @@ impl Daemon {
         self.trust.set(Some(rules))?;
         self.home.update(|c| {
             (c.role, c.name, c.relay, c.host) = (Role::Member, name, relay, code.host.clone());
+            // What another host was allowed to have done here is not passed on.
+            c.grants = Grants::default();
             Ok(())
         })?;
         self.start().await?;
@@ -547,7 +575,7 @@ impl Daemon {
             }
             Ask::Join { code, name, relay } => self.join(&code, &name, &relay).await,
             Ask::JoinConfirm { yes } => {
-                let tell = self.joining.lock().unwrap().as_mut().and_then(|j| j.answer.take());
+                let tell = self.joining.lock().unwrap().as_mut().filter(|j| !j.check.is_empty()).and_then(|j| j.answer.take());
                 let _ = tell.context(t!("现在没有在加入", "nothing is being joined"))?.send(yes);
                 Ok(json!({}))
             }
@@ -714,7 +742,7 @@ impl Daemon {
                         let taken = |n: &str| rules.members.values().any(|m| m.id != id && m.name == n);
                         let name = (1..).map(|n| if n == 1 { info.name.clone() } else { format!("{}-{n}", info.name) }).find(|n| !taken(n)).unwrap_or_default();
                         // A new machine does work. That it may send work too is a choice of its own.
-                        Ok(Change::Device { device: Device { id: id.clone(), name, os: info.os.clone(), owner, submit: owner, paired: now() } })
+                        Ok(Change::Device { device: Device { id: id.clone(), name, os: info.os.clone(), owner, submit: owner, work: true, paired: now() } })
                     })
                     .await?;
                 } else {
@@ -726,7 +754,10 @@ impl Daemon {
             Ask::Device { id, owner, submit } => {
                 self.change(|rules| {
                     let d = rules.members.get(&id).context("no such device")?;
-                    Ok(Change::Device { device: Device { owner, submit, ..d.clone() } })
+                    // A host without a say only passes things on. If its results were
+                    // believed, it could still slip programs into the next step.
+                    let work = id != rules.host || owner;
+                    Ok(Change::Device { device: Device { owner, submit: submit && work, work, ..d.clone() } })
                 })
                 .await?;
                 Ok(json!({}))
@@ -790,7 +821,7 @@ impl Daemon {
             "tasks_here": self.places()?,
             "autostart": claude::autostart_on(&self.home),
             "trouble": *self.trouble.lock().unwrap(),
-            "joining": self.joining.lock().unwrap().as_ref().map(|j| json!({ "check": j.check, "sure": j.answer.is_none() })),
+            "joining": self.joining.lock().unwrap().as_ref().filter(|j| !j.check.is_empty()).map(|j| json!({ "check": j.check })),
         });
         let live = self.live.read().await;
         let Some(l) = live.as_ref() else { return Ok(out) };
@@ -811,16 +842,19 @@ impl Daemon {
             {
                 out["trouble"] = json!(format!("{e:#}"));
             }
-            let rules = self.trust.get()?;
-            if rules.owner(&self.key()?.public().to_string()) {
-                if let Ok(a) = self.approvals(&link).await {
-                    out["approvals"] = json!(a);
-                }
-                out["devices"] = json!(rules.members.values().collect::<Vec<_>>());
-                out["host_id"] = json!(rules.host);
-                out["pending"] = json!(self.pair_pending());
-            }
+            out["behind"] = json!(self.trust.get()?.behind(&o.heard));
             out["overview"] = serde_json::to_value(o)?;
+        }
+        // Not only when the host answers with an overview: a machine that spoils that
+        // still has to be removable.
+        let rules = self.trust.get()?;
+        if rules.owner(&self.key()?.public().to_string()) {
+            if let Ok(Ok(a)) = tokio::time::timeout(Duration::from_secs(6), self.approvals(&link)).await {
+                out["approvals"] = json!(a);
+            }
+            out["devices"] = json!(rules.members.values().collect::<Vec<_>>());
+            out["host_id"] = json!(rules.host);
+            out["pending"] = json!(self.pair_pending());
         }
         out["host"] = serde_json::to_value(link.status())?;
         Ok(out)
@@ -960,6 +994,15 @@ impl Daemon {
             steps.is_some_and(|n| passed.len() == n),
             t!("找不到每一步都通过的证明，没有合并。请再跑一次。", "there is no proof that every step passed, so it was not merged. Run it again.")
         );
+        let secrets = git::secrets_changed(&place, &self.store)?;
+        ensure!(
+            secrets.is_empty(),
+            t!(
+                "这些文件像是密码或数据库，没有测过，也不该合并进去：{}。请移走或写进 .gitignore。",
+                "these files look like secrets or databases; they were not tested and should not be merged: {}. Move them away or add them to .gitignore.",
+                secrets.join(", ")
+            )
+        );
         let tree = git::tree(&place, &self.store)?;
         ensure!(tree == work.tree && tree == place.sent, t!("代码在测试之后又改过，请再跑一次", "the code has changed since it was tested; run it again"));
         Ok(place)
@@ -1011,7 +1054,10 @@ impl Daemon {
             to.into()
         };
         let rules = self.trust.catch_up(&link).await?;
-        let files = self.proved(&link, &rules, &job.id).await?.3.outputs;
+        let (order, _, _, done) = self.proved(&link, &rules, &job.id).await?;
+        let here = self.places()?.get(&job.work).and_then(|p| p.order.clone());
+        ensure!(here.is_none_or(|o| o == order), t!("拿到的结果不是这一轮的，没有采用", "the result is not from this round and was not taken"));
+        let files = done.outputs;
         ensure!(!files.is_empty(), t!("{} 没有可以取回的文件", "{} has no files to fetch", id));
         link.download(&self.store, files.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
         std::fs::create_dir_all(&base)?;
@@ -1029,7 +1075,9 @@ impl Daemon {
 async fn remember_host(home: Home, link: Link) {
     loop {
         if let Ok(Reply::Hello { addr, .. }) = link.call(&Request::Hello).await {
-            link.set_host(addr.clone());
+            if home.load().is_ok_and(|c| c.host.id == addr.id) {
+                link.set_host(addr.clone());
+            }
             let _ = home.update(|c| {
                 if c.host != addr && c.host.id == addr.id {
                     c.host = addr;

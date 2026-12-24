@@ -103,6 +103,16 @@ pub fn tree(place: &Place, store: &Store) -> Result<String> {
     Ok(tree_hash(&project::scan(&place.folder, &p, store)?.files))
 }
 
+/// Changed files that were held back as secrets. They were never tested and must
+/// not slip into the project's history.
+pub fn secrets_changed(place: &Place, store: &Store) -> Result<Vec<String>> {
+    let p = Project::load_near(&place.folder, &place.repo)?;
+    let held = project::scan(&place.folder, &p, store)?.held_back;
+    let status = git(&place.folder, &["status", "--porcelain", "-z", "--untracked-files=all"])?;
+    let changed: std::collections::HashSet<&str> = status.split('\0').filter_map(|l| l.get(3..)).collect();
+    Ok(held.into_iter().filter(|h| changed.contains(h.as_str())).collect())
+}
+
 pub fn commit(place: &Place) -> Result<()> {
     git(&place.folder, &["add", "-A"])?;
     if !git(&place.folder, &["status", "--porcelain"])?.is_empty() {
@@ -268,6 +278,21 @@ mod tests {
         assert!(matches!(merge(&x).unwrap(), Merge::Done(_)));
         finish(&x).unwrap();
         assert!(!mark.exists(), "a hook from the branch was run");
+    }
+
+    #[test]
+    fn secrets_that_git_does_not_ignore_are_noticed() {
+        let (d, r) = repo();
+        write(&r, crate::project::FILE, "project = 'x'\n");
+        write(&r, "old.pem", "x");
+        git(&r, &["add", "-A"]).unwrap();
+        git(&r, &["commit", "-m", "second"]).unwrap();
+        let x = start(&r, "x").unwrap();
+        let store = Store::at(d.path().join("store")).unwrap();
+        assert!(secrets_changed(&x, &store).unwrap().is_empty(), "already in the history");
+        write(&x.folder, "conf/.env", "PASSWORD=1");
+        write(&x.folder, "b.txt", "two\n");
+        assert_eq!(secrets_changed(&x, &store).unwrap(), ["conf/.env"]);
     }
 
     #[test]

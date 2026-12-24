@@ -14,6 +14,7 @@ This page comes from the author's own review. It is not an independent audit.
 
 - A new computer only does work at first. Whether it may send work is up to you.
 - The host starts as an owner device. Once there is another one, you can take approving away from the host under **Paired devices**, and it is best to do so.
+- A host without the right to approve only passes things on. It does no work and sends none.
 - One owner device always stays. If all of them are lost, nobody can approve, and you have to set up and pair again.
 
 ## What each computer checks for itself
@@ -24,8 +25,9 @@ The host only passes things on and hands them out. Before a computer does any wo
 2. **Sender:** the computer that sent the work is still on the list and may send work.
 3. **Files:** the files are the very ones that were signed when the work was sent.
 4. **Time:** it was sent less than 7 days ago.
-5. **The step before:** its result is signed by a paired computer.
-6. **Its own settings:** you ticked this kind of work on this computer.
+5. **The step before:** its result is signed by a computer that may do work, and holds only files that were approved as outputs.
+6. **The place:** this is the computer, system or VM that the approval names.
+7. **Its own settings:** you ticked this kind of work on this computer.
 
 When you fetch results or merge, your computer checks signatures too, and does not rely on the host saying that everything passed.
 
@@ -34,13 +36,17 @@ A new computer learns from the pairing code which list to believe, so copy the c
 ## What it does not stop
 
 - **Someone who breaks into a host that may still approve.** Its key can approve anything. Take approving away from it to avoid this.
-- **Someone who breaks into a host that may not approve.** They cannot make other computers run anything new. They can still see the code and results that pass through, delay or cancel work, run work from the last 7 days again, and be late in telling the others that a computer was removed or an approval taken back.
+- **Someone who breaks into a host that may not approve.** They cannot make other computers run anything new. They can still see the code and results that pass through, delay or cancel work, run work from the last 7 days again, and keep from the others that a computer was removed, an approval taken back, or the host itself may no longer approve.
 - **The project's own code.** Approving “build this project” lets its build scripts and tests run on that computer. A computer that may send work can change those files, so allow only ones you trust to send.
 - **Builds on an owner device.** They run under the same account, so a bad program could approve things as you. Leave builds to computers that only work. Safer still, run masterbrain under a Windows account with few rights.
 - **Someone who breaks into a computer that does work.** It can hand back bad results, or say that a test passed when it did not.
 - **Anyone, or any AI, that can run commands on an owner device.** It can do what you can. The tools given to Claude cannot approve, pair or merge, and only reach projects that you added, but letting Claude Code run any command without asking takes that protection away.
 - **Programs that hide from cancelling.** Cancelling stops what a job started, but a program that means to get away may stay behind.
 - **What an AI is shown.** When Claude checks progress it sees error summaries and the latest line of output, which go to Anthropic. Full logs and screenshots stay on your computers unless you have it fetch and open them. Passwords are blanked where they are recognised, but do not let programs print real ones. Settings files such as `web.config` are needed for building and are sent as they are.
+
+## When a change takes effect
+
+After you remove a computer, take back an approval or take approving away, each computer goes by it once it has connected and received the new list. Those that have not are named under **Paired devices**. Each computer signs that itself, so the host cannot answer for it.
 
 ## When a computer is lost
 

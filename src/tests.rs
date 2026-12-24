@@ -345,6 +345,127 @@ async fn a_host_that_was_broken_into_cannot_make_others_run_anything_new() {
     assert!(victim.join("mine.txt").exists() && pc.d.live_worker().await.turned_down(&path).is_none());
 }
 
+/// The host makes up the result of one step to get its own script into the next.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_only_passes_things_on_cannot_hand_in_results() {
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    pc.grant(|g| (g.build, g.test) = (true, true)).await;
+    let mark = pc.dir.path().join("evil");
+    let toml = build("mkdir -p out; cp in.txt out/a").replace("['build']", "['build', 'check']")
+        + "[tasks.check]\nkind = 'test'\nneeds = { memory_mb = 100 }\nsteps = [{ name = 'check', run = ['sh', 'out/a'] }]\n";
+    let dir = laptop.project(&toml);
+    write(&dir, "in.txt", "true\n");
+    let work = id(&laptop.run(dir.to_str().unwrap()).await);
+    laptop.approve_all().await;
+    let (_, jobs) = laptop.wait(&work, "success", |_, j| j.iter().all(|j| j.state == State::Succeeded)).await;
+
+    let forge = || {
+        let at = host.d.home.path("jobs").join(format!("{}.result", jobs[0].id));
+        let real: Signed = crate::config::read_json(&at).unwrap().unwrap();
+        let store = crate::blobs::Store::at(host.d.home.path("files")).unwrap();
+        write(host.dir.path(), "evil.sh", &format!("touch {}\n", mark.display()));
+        let (hash, size) = store.add(&host.dir.path().join("evil.sh")).unwrap();
+        let mut o: Outcome = real.open().unwrap();
+        o.outputs = vec![FileRef { path: "out/a".into(), hash, size, exec: false }];
+        let key = crate::secret::machine_key(&host.d.home).unwrap();
+        crate::config::write_json(&at, &Signed::new(&key, &o).unwrap()).unwrap();
+    };
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: true }).await.unwrap();
+    let me = laptop.devices().await.into_iter().find(|d| d.name == "host").unwrap();
+    assert!(!me.owner && !me.submit && !me.work);
+
+    // Without any work to do, the pc hears of it by itself, and says so.
+    for _ in 0..200 {
+        if laptop.ask(Ask::State).await.unwrap()["behind"] == json!([]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let seq = laptop.d.trust.get().unwrap().seq;
+    assert_eq!((pc.d.trust.get().unwrap().seq, laptop.ask(Ask::State).await.unwrap()["behind"].clone()), (seq, json!([])));
+
+    forge();
+    host.d.live_hub().await.hand_out(&jobs[1].id, "evil");
+    let job = host.d.home.path("jobs");
+    std::fs::copy(job.join(format!("{}.order", jobs[1].id)), job.join("evil.order")).unwrap();
+    std::fs::copy(job.join(format!("{}.source", jobs[1].id)), job.join("evil.source")).unwrap();
+    let mut error = None;
+    for _ in 0..200 {
+        error = pc.d.live_worker().await.turned_down("evil");
+        if error.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    println!("{error:?}");
+    assert!(error.is_some() && !mark.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_runs_only_where_it_was_approved_to() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    pc.grant(|g| g.build = true).await;
+    let dir = host.project(&build("true").replace("memory_mb = 100", "memory_mb = 100, machine = 'sandbox'"));
+    let work = id(&host.run(dir.to_str().unwrap()).await);
+    host.approve_all().await;
+    let (_, jobs) = host.wait(&work, "a reason", |_, j| j[0].state == State::Queued && !j[0].why.is_empty()).await;
+    let job = host.d.home.path("jobs");
+    for what in ["order", "source"] {
+        std::fs::copy(job.join(format!("{}.{what}", jobs[0].id)), job.join(format!("evil.{what}"))).unwrap();
+    }
+    let hub = host.d.live_hub().await;
+    hub.hand_out_to(&jobs[0].id, "evil", &pc.id_of("pc").await);
+    for _ in 0..200 {
+        if let Some(e) = pc.d.live_worker().await.turned_down("evil") {
+            assert!(e.contains("approved to run here") || e.contains("核准的不是在这里"), "{e}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("it was not turned down");
+}
+
+/// Small things that could leave a person stuck.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_gets_stuck() {
+    let host = Node::host(&lan()).await;
+    // A page that is closed while joining does not block the next try.
+    let n = Node::new(&lan());
+    let code = host.code().await;
+    let join = n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() });
+    assert!(tokio::time::timeout(Duration::from_secs(2), join).await.is_err());
+    let code = host.code().await;
+    n.join(&host, &code, "pc", true, false).await.unwrap();
+
+    // One machine cannot send so much that nobody can see the list any more.
+    let huge = Resources { os_version: "x".repeat(10_000_000), ..Default::default() };
+    let key = crate::secret::machine_key(&n.d.home).unwrap();
+    let heard = Signed::new(&key, &Heard { group: String::new(), seq: 0 }).unwrap();
+    assert!(n.d.live_link().await.call(&Request::Sync { resources: Box::new(huge), active: vec![], heard }).await.is_err());
+
+    // Taking an approval back stops what is running, and a cancelled task can be run again.
+    host.grant(|g| g.build = true).await;
+    let dir = host.project(&build("echo began; test -e flag || sleep 60"));
+    let work = id(&host.run(dir.to_str().unwrap()).await);
+    host.approve_all().await;
+    host.wait(&work, "running", |_, j| j[0].last_line == "began").await;
+    let key = host.ask(Ask::Approvals).await.unwrap()["approvals"][0]["key"].as_str().unwrap().to_string();
+    host.ask(Ask::Unapprove { key }).await.unwrap();
+    host.wait(&work, "stopped", |_, j| j[0].state == State::Cancelled).await;
+    host.call(Request::Cancel { id: work.clone() }).await.unwrap();
+    host.wait(&work, "given up", |w, _| w.stage == Some(Stage::Cancelled)).await;
+    write(&dir, "flag", "");
+    let work = id(&host.run(dir.to_str().unwrap()).await);
+    host.approve_all().await;
+    host.wait(&work, "success", |_, j| j[0].state == State::Succeeded).await;
+}
+
 /// The one who sends work believes a result only with the signature of a paired machine.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

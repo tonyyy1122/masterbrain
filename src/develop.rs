@@ -21,7 +21,12 @@ const OFF_LIMITS: &[&str] =
 
 /// Checked where the session ran, and again on the machine that takes its work in.
 pub fn off_limits(path: &str) -> bool {
-    path.to_lowercase().split('/').any(|part| OFF_LIMITS.contains(&part))
+    path.split('/').any(|part| {
+        let part = crate::blobs::seen_as(part);
+        // Windows also knows a file by a short name, such as CLAUDE~1.
+        let short = part.split('.').next().and_then(|p| p.rsplit_once('~')).is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        short || OFF_LIMITS.contains(&part.as_str())
+    })
 }
 
 pub fn command(program: &str, dir: &Path, o: &DevelopOptions, instruction: &str) -> Cmd {
@@ -150,6 +155,16 @@ mod tests {
         assert_eq!(describe(r#"{"type":"result","subtype":"success","is_error":false,"result":"Fixed it"}"#), Some(("Fixed it".into(), Some(true))));
         assert_eq!(describe(r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#), Some(("error_max_turns".into(), Some(false))));
         assert_eq!(describe("not json"), None);
+    }
+
+    #[test]
+    fn other_spellings_of_such_files_are_refused_too() {
+        for bad in ["CLAUDE~1/settings.json", "MCP~1.JSO", ".cla\u{200c}ude/settings.json", ".VSCode/tasks.json", "a/.Git/x"] {
+            assert!(off_limits(bad), "{bad}");
+        }
+        for good in ["src/a~b.cs", "claude/a.cs", "a~.txt", "backup~/x", "主程式.cs"] {
+            assert!(!off_limits(good), "{good}");
+        }
     }
 
     #[test]

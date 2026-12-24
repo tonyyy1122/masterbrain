@@ -124,9 +124,21 @@ impl Worker {
             let me = self.clone();
             if let Ok(Ok(resources)) = tokio::task::spawn_blocking(move || me.check()).await {
                 let active: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
-                match self.link.call(&Request::Sync { resources: Box::new(resources), active }).await {
+                let sync = self.trust.get().and_then(|r| {
+                    let heard = Signed::new(&self.key, &Heard { group: r.group, seq: r.seq })?;
+                    Ok(Request::Sync { resources: Box::new(resources), active, heard })
+                });
+                let Ok(sync) = sync else { return };
+                match self.link.call(&sync).await {
                     Ok(Reply::Sync(r)) => {
                         last_ok = Instant::now();
+                        // At once, not only when there is work: until then, a rule that
+                        // was taken back would still count here.
+                        if self.trust.get().is_ok_and(|mine| mine.seq != r.rules)
+                            && let Err(e) = self.trust.catch_up(&self.link).await
+                        {
+                            eprintln!("rules: {e:#}");
+                        }
                         self.follow(r);
                     }
                     _ if last_ok.elapsed() > ALONE_FOR => self.stop_all(),
@@ -257,6 +269,19 @@ impl Worker {
         let rules = self.trust.catch_up(&self.link).await?;
         let order = rules.check_order(&a.order, Some(now()))?;
         let item = rules.check_step(&order, a.index)?;
+        // Where it runs is part of what was approved.
+        let me = rules.members.get(&self.key.public().to_string()).context("not a member")?;
+        let (needs, latest) = (&item.task.needs, self.latest());
+        let vm_os = || latest.vms.iter().find(|v| v.name == a.vm).map(|v| v.guest_os.clone()).unwrap_or_default();
+        let os_ok = match item.task.kind {
+            Kind::VmTest => vm_os() == if needs.os.is_empty() { "windows" } else { &needs.os },
+            _ => needs.os.is_empty() || needs.os == std::env::consts::OS,
+        };
+        let vm_ok = item.task.vm.as_ref().is_none_or(|v| v.name.is_empty() || v.name == a.vm);
+        ensure!(
+            me.work && os_ok && vm_ok && (needs.machine.is_empty() || needs.machine == me.name),
+            t!("这个任务核准的不是在这里跑", "this task was not approved to run here")
+        );
         // And this machine's own settings have the last word.
         ensure!(config.grants.allows(item.task.kind), t!("这台电脑没有允许做这种工作", "this machine is not allowed to do this kind of work"));
         project::check_task(&item.name, &item.task)?;
@@ -390,7 +415,7 @@ impl Worker {
 
     fn vm_result(&self, a: &Checked, dir: &Path, log: &JobLog, code: i32) -> Result<Finish> {
         let mut globs = a.task.outputs.clone();
-        globs.push("masterbrain-screen.png".into());
+        globs.push(vmware::SCREENSHOT.into());
         globs.extend(a.task.vm.iter().flat_map(|v| &v.copy_out).map(|c| c.to.clone()));
         let error = if code == 0 { String::new() } else { t!("虚拟机里的测试失败，代码 {}", "the test in the VM failed with code {}", code) };
         Ok(Finish { ok: code == 0, exit_code: code, error, outputs: self.gather(dir, &globs, log)?, ..Default::default() })

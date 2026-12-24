@@ -452,7 +452,7 @@ mod tests {
     fn a_host_cannot_make_up_the_rules_for_a_new_machine() {
         let (host, pc) = (SecretKey::generate(), SecretKey::generate().public().to_string());
         let device = |name: &str, id: &str| crate::proto::Change::Device {
-            device: crate::proto::Device { id: id.into(), name: name.into(), os: String::new(), owner: false, submit: false, paired: 0 },
+            device: crate::proto::Device { id: id.into(), name: name.into(), os: String::new(), owner: false, submit: false, work: true, paired: 0 },
         };
         let list = |name: &str| {
             let mut l = vec![Rules::found(&host, name, "macos").unwrap()];

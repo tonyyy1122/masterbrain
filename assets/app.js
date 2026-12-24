@@ -209,6 +209,8 @@ function taskText(t) {
   if (t.needs.memory_mb) need.push(gb(t.needs.memory_mb));
   if (t.needs.cpus) need.push(T(`${t.needs.cpus} 核`, `${t.needs.cpus} cores`));
   if (t.needs.machine) need.push(t.needs.machine);
+  if (t.needs.disk_mb) need.push(T(`硬盘 ${gb(t.needs.disk_mb)}`, `${gb(t.needs.disk_mb)} of disk`));
+  if (t.needs.tools?.length) need.push(...t.needs.tools);
   if (need.length) out.push(dim(T("需要：", "Needs: ") + list(need)));
   if (t.kind === "develop") {
     out.push(p(T(`开一个 Claude Code session 改代码。它只能读和改这个任务的文件，不能跑命令，最多 ${t.develop?.max_turns || 50} 轮。会用到那台电脑上登录的 Claude 账号的用量。`, `Opens a Claude Code session to edit the code. It can only read and change this task’s files, cannot run commands, and stops after ${t.develop?.max_turns || 50} turns. It uses the plan of the Claude account signed in on that computer.`)));
@@ -216,13 +218,16 @@ function taskText(t) {
   const word = (a) => (/^[^\s"']+$/.test(a) ? a : JSON.stringify(a));
   for (const s of t.steps || []) {
     const env = Object.entries(s.env || {}).map(([k, v]) => `${k}=${word(v)}\n`).join("");
-    out.push(el("pre", {}, env + (s.dir ? s.dir + "> " : "") + s.run.map(word).join(" ")));
+    out.push(dim(s.name), el("pre", {}, env + (s.dir ? s.dir + "> " : "") + s.run.map(word).join(" ")));
   }
   // Everything that is approved is shown, not only the commands.
   const copies = (l) => l.map((c) => `${c.from} → ${c.to}`);
   if (t.outputs?.length) out.push(dim(T("带回：", "Brings back: ") + list(t.outputs)));
   if (t.vm?.copy_in?.length) out.push(dim(T("放进虚拟机：", "Into the VM: ") + list(copies(t.vm.copy_in))));
   if (t.vm?.copy_out?.length) out.push(dim(T("从虚拟机取出：", "Out of the VM: ") + list(copies(t.vm.copy_out))));
+  if (t.vm?.screenshot) out.push(dim(T("结束时截图", "Takes a picture at the end")));
+  if (t.vm?.interactive) out.push(dim(T("在虚拟机的桌面上执行", "Runs on the VM’s desktop")));
+  out.push(dim(T(`最多 ${t.timeout_minutes || 60} 分钟`, `At most ${t.timeout_minutes || 60} minutes`) + (t.develop?.max_budget_usd ? `, $${t.develop.max_budget_usd}` : "")));
   if (t.develop?.model) out.push(dim(T("模型：", "Model: ") + t.develop.model));
   if (t.vm) out.push(dim(T(`先还原测试虚拟机${t.vm.name ? "“" + t.vm.name + "”" : ""}的快照，再在里面跑。`, `Reverts the test VM${t.vm.name ? " “" + t.vm.name + "”" : ""} to its snapshot, then runs inside it.`)));
   return out;
@@ -527,12 +532,12 @@ function devices() {
       const set = (owner, submit) => ask("device", { id: d.id, owner, submit });
       return el("div", { class: "card" }, el("div", { class: "row" },
         el("b", {}, d.name), dim(`${osName(d.os)} · ${d.id.slice(0, 10)}`), d.owner && el("span", { class: "badge blue" }, T("管理装置", "Owner")), isHost && el("span", { class: "badge" }, T("主机", "Host")),
-        !d.owner && dim(d.submit ? T("能派工作", "may send work") : T("只干活", "only works")), el("span", { class: "grow" }),
+        !d.owner && dim(d.submit ? T("能派工作", "may send work") : d.work ? T("只干活", "only works") : T("只传话", "only passes things on")), el("span", { class: "grow" }),
         d.owner
           ? others && careful(isHost ? T("让主机不能核准", "Take approving from the host") : T("改为一般电脑", "Make it a plain computer"),
-              isHost ? T("之后只有其他管理装置能核准和加电脑。它们全部遗失的话，要重新设定。", "Then only the other owner devices can approve and add computers. If all of them are lost, you have to set up again.") : T("它就不能再核准。", "It can no longer approve."), () => set(false, false))
+              isHost ? T("之后主机只传话和分配，自己不干活、也不派工作。其他管理装置全部遗失的话，要重新设定。", "The host then only passes things on: it does no work and sends none. If all other owner devices are lost, you have to set up again.") : T("它就不能再核准。", "It can no longer approve."), () => set(false, false))
           : careful(T("设为管理装置", "Make it an owner device"), T("它就能核准任何任务。", "It can then approve anything."), () => set(true, true)),
-        !d.owner && button(d.submit ? T("改为只干活", "Let it only do work") : T("让它也能派工作", "Let it send work too"), () => set(false, !d.submit)),
+        !d.owner && !isHost && button(d.submit ? T("改为只干活", "Let it only do work") : T("让它也能派工作", "Let it send work too"), () => set(false, !d.submit)),
         !isHost && (!d.owner || others) && careful(T("移除", "Remove"), T("会马上断线，它上面的工作会中断。", "It is cut off at once and its jobs are interrupted."), () => ask("remove_device", { id: d.id }))),
         isHost && d.owner && others && dim(T("主机整天开着，不常有人看着。拿掉它的核准权，就算它被入侵，也不能叫其他电脑执行没核准过的东西。", "The host is on all day with nobody watching. Without the right to approve, it cannot make the others run anything new even if someone breaks into it.")));
     }),
@@ -543,6 +548,11 @@ function devices() {
         el("pre", { class: "code" }, code.code),
         button(T("复制", "Copy"), () => navigator.clipboard.writeText(code.code).then(() => T("已复制", "Copied"))))),
   ];
+}
+
+function behind() {
+  if (!S.devices || !S.behind?.length) return null;
+  return el("div", { class: "card amber" }, T(`还没收到最新名单：${list(S.behind)}。在它们连上之前，刚移除的电脑和刚收回的核准在那里还算数。`, `Have not received the latest list yet: ${list(S.behind)}. Until they connect, a computer just removed or an approval just taken back still counts there.`));
 }
 
 // ---- Loop ----
@@ -565,6 +575,8 @@ function draw() {
   part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.disk_free_mb >> 10, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay], here);
   part("projects", [S.role, S.projects], projects);
   part("devices", [S.devices, S.host_id, code?.code], devices);
+  // On its own, so that it does not redraw a question that is being answered.
+  part("behind", S.behind, behind);
 }
 
 let loading = false;

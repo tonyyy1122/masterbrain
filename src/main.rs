@@ -106,6 +106,12 @@ enum Command {
     Join {
         code: String,
     },
+    /// Show paired computers
+    Devices,
+    /// Remove a computer by its name (owner device)
+    Remove {
+        name: String,
+    },
     /// Look at tasks waiting for approval and decide (owner device)
     Approve,
     /// Cancel everything and stop handing out work
@@ -136,7 +142,7 @@ async fn run(command: Command) -> Result<()> {
             start(&home).await?;
             let url = page(&home).await?;
             println!("{}", t!("masterbrain 正在执行。页面（只能打开一次）：{}", "masterbrain is running. Page (opens once): {}", url));
-            claude::open(&url);
+            claude::open_page(&home, &url)?;
         }
         Command::Start => start(&home).await?,
         Command::Up => up(home).await?,
@@ -243,6 +249,26 @@ async fn run(command: Command) -> Result<()> {
                 r = confirm => r?,
             };
             println!("{}", t!("已加入 {}。打开页面选这台电脑可以做什么。", "joined {}. Open the page to choose what this machine may do.", text(&v["host"])));
+        }
+        Command::Devices => {
+            for d in daemon::call(&home, &Ask::State).await?["devices"].as_array().into_iter().flatten() {
+                let may = [("owner", "owner"), ("submit", "send"), ("work", "work")]
+                    .iter()
+                    .filter(|(k, _)| d[*k] == true)
+                    .map(|(_, n)| *n)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("{} ({}) {}: {may}", text(&d["name"]), text(&d["os"]), text(&d["id"]).get(..10).unwrap_or(""));
+            }
+        }
+        Command::Remove { name } => {
+            let s = daemon::call(&home, &Ask::State).await?;
+            let Some(d) = s["devices"].as_array().into_iter().flatten().find(|d| d["name"] == name.as_str()) else {
+                bail!(t!("没有叫“{}”的电脑", "there is no computer \"{}\"", name))
+            };
+            if yes(&t!("移除 {}？", "Remove {}?", name))? {
+                daemon::call(&home, &Ask::RemoveDevice { id: text(&d["id"]) }).await?;
+            }
         }
         Command::Approve => {
             let v = daemon::call(&home, &Ask::Approvals).await?;

@@ -46,6 +46,9 @@ impl Note for Rule {
 impl Note for Order {
     const KIND: &'static str = "masterbrain order 1";
 }
+impl Note for Heard {
+    const KIND: &'static str = "masterbrain heard 1";
+}
 impl Note for Outcome {
     const KIND: &'static str = "masterbrain result 1";
 }
@@ -91,8 +94,8 @@ pub fn files_hash(files: &[FileRef]) -> Result<String> {
 }
 
 /// The files that the next step works on: the ones before, with a step's results put in.
-pub fn overlay(mut files: Vec<FileRef>, done: &Outcome, kind: Kind) -> Result<Vec<FileRef>> {
-    check_outcome(done, kind)?;
+pub fn overlay(mut files: Vec<FileRef>, done: &Outcome, task: &Task) -> Result<Vec<FileRef>> {
+    check_outcome(done, task)?;
     let gone: HashSet<&str> = done.deleted.iter().map(String::as_str).chain(done.outputs.iter().map(|f| f.path.as_str())).collect();
     files.retain(|f| !gone.contains(f.path.as_str()));
     files.extend(done.outputs.iter().cloned());
@@ -100,8 +103,17 @@ pub fn overlay(mut files: Vec<FileRef>, done: &Outcome, kind: Kind) -> Result<Ve
 }
 
 /// Results come from another machine. Whatever it says, they stay inside the
-/// folder and off the files that steer git, masterbrain or an AI tool.
-pub fn check_outcome(done: &Outcome, kind: Kind) -> Result<()> {
+/// folder and off the files that steer git, masterbrain or an AI tool. A build
+/// brings back only what was approved as its output, so it cannot replace the
+/// project's own files for the step after it.
+pub fn check_outcome(done: &Outcome, task: &Task) -> Result<()> {
+    let kind = task.kind;
+    let mut may = task.outputs.clone();
+    if kind == Kind::VmTest {
+        may.push(crate::vmware::SCREENSHOT.into());
+        may.extend(task.vm.iter().flat_map(|v| &v.copy_out).map(|c| c.to.clone()));
+    }
+    let may = crate::project::patterns(&may)?;
     ensure!(kind == Kind::Develop || done.deleted.is_empty(), "only a development session may remove files");
     for p in done.outputs.iter().map(|f| &f.path).chain(&done.deleted) {
         safe_join(Path::new("/x"), p)?;
@@ -109,6 +121,9 @@ pub fn check_outcome(done: &Outcome, kind: Kind) -> Result<()> {
             kind != Kind::Develop || !develop::off_limits(p),
             t!("结果里有不能改的文件，没有采用：{}", "the result was not taken: it changes a file that is off limits: {}", p)
         );
+    }
+    for f in done.outputs.iter().filter(|_| kind != Kind::Develop) {
+        ensure!(may.is_match(&f.path), t!("结果里有没核准要带回的文件：{}", "the result has a file that was not approved as an output: {}", f.path));
     }
     files_hash(&done.outputs).map(drop)
 }
@@ -139,7 +154,7 @@ impl Rules {
         let r: Rule = first.open()?;
         let Change::Start { name, os } = r.change else { bail!("the first rule is not a start") };
         ensure!(r.seq == 0 && r.prev.is_empty(), "the first rule is not a start");
-        let me = Device { id: first.by.clone(), name, os, owner: true, submit: true, paired: r.at };
+        let me = Device { id: first.by.clone(), name, os, owner: true, submit: true, work: true, paired: r.at };
         let hash = first.hash::<Rule>();
         let mut rules =
             Rules { group: hash.clone(), host: first.by.clone(), seq: 0, head: hash, members: [(first.by.clone(), me)].into(), approved: BTreeMap::new() };
@@ -218,12 +233,21 @@ impl Rules {
         Ok(item)
     }
 
+    /// Members that have not said yet that they know the latest rule.
+    pub fn behind(&self, heard: &[Signed]) -> Vec<String> {
+        let knows = |id: &str| heard.iter().filter(|s| s.by == id).any(|s| s.open::<Heard>().is_ok_and(|h| h.group == self.group && h.seq >= self.seq));
+        self.members.values().filter(|m| m.work && !knows(&m.id)).map(|m| m.name.clone()).collect()
+    }
+
     /// What a machine of this group says came out of one step of an order.
     pub fn check_result(&self, order: &Signed, o: &Order, index: usize, s: &Signed) -> Result<Outcome> {
         let r: Outcome = s.open()?;
-        ensure!(self.members.contains_key(&s.by), t!("结果来自没有配对或已移除的电脑", "the result is from a machine that is not paired or was removed"));
+        ensure!(
+            self.members.get(&s.by).is_some_and(|m| m.work),
+            t!("结果来自不能干活或已移除的电脑", "the result is from a machine that may not do work or was removed")
+        );
         ensure!(r.order == order.hash::<Order>() && r.index == index, "that result belongs to other work");
-        check_outcome(&r, o.chain.get(index).context("no such step")?.task.kind)?;
+        check_outcome(&r, &o.chain.get(index).context("no such step")?.task)?;
         Ok(r)
     }
 
@@ -235,7 +259,7 @@ impl Rules {
         for (i, s) in results.iter().enumerate() {
             let r = self.check_result(order, o, i, s)?;
             ensure!(r.ok, "an earlier step did not succeed");
-            files = overlay(files, &r, o.chain[i].task.kind)?;
+            files = overlay(files, &r, &o.chain[i].task)?;
         }
         Ok(files)
     }
@@ -287,6 +311,7 @@ impl Trust {
                     mine.add(s)?;
                 }
             }
+            ensure!(mine.seq != before || list.is_empty() || mine.seq >= seq, "the host sends old rules again");
             if mine.seq != before {
                 write_json(&self.home.path(FILE), mine)?;
             }
@@ -302,7 +327,7 @@ mod tests {
     use super::*;
 
     fn dev(key: &SecretKey, name: &str, owner: bool, submit: bool) -> Change {
-        Change::Device { device: Device { id: key.public().to_string(), name: name.into(), os: "windows".into(), owner, submit, paired: 1 } }
+        Change::Device { device: Device { id: key.public().to_string(), name: name.into(), os: "windows".into(), owner, submit, work: true, paired: 1 } }
     }
     fn step(program: &str) -> ChainItem {
         let run = Step { name: "s".into(), run: vec![program.into()], ..Default::default() };
@@ -472,6 +497,43 @@ mod tests {
         ] {
             assert!(g.rules.files_for(&s, &o, 1, files.clone(), &[r]).is_err(), "{why}");
         }
-        assert!(g.rules.files_for(&s, &o, 1, files, &[]).is_err(), "no result at all");
+        assert!(g.rules.files_for(&s, &o, 1, files.clone(), &[]).is_err(), "no result at all");
+        // A host that was told to do no work cannot hand in results either.
+        let mut g = g;
+        let forged = result(&g.host, 0, true, vec![file("a.cs", 'c')], &[]);
+        assert!(g.rules.files_for(&s, &o, 1, files.clone(), std::slice::from_ref(&forged)).is_ok());
+        let mut host = g.rules.members[&g.rules.host].clone();
+        (host.owner, host.submit, host.work) = (false, false, false);
+        let laptop = g.laptop.clone();
+        g.change(&laptop, Change::Device { device: host }).unwrap();
+        assert!(g.rules.files_for(&s, &o, 1, files, &[forged]).is_err());
+    }
+
+    #[test]
+    fn a_build_brings_back_only_what_was_approved() {
+        let mut t = step("make").task;
+        t.outputs = vec!["out/**".into()];
+        let done = |p: &str| Outcome { order: String::new(), index: 0, ok: true, outputs: vec![file(p, 'a')], deleted: vec![] };
+        assert!(check_outcome(&done("out/a.dll"), &t).is_ok());
+        for bad in ["check.sh", "src/out/../x", "masterbrain.toml"] {
+            assert!(check_outcome(&done(bad), &t).is_err(), "{bad}");
+        }
+        (t.kind, t.outputs) = (Kind::VmTest, vec![]);
+        assert!(check_outcome(&done(crate::vmware::SCREENSHOT), &t).is_ok() && check_outcome(&done("a"), &t).is_err());
+    }
+
+    #[test]
+    fn who_has_not_heard_yet_is_known() {
+        let mut g = Group::new();
+        let say = |g: &Group, k: &SecretKey| Signed::new(k, &Heard { group: g.rules.group.clone(), seq: g.rules.seq }).unwrap();
+        let old = [say(&g, &g.host), say(&g, &g.laptop), say(&g, &g.pc)];
+        assert!(g.rules.behind(&old).is_empty());
+        let laptop = g.laptop.clone();
+        g.change(&laptop, g.approve(&step("make"))).unwrap();
+        assert_eq!(g.rules.behind(&old).len(), 3);
+        // The host cannot say it for them.
+        let mut lie = say(&g, &g.host);
+        lie.by = g.pc.public().to_string();
+        assert_eq!(g.rules.behind(&[say(&g, &g.laptop), lie]).len(), 2);
     }
 }
