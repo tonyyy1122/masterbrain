@@ -53,6 +53,9 @@ function say(text, bad) {
 function button(label, act, kind = "") {
   const b = el("button", { class: kind, type: "button" }, label);
   b.addEventListener("click", async () => {
+    // A part is not redrawn while someone types in it. Pressing a button ends that,
+    // also where the browser leaves the cursor in the field.
+    if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) document.activeElement.blur();
     b.disabled = true;
     try {
       const said = await act(b);

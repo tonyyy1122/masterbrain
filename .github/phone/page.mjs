@@ -1,7 +1,8 @@
 // Sets a host up with "a phone" and adds a laptop, by pressing the buttons on the
 // real pages in Chrome. Both run on this Mac, but find each other as they would
 // from two places: by the host's key, over the public lookup and relays.
-// node page.mjs <masterbrain> <read, compiled from read.swift> <folder for pictures>
+// node page.mjs <masterbrain> <read, compiled from read.swift, or -> <folder for pictures>
+// With "-" the pictures are not read, and what they show is taken from the page.
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -88,7 +89,10 @@ try {
   await until("the QR code", () => host.page.js("return !!document.querySelector('.qr')"));
 
   // The phone's camera, and what an authenticator app does with it.
-  const link = new URL(execFileSync(read, ["qr", await host.page.picture("1-qr", "#phone")], { encoding: "utf8" }).trim());
+  const qr = await host.page.picture("1-qr", "#phone");
+  const typed = await host.page.js("return document.querySelector('#phone .code').textContent.replaceAll(' ', '')");
+  const link = new URL(read === "-" ? `otpauth://totp/masterbrain:typed?issuer=masterbrain&secret=${typed}` : execFileSync(read, ["qr", qr], { encoding: "utf8" }).trim());
+  if (link.searchParams.get("secret") !== typed) throw new Error("the QR code and the key to type differ");
   console.log("QR code read:", link.protocol, link.host, decodeURIComponent(link.pathname));
   if (link.protocol !== "otpauth:" || link.searchParams.get("issuer") !== "masterbrain") throw new Error("not an authenticator link");
   const bits = [...link.searchParams.get("secret")].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
@@ -109,7 +113,8 @@ try {
   await until("the 8 lines", () => host.page.js("return !!document.querySelector('.lines')"));
   await host.page.sees("从别的网络连得到这台主机", 60);
   const shown = await host.page.js("return document.querySelector('.lines').innerText");
-  const seen = execFileSync(read, ["text", await host.page.picture("2-code", "#phone")], { encoding: "utf8" });
+  const picture = await host.page.picture("2-code", "#phone");
+  const seen = read === "-" ? shown : execFileSync(read, ["text", picture], { encoding: "utf8" });
   const digits = (s) => s.replace(/[^0-9]/g, "");
   console.log("Text in the picture is exactly the code:", digits(seen).includes(digits(shown)));
   // What a person copies: the lines of the code, not the text around it.
@@ -158,4 +163,5 @@ try {
 }
 for (const m of all) try { m.run("stop"); } catch {}
 chrome.kill();
+if (!ok) for (const m of all) try { console.error(readFileSync(join(m.home, "masterbrain.log"), "utf8").slice(-1500)); } catch {}
 process.exit(ok ? 0 : 1);

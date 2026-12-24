@@ -66,6 +66,14 @@ jobs:
           "$program" machines 2>&1 | tee said.txt || true
           grep -q "not set up yet" said.txt
           "$program" stop
+      # The same as the job "phone", without reading the pictures. Over the public relays too.
+      - name: Press the buttons in Chrome (Linux)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHROME: google-chrome
+        run: node .github/phone/page.mjs "$PWD/dist/masterbrain" - pictures
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ matrix.name }}
