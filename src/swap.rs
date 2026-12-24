@@ -16,7 +16,7 @@ use crate::config::{Home, read_json, write_json};
 use crate::proto::{VERSION, now};
 use crate::release::newer;
 use crate::t;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -121,8 +121,13 @@ pub fn running(home: &Home) -> Result<Lock> {
 }
 
 /// Held by an old version for as long as it watches the new one.
-fn watching(home: &Home) -> Result<Lock> {
+pub fn watching(home: &Home) -> Result<Lock> {
     lock(home, "watch.lock", Duration::from_secs(5))?.context("another masterbrain is watching an update")
+}
+
+/// Whether an update is under way, so that only the version on trial may start.
+pub fn watched(home: &Home) -> bool {
+    held(home, "watch.lock")
 }
 
 fn held(home: &Home, name: &str) -> bool {
@@ -216,6 +221,9 @@ fn repair(home: &Home, starting: bool) -> Result<State> {
         // Noted, but stopped before anything was moved.
         s.version = s.trial.take().map(|t| t.from).unwrap_or_default();
         let _ = std::fs::remove_file(&next);
+    } else if s.trial.is_some() && cur.exists() && !prev.exists() {
+        // Put back already, but stopped before that was noted.
+        s.version = s.trial.take().map(|t| t.from).unwrap_or_default();
     } else if starting
         && let Some(t) = &mut s.trial
         && !held(home, "watch.lock")
@@ -226,10 +234,22 @@ fn repair(home: &Home, starting: bool) -> Result<State> {
             files_back(home, &mut s, t!("启动几次都没有成功", "it was started several times and never came up"), false)?;
         }
     }
-    if s != before {
-        write(home, &s)?;
+    // On a full disk this is worked out again the next time.
+    if s != before
+        && let Err(e) = write(home, &s)
+    {
+        eprintln!("state.json: {e:#}");
     }
     Ok(s)
+}
+
+/// For one that has the machine to itself and is about to run: makes sure that it
+/// is the version that should.
+pub fn check_place(home: &Home) -> Result<()> {
+    let _lock = files(home)?;
+    let s = repair(home, false)?;
+    ensure!(s.version == VERSION, t!("masterbrain 已经换成 {}，请再打开一次", "masterbrain is {} now; open it again", s.version));
+    Ok(())
 }
 
 /// The old version again. The caller writes the state.
@@ -301,9 +321,9 @@ pub fn take_back(home: &Home) -> Option<Back> {
 }
 
 /// Follows the new version until it is settled, and undoes it if it fails.
-/// Returns whether the caller should start the old one again.
+/// Returns whether the caller should start the old one again. The caller holds
+/// `watching` from before it let go of `running`.
 pub fn watch(home: &Home, mut child: std::process::Child, limit: Duration) -> Result<bool> {
-    let _lock = watching(home)?;
     let start = Instant::now();
     let (why, again) = loop {
         if read(home).trial.is_none() {
@@ -331,9 +351,18 @@ pub fn no_connection() -> String {
 
 /// Starts the copy that runs, on its own, so it outlives whatever called it.
 pub fn start(home: &Home) -> Result<std::process::Child> {
+    start_with(home, &["up"])
+}
+
+/// The same for a new version that is being watched.
+pub fn start_on_trial(home: &Home) -> Result<std::process::Child> {
+    start_with(home, &["up", "--on-trial"])
+}
+
+fn start_with(home: &Home, words: &[&str]) -> Result<std::process::Child> {
     let log = File::create(home.path("masterbrain.log"))?;
     let mut c = crate::sys::quiet(current(home));
-    c.arg("up").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    c.args(words).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -417,7 +446,8 @@ fn turn_from(home: &Home, me: &Path, by_person: bool) -> Result<Turn> {
     }
     if by_person && !same_file(me, &s.installed) {
         let at = if is_mac_app(me) { me.to_path_buf() } else { bin(home) };
-        if !is_mac_app(me) && s.version == VERSION && !same_content(me, &at) {
+        // A copy of 0.3 or earlier inside Claude puts itself there, and would stay.
+        if !is_mac_app(me) && !same_content(me, &at) && (s.version == VERSION || version_of(&at).is_none_or(|v| newer(VERSION, &v))) {
             std::fs::create_dir_all(at.parent().context("no parent")?)?;
             copy(me, &at)?;
         }
@@ -429,6 +459,11 @@ fn turn_from(home: &Home, me: &Path, by_person: bool) -> Result<Turn> {
     Ok(Turn::Other(cur))
 }
 
+fn version_of(program: &Path) -> Option<String> {
+    let out = crate::sys::quiet(program).arg("--version").output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().strip_prefix("masterbrain ")?.to_string())
+}
+
 /// Goes on as that other copy, with the same words on the command line.
 pub fn hand_over(to: &Path) -> Result<std::convert::Infallible> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -437,7 +472,7 @@ pub fn hand_over(to: &Path) -> Result<std::convert::Infallible> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        bail!("{}: {}", to.display(), c.exec());
+        Err(anyhow::anyhow!("{}: {}", to.display(), c.exec()))
     }
     #[cfg(not(unix))]
     std::process::exit(c.status().with_context(|| to.display().to_string())?.code().unwrap_or(1))
@@ -540,6 +575,14 @@ mod tests {
         std::fs::remove_file(current(&p.home)).unwrap();
         let s = repair(&p.home, true).unwrap();
         assert_eq!((p.runs().as_str(), s.version.as_str()), ("old", "0.1.0"));
+        // The same, but the old one was in place already.
+        let p = Place::new();
+        p.forward();
+        std::fs::rename(previous(&p.home), current(&p.home)).unwrap();
+        for _ in 0..STARTS + 3 {
+            let s = repair(&p.home, true).unwrap();
+            assert_eq!((p.runs().as_str(), s.version.as_str(), s.trial), ("old", "0.1.0", None));
+        }
         // 5. The note itself is damaged: whoever is opened next takes over.
         let p = Place::new();
         std::fs::write(dir(&p.home).join("state.json"), "{").unwrap();

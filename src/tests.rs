@@ -749,6 +749,17 @@ async fn one_yes_brings_every_machine_to_the_new_version_in_turn() {
     }
 }
 
+/// Another program at this port. Windows takes a moment to let go of it.
+async fn taken(port: u16) -> std::net::UdpSocket {
+    for _ in 0..100 {
+        if let Ok(s) = std::net::UdpSocket::bind(("0.0.0.0", port)) {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("port {port} is never let go of")
+}
+
 /// Without a relay there is nobody to ask where the host went, so it has to stay.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_without_relays_is_found_again_after_a_restart() {
@@ -765,7 +776,7 @@ async fn a_host_without_relays_is_found_again_after_a_restart() {
     // Another program has taken the port meanwhile: better another one than none.
     let port = host.d.home.load().unwrap().port;
     host.d.stop().await;
-    let _taken = std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap();
+    let _taken = taken(port).await;
     host.d.start().await.unwrap();
     assert_ne!(host.d.home.load().unwrap().port, port);
 }
@@ -948,11 +959,27 @@ async fn the_publisher_signs_what_is_shown_and_nothing_else() {
     assert_eq!(state().await["offer"]["version"], "9.0.0");
     assert!(state().await["draft"].is_null());
 
+    // Something that the person could not be shown is not signed.
+    page.put(&list, serde_json::to_string(&release::tests::release("9.1.0", b"x")).unwrap().replacen('{', "{\"extra\":1,", 1));
+    assert!(n.ask(Ask::UpdateLook).await.is_err() && state().await["draft"].is_null());
+    page.put(&list, serde_json::to_string(&r).unwrap());
+
     // The page goes back to an older one, properly signed at the time.
     let old = Signed::new(&release::tests::key(), &release::tests::release("8.0.0", b"x")).unwrap();
     page.put(&format!("/latest/download/{}", release::SIGNED), serde_json::to_string(&old).unwrap());
     page.files.lock().unwrap().remove(&list);
     assert!(n.ask(Ask::UpdateLook).await.is_err() && state().await["offer"].is_null());
+
+    // Someone with one stolen key puts the highest version there is on the page. A
+    // version signed with the spare key still gets through.
+    let signed = format!("/latest/download/{}", release::SIGNED);
+    let high = Signed::new(&release::tests::key(), &release::tests::release("4294967295.0.0", b"x")).unwrap();
+    page.put(&signed, serde_json::to_string(&high).unwrap());
+    n.ask(Ask::UpdateLook).await.unwrap();
+    let mended = Signed::new(&iroh::SecretKey::from_bytes(&[8; 32]), &release::tests::release("9.2.0", b"x")).unwrap();
+    page.put(&signed, serde_json::to_string(&mended).unwrap());
+    n.ask(Ask::UpdateLook).await.unwrap();
+    assert_eq!(state().await["offer"]["version"], "9.2.0");
 
     let keys = n.ask(Ask::PublisherKeys).await.unwrap();
     let public = |k: &str| release::read_secret(keys[k].as_str().unwrap()).unwrap().public().to_string();
@@ -1219,7 +1246,7 @@ async fn a_host_that_is_asleep_costs_no_try() {
     let e = laptop.by_phone(&picture, &[]).await.unwrap_err().to_string();
     assert!(e.contains("0.3"), "{e}");
     // It starts again, at another address, and still knows.
-    let _taken = std::net::UdpSocket::bind(("0.0.0.0", host.d.home.load().unwrap().port)).unwrap();
+    let _taken = taken(host.d.home.load().unwrap().port).await;
     host.d.start().await.unwrap();
     assert_eq!(host.phone().await["open"]["left"], 10);
     let laptop = host.elsewhere().await;

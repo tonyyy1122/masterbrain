@@ -40,8 +40,8 @@ struct Saved {
     jobs: BTreeMap<String, Job>,
     /// Highest memory use of the last few runs, by project and task.
     peaks: BTreeMap<String, Vec<u64>>,
-    /// The latest `Wanted`. The host only passes it on.
-    wanted: Option<Signed>,
+    /// Which version to be on. The host only passes it on.
+    decided: crate::update::Decided,
 }
 
 struct Seen {
@@ -213,7 +213,7 @@ impl Hub {
     }
     #[cfg(test)]
     pub fn want_anyway(&self, note: Signed) {
-        self.lock().saved.wanted = Some(note);
+        self.lock().saved.decided.note = Some(note);
     }
     #[cfg(test)]
     pub fn forget_last_rule(&self) {
@@ -828,13 +828,13 @@ impl Hub {
                 Reply::Rules { rules: inner.saved.rules[from..].iter().take(2000).cloned().collect(), seq: inner.rules.seq }
             }
             Request::Change { rule } => self.change(&mut inner, who, &who_name, rule)?,
-            Request::Wanted => Reply::Wanted { note: inner.saved.wanted.clone() },
+            Request::Wanted => Reply::Wanted { note: inner.saved.decided.note.clone() },
             Request::Want { note } => {
                 ensure!(note.by == who, "that decision is signed by another machine");
-                let Ok(w) = crate::update::follows(&note, inner.saved.wanted.as_ref(), &inner.rules) else { return Ok(Reply::Behind) };
+                let Inner { saved, rules, .. } = &mut *inner;
+                let Ok(w) = saved.decided.take(note, rules) else { return Ok(Reply::Behind) };
                 let version = w.release.and_then(|r| r.open::<crate::release::Release>().ok()).map(|r| r.version);
                 self.audit(&who_name, if version.is_some() { "update" } else { "stop_update" }, version.unwrap_or_default());
-                inner.saved.wanted = Some(note);
                 self.save(&inner);
                 Reply::Ok
             }
@@ -1060,7 +1060,7 @@ impl Hub {
         }
         self.fail_followers(inner);
         self.schedule(inner);
-        let mut out = SyncReply { rules: inner.rules.seq, wanted: inner.saved.wanted.as_ref().map(crate::update::name_of).unwrap_or_default(), ..Default::default() };
+        let mut out = SyncReply { rules: inner.rules.seq, wanted: inner.saved.decided.note.as_ref().map(crate::update::name_of).unwrap_or_default(), ..Default::default() };
         for id in &active {
             match inner.saved.jobs.get(id) {
                 Some(j) if j.machine == who && j.state.active() => {

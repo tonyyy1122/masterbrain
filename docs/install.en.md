@@ -106,7 +106,9 @@ Before relying on it for daily work, run your own: `iroh-relay`, from the iroh p
 
 0.4 itself still has to be put on every computer by hand.
 
-### From 0.2
+### From 0.2 or 0.3
+
+- If you had connected Claude Desktop, press **Connect Claude Desktop** on the page once more afterwards. Claude keeps a copy of the old program, which could otherwise start the old version again.
 
 Put the new version in place and open it. Nothing has to be paired or approved again. 0.2 and 0.3 work together; only setting up by phone needs 0.3 on both the host and the laptop.
 

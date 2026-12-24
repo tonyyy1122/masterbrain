@@ -14,7 +14,6 @@ export MB_DRILL_KEYS MB_DRILL_SOURCE
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target}/drill
 for v in 0.4.0:no 0.4.1:no 0.4.2:crash 0.4.3:mute 0.4.4:no; do
   MB_DRILL_VERSION=${v%:*} MB_DRILL_BREAK=${v#*:} cargo build --locked --features drill
-  for f in "$CARGO_TARGET_DIR"/debug/masterbrain "$CARGO_TARGET_DIR"/debug/masterbrain.exe; do
-    if [ -f "$f" ]; then cp "$f" "$out/${v%:*}"; fi
-  done
+  if [ "${OS:-}" = Windows_NT ]; then exe=.exe; else exe=; fi
+  cp "$CARGO_TARGET_DIR/debug/masterbrain$exe" "$out/${v%:*}"
 done

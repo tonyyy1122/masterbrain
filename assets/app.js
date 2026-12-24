@@ -92,7 +92,14 @@ function part(id, data, draw) {
   const box = $(id);
   if (box.dataset.busy || (box.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== "checkbox")) return;
   shown[id] = now;
-  const kids = draw();
+  let kids;
+  try {
+    kids = draw();
+  } catch (e) {
+    // One part that cannot be drawn must not take the others with it.
+    console.error(id, e);
+    kids = el("div", { class: "card red" }, T("这一块显示不出来：", "This part cannot be shown: ") + e.message);
+  }
   box.replaceChildren(...(Array.isArray(kids) ? kids.flat().filter(Boolean) : kids ? [kids] : []));
 }
 
@@ -698,14 +705,14 @@ function updateLine(m, to) {
   if (v && newer("0.4.0", v)) return row("amber", T("版本太旧，这次要手动装一次", "Too old for this; install it by hand this once"));
   if (!m.online) return row("dim", T("离线，连上后会自己更新", "Offline; it will update once it connects"));
   if (u.state === "failed") return row("red", u.error || T("没有成功", "Did not work"));
-  const said = {
+  const said = new Map(Object.entries({
     off: ["amber", T("这台关掉了更新，要在它自己的页面打开", "Updates are turned off there; turn them on on its own page")],
     no_keys: ["amber", T("这台装的是不能自动更新的版本，要手动装一次", "The build on it cannot update itself; install it by hand this once")],
     loading: ["blue", T(`正在下载 ${u.percent}%`, `Downloading, ${u.percent}%`)],
     jobs: ["blue", T("等手上的工作做完", "Waiting for its work to finish")],
     others: ["dim", T("准备好了，等其他电脑先换", "Ready; the others go first")],
     installing: ["blue", T("正在换成新版", "Changing over")],
-  }[u.state];
+  })).get(u.state);
   return row(...(said || ["dim", T("还没开始", "Not started yet")]));
 }
 

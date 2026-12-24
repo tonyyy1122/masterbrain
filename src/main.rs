@@ -30,7 +30,7 @@ mod update;
 mod vmware;
 mod worker;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use config::Home;
 use daemon::{Ask, Daemon, Door};
@@ -51,7 +51,11 @@ enum Command {
     /// Start in the background and open the page (the same as no command)
     Open,
     /// Run in this window until closed
-    Up,
+    Up {
+        /// A new version that the old one is watching
+        #[arg(long, hide = true)]
+        on_trial: bool,
+    },
     /// Start in the background without opening the page
     Start,
     /// Stop the one in the background
@@ -158,7 +162,7 @@ async fn run(command: Command) -> Result<()> {
     if let Command::ReleaseList { files, notes, oldest } = &command {
         return update::write_list(files, notes, oldest);
     }
-    let by_person = matches!(command, Command::Open | Command::Start | Command::Up);
+    let by_person = matches!(command, Command::Open | Command::Start | Command::Up { .. });
     let end = async || {
         if mcp::running(&home).await {
             let _ = stop(&home).await;
@@ -178,7 +182,7 @@ async fn run(command: Command) -> Result<()> {
             claude::open_page(&home, &url)?;
         }
         Command::Start => start(&home).await?,
-        Command::Up => up(home).await?,
+        Command::Up { on_trial } => up(home, on_trial).await?,
         Command::Stop => stop(&home).await?,
         Command::Mcp => mcp::serve(home).await?,
         Command::Machines => {
@@ -379,14 +383,28 @@ async fn stop(home: &Home) -> Result<()> {
     bail!(t!("masterbrain 没有停下来", "masterbrain did not stop"))
 }
 
-async fn up(home: Home) -> Result<()> {
+async fn up(home: Home, on_trial: bool) -> Result<()> {
     #[cfg(feature = "drill")]
     if env!("MB_DRILL_BREAK") == "crash" {
         std::process::exit(3);
     }
-    let running = swap::running(&home)?;
+    // Opened by someone just while a new version is being put in: that one starts by itself.
+    let not_now = || !on_trial && swap::watched(&home);
+    let running = if not_now() { None } else { Some(swap::running(&home)?) };
+    if running.is_none() || not_now() {
+        bail!(t!("正在换成新版，等一下再打开", "changing to a new version; open it again in a moment"));
+    }
+    if !on_trial {
+        swap::check_place(&home)?;
+    }
     if mcp::running(&home).await {
-        bail!(t!("masterbrain 已经在执行", "masterbrain is already running"));
+        // One from before there was a lock, such as the copy inside Claude, makes way.
+        let v = daemon::call(&home, &Ask::State).await;
+        ensure!(
+            v.is_ok_and(|v| release::newer(proto::VERSION, &text(&v["version"]))),
+            t!("masterbrain 已经在执行", "masterbrain is already running")
+        );
+        stop(&home).await?;
     }
     let daemon = Daemon::new(home.clone())?;
     let leave = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -417,6 +435,8 @@ async fn up(home: Home) -> Result<()> {
         plan = daemon.updates.clone().run(daemon.clone()) => Some(Some(plan)),
         () = undo => Some(None),
     };
+    // Whoever opens the program from here on is told to wait. Only then does this let go.
+    let guard = if next.is_some() { Some(swap::watching(&home)?) } else { None };
     // Pages that are open let go of this program, and the next one can have the port.
     leave.notify_one();
     if tokio::time::timeout(Duration::from_secs(3), &mut server).await.is_err() {
@@ -427,23 +447,33 @@ async fn up(home: Home) -> Result<()> {
     match next {
         None => {}
         Some(None) => {
-            swap::back(&home, swap::no_connection(), true)?;
+            let undone = swap::back(&home, swap::no_connection(), true);
+            drop(guard);
             swap::start(&home)?;
+            undone?;
         }
         Some(Some((version, connected, others))) => {
             let updates = daemon.updates.clone();
             // The old version stays behind to see whether the new one works.
             tokio::task::spawn_blocking(move || -> Result<()> {
                 let again = match swap::forward(&home, &version, connected, others) {
-                    Ok(()) => match swap::start(&home) {
-                        Ok(child) => swap::watch(&home, child, update::PROOF)?,
-                        Err(e) => swap::back(&home, format!("{e:#}"), false).map(|()| true)?,
-                    },
+                    Ok(()) => {
+                        let watched = match swap::start_on_trial(&home) {
+                            Ok(child) => swap::watch(&home, child, update::PROOF),
+                            Err(e) => swap::back(&home, format!("{e:#}"), false).map(|()| true),
+                        };
+                        // Whatever went wrong there, something has to run. It puts the rest right.
+                        watched.unwrap_or_else(|e| {
+                            eprintln!("undoing the update: {e:#}");
+                            true
+                        })
+                    }
                     Err(e) => {
                         updates.could_not(format!("{e:#}"));
                         true
                     }
                 };
+                drop(guard);
                 if again {
                     swap::start(&home)?;
                 }

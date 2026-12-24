@@ -165,6 +165,15 @@ async function look() {
   page = await openPage(`http://127.0.0.1:${port}/#${ticket}`);
 }
 
+/** Someone who keeps opening the program while it changes over. */
+async function impatient(m, seconds) {
+  const env = { ...process.env, MASTERBRAIN_HOME: m.home, MASTERBRAIN_LANG: "en" };
+  const all = [];
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(700))
+    for (const words of [["start"], ["up"]]) all.push(spawn(m.download, words, { env, stdio: "ignore", detached: !windows, windowsHide: true }));
+  return all.length;
+}
+
 /** What the person does for each new version. */
 async function release(version) {
   publish(version);
@@ -217,7 +226,7 @@ try {
   if (process.env.CHROME) {
     // Making keys: they have to be put back in before the public halves are shown.
     await look();
-    await page.js("document.querySelector('#publisher details').open = true");
+    await until("the publisher's part", () => page.js("const d = document.querySelector('#publisher details'); if (d) d.open = true; return !!d"));
     await page.press("Make two publishing keys");
     const [main, spare] = await until("the keys", () => page.js("const c = [...document.querySelectorAll('#publisher .code')].map((c) => c.textContent); return c.length === 2 && c"));
     await page.type("#publisher input", 0, main);
@@ -245,6 +254,7 @@ try {
 
   const began = Date.now();
   await release("0.4.1");
+  impatient(pc, 8);
   await everyoneOn("0.4.1", 90);
   console.log(`   after ${Math.round((Date.now() - began) / 1000)} s`);
 
@@ -264,6 +274,7 @@ try {
   console.log("-- opening the first download again changes nothing");
 
   await release("0.4.2");
+  console.log(`   the pc is opened ${await impatient(pc, 12)} times meanwhile`);
   for (const m of all) {
     const u = await until(`${m.name} to go back`, async () => { const s = await m.ask("state"); return s.version === "0.4.1" && s.updates.mine.state === "failed" && s.updates.mine.error.startsWith("0.4.2") && s.updates.mine; }, 120);
     console.log(`   ${m.name}: ${u.error}`);

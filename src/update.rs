@@ -20,6 +20,7 @@ use crate::{swap, t};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,16 +46,58 @@ const PAUSE: Duration = secs(10 * 60, 3);
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
-    wanted: Option<Signed>,
+    decided: Decided,
     trouble: Trouble,
-    /// The highest version that the download page has shown. It cannot go back to
-    /// an older one, whose faults may be known by now.
-    seen: String,
+    /// The highest version that the download page has shown, for each key. It cannot
+    /// go back to an older one, whose faults may be known by now. A stolen key
+    /// cannot close the way for the spare one like this.
+    seen: BTreeMap<String, String>,
     offer: Option<Signed>,
     /// On the page of the person who publishes: what still has to be signed.
     draft: Option<String>,
     looked: u64,
     look_error: String,
+}
+
+/// The latest decision, and the numbers that keep older ones from coming back.
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Decided {
+    pub note: Option<Signed>,
+    group: String,
+    /// The highest number from each owner device. Those of one that has been taken
+    /// off the list no longer count, so that it cannot hold anything up.
+    seqs: BTreeMap<String, u64>,
+}
+
+impl Decided {
+    fn highest(&self, rules: &Rules) -> u64 {
+        if self.group != rules.group {
+            return 0;
+        }
+        self.seqs.iter().filter(|(by, _)| rules.owner(by)).map(|(_, n)| *n).max().unwrap_or(0)
+    }
+
+    /// The number for the next decision.
+    pub fn next(&self, rules: &Rules) -> u64 {
+        self.highest(rules).saturating_add(1)
+    }
+
+    /// Takes this one in place of the one before, if it is newer.
+    pub fn take(&mut self, note: Signed, rules: &Rules) -> Result<Wanted> {
+        ensure!(note.body.len() <= MAX_LIST * 2, "too much at once");
+        ensure!(rules.owner(&note.by), t!("只有管理装置能决定更新", "only an owner device may decide about updates"));
+        let w: Wanted = note.open()?;
+        ensure!(w.group == rules.group, "that decision is for another group of machines");
+        ensure!(w.at <= now() + CLOCK_SLACK, t!("决定更新的时间在未来，这台电脑的时间可能不对", "that decision is from the future; the clock of this machine may be wrong"));
+        ensure!(w.seq > self.highest(rules), "that decision is older than the last one");
+        if self.group != w.group {
+            *self = Decided { group: w.group.clone(), ..Default::default() };
+        }
+        self.seqs.insert(note.by.clone(), w.seq);
+        self.note = Some(note);
+        Ok(w)
+    }
 }
 
 /// What went wrong with one decision.
@@ -90,23 +133,6 @@ enum Wish {
     Go(Box<Release>),
 }
 
-/// The decision in this note, if it may take the place of the one before.
-pub fn follows(note: &Signed, before: Option<&Signed>, rules: &Rules) -> Result<Wanted> {
-    ensure!(note.body.len() <= MAX_LIST * 2, "too much at once");
-    ensure!(rules.owner(&note.by), t!("只有管理装置能决定更新", "only an owner device may decide about updates"));
-    let w: Wanted = note.open()?;
-    ensure!(w.group == rules.group, "that decision is for another group of machines");
-    ensure!(w.at <= now() + CLOCK_SLACK, "that decision is from the future");
-    // One by a machine that has been taken off the list holds nothing up.
-    if let Some(b) = before.filter(|b| rules.owner(&b.by))
-        && let Ok(old) = b.open::<Wanted>()
-        && old.group == w.group
-    {
-        ensure!(w.seq > old.seq, "that decision is older than the last one");
-    }
-    Ok(w)
-}
-
 pub fn name_of(note: &Signed) -> String {
     note.hash::<Wanted>()
 }
@@ -115,7 +141,7 @@ impl Updates {
     pub fn open(home: &Home) -> Result<Arc<Updates>> {
         let mut kept: Kept = read_json(&home.path("updates.json")).unwrap_or_default().unwrap_or_default();
         if let Some(b) = swap::take_back(home) {
-            let note = kept.wanted.as_ref().map(name_of).unwrap_or_default();
+            let note = kept.decided.note.as_ref().map(name_of).unwrap_or_default();
             let mut tries = if kept.trouble.note == note { kept.trouble.tries } else { 0 };
             // One that does not even start will not do so the next time.
             tries = if b.again { tries + 1 } else { TRIES };
@@ -165,11 +191,10 @@ impl Updates {
     /// Takes a decision over from the host, or from this machine itself.
     pub fn accept(&self, note: Signed, rules: &Rules) -> Result<()> {
         let mut k = self.kept.lock().unwrap();
-        if k.wanted.as_ref() == Some(&note) {
+        if k.decided.note.as_ref() == Some(&note) {
             return Ok(());
         }
-        follows(&note, k.wanted.as_ref(), rules)?;
-        k.wanted = Some(note);
+        k.decided.take(note, rules)?;
         self.save(&k);
         drop(k);
         self.hurry.notify_one();
@@ -178,7 +203,7 @@ impl Updates {
 
     /// The host has named its latest decision. Fetches it if it is news.
     pub async fn heard(&self, link: &Link, name: &str, rules: &Rules) -> Result<()> {
-        if name.is_empty() || self.kept.lock().unwrap().wanted.as_ref().is_some_and(|w| name_of(w) == name) {
+        if name.is_empty() || self.kept.lock().unwrap().decided.note.as_ref().is_some_and(|w| name_of(w) == name) {
             return Ok(());
         }
         if self.refused.lock().unwrap().as_ref().is_some_and(|(n, at, _)| n == name && at.elapsed() < Duration::from_secs(300)) {
@@ -192,15 +217,13 @@ impl Updates {
 
     /// The number for the next decision.
     pub fn after(&self, rules: &Rules) -> u64 {
-        let k = self.kept.lock().unwrap();
-        let w = k.wanted.as_ref().filter(|w| rules.owner(&w.by)).and_then(|w| w.open::<Wanted>().ok());
-        w.filter(|w| w.group == rules.group).map_or(1, |w| w.seq.saturating_add(1))
+        self.kept.lock().unwrap().decided.next(rules)
     }
 
     fn wish(&self, rules: &Rules) -> (String, String, Wish) {
         let k = self.kept.lock().unwrap();
         let nothing = (String::new(), String::new(), Wish::Nothing);
-        let Some(note) = k.wanted.clone() else { return nothing };
+        let Some(note) = k.decided.note.clone() else { return nothing };
         drop(k);
         // The rules may have changed since it was taken.
         let Some(w) = note.open::<Wanted>().ok().filter(|w| rules.owner(&note.by) && w.group == rules.group) else { return nothing };
@@ -278,18 +301,17 @@ impl Updates {
                 let s: Signed = serde_json::from_str(&text).context("the download page is not as expected")?;
                 let r = Release::open(&s, &release::keys())?;
                 ensure!(
-                    !newer(&k.seen, &r.version),
+                    !k.seen.get(&s.by).is_some_and(|v| newer(v, &r.version)),
                     t!("下载页给的版本 {} 比之前看过的旧，没有采用", "the download page shows {}, which is older than what it showed before; not taken", r.version)
                 );
-                k.seen = r.version;
+                k.seen.insert(s.by.clone(), r.version);
                 k.offer = Some(s);
             }
             if mine.is_some() {
                 k.offer = mine;
             } else if let Some(d) = draft.filter(|d| k.offer.as_ref().is_none_or(|o| o.body != *d)) {
-                let r: Release = serde_json::from_str(&d).context("the download page is not as expected")?;
-                r.check()?;
-                if !newer(VERSION, &r.version) && !newer(&k.seen, &r.version) {
+                let r = Release::read_all(&d)?;
+                if !newer(VERSION, &r.version) {
                     k.draft = Some(d);
                 }
             }
@@ -320,9 +342,8 @@ impl Updates {
         );
         let mut k = self.kept.lock().unwrap();
         let body = k.draft.clone().filter(|d| release::number(d) == number).with_context(|| t!("要签的版本变了，请再看一次", "the version to sign has changed; look again"))?;
-        let r: Release = serde_json::from_str(&body)?;
-        r.check()?;
-        k.seen = r.version.clone();
+        let r = Release::read_all(&body)?;
+        k.seen.insert(key.public().to_string(), r.version.clone());
         // Exactly what was shown, not something that only means the same.
         (k.offer, k.draft) = (Some(Signed::text::<Release>(&key, body)), None);
         self.save(&k);
@@ -336,7 +357,7 @@ impl Updates {
         let text = |body: &str, r: &Release| json!({ "version": r.version, "zh": r.zh, "en": r.en, "number": release::number(body), "at": r.at });
         let offer = k.offer.as_ref().and_then(|s| Some(text(&s.body, &Release::open(s, &release::keys()).ok()?)));
         let draft = k.draft.as_ref().and_then(|d| Some(text(d, &serde_json::from_str(d).ok()?)));
-        let wanted = k.wanted.as_ref().zip(rules).filter(|(w, r)| r.owner(&w.by)).and_then(|(s, r)| {
+        let wanted = k.decided.note.as_ref().zip(rules).filter(|(w, r)| r.owner(&w.by)).and_then(|(s, r)| {
             let w: Wanted = s.open().ok().filter(|w: &Wanted| w.group == r.group)?;
             let release: Release = w.release?.open().ok()?;
             Some(json!({ "version": release.version, "at": w.at, "old": now() > w.at + LIFETIME, "by": r.members.get(&s.by).map(|m| &m.name) }))
@@ -430,7 +451,7 @@ impl Updates {
     /// It could not even be put in. Counts like one that does not work.
     pub fn could_not(&self, why: String) {
         self.change(|k| {
-            let note = k.wanted.as_ref().map(name_of).unwrap_or_default();
+            let note = k.decided.note.as_ref().map(name_of).unwrap_or_default();
             let tries = if k.trouble.note == note { k.trouble.tries + 1 } else { 1 };
             k.trouble = Trouble { note, tries, fetches: 0, not_before: now() + PAUSE.as_secs() * 3 * u64::from(tries), error: why };
         });
@@ -504,6 +525,7 @@ impl Updates {
         let since = match since {
             Some(at) => at,
             None => {
+                d.rest(false).await;
                 self.show("loading", &r.version, 0, "");
                 if let Err(e) = self.fetch(&r).await {
                     let fetches = (trouble.fetches + 1).min(6);
@@ -520,6 +542,8 @@ impl Updates {
         };
         if since.elapsed() < PATIENCE && !d.my_turn(&by, &r.version).await {
             self.show("others", &r.version, 0, "");
+            // It may have been resting already, before another one came along.
+            d.rest(false).await;
             return None;
         }
         // From here on it takes no new work, and what is going on is let finish.
@@ -595,4 +619,32 @@ pub fn write_list(dir: &Path, notes: &Path, oldest: &str) -> Result<()> {
     std::fs::write(dir.join(LIST), &body)?;
     println!("{VERSION} {} {}", release::number(&body), sha(&body));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::SecretKey;
+
+    #[test]
+    fn an_old_decision_does_not_come_back_when_an_owner_is_removed() {
+        let (a, b) = (SecretKey::generate(), SecretKey::generate());
+        let mut rules = Rules::read(&[Rules::found(&a, "a", "linux").unwrap()]).unwrap();
+        let id = b.public().to_string();
+        let other = Device { id: id.clone(), name: "b".into(), os: String::new(), owner: true, submit: true, work: true, paired: 0 };
+        let change = |rules: &mut Rules, c| rules.add(&rules.write(&a, c).unwrap()).map(drop).unwrap();
+        change(&mut rules, Change::Device { device: other });
+        let note = |by: &SecretKey, seq: u64| Signed::new(by, &Wanted { group: rules.group.clone(), seq, at: now(), release: None }).unwrap();
+        let (yes, stop, last) = (note(&a, 5), note(&b, 6), note(&b, u64::MAX));
+        let (six, mut d) = (note(&a, 6), Decided::default());
+        d.take(yes.clone(), &rules).unwrap();
+        d.take(stop, &rules).unwrap();
+        assert!(d.take(yes.clone(), &rules).is_err() && d.next(&rules) == 7);
+        d.take(last, &rules).unwrap();
+        assert!(d.take(note(&a, 7), &rules).is_err());
+        change(&mut rules, Change::Remove { id });
+        assert!(d.take(yes, &rules).is_err(), "taken back, and the one who did so is gone");
+        assert_eq!(d.next(&rules), 6);
+        d.take(six, &rules).unwrap();
+    }
 }

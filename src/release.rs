@@ -100,6 +100,18 @@ impl Release {
         Ok(r)
     }
 
+    /// For signing: nothing in it may be left that this version does not know, as
+    /// the person could not be shown it.
+    pub fn read_all(text: &str) -> Result<Release> {
+        let r: Release = serde_json::from_str(text).context("the download page is not as expected")?;
+        r.check()?;
+        ensure!(
+            serde_json::to_value(&r)? == serde_json::from_str::<serde_json::Value>(text)?,
+            t!("清单里有这个版本不认得的内容，不能签名", "the list holds something that this version does not know, so it cannot be signed")
+        );
+        Ok(r)
+    }
+
     pub fn part(&self) -> Result<&Part> {
         self.files.get(&platform()).with_context(|| t!("新版没有给这种系统用的文件", "the new version has no file for this kind of system"))
     }
@@ -121,12 +133,13 @@ pub fn describe(version: &str, oldest: &str, zh: &str, en: &str, at: u64, files:
     Ok(out)
 }
 
-/// A few digits that stand for exactly this content, to compare with someone who
-/// knows what was published.
+/// Digits that stand for exactly this content, to compare with someone who knows
+/// what was published. Enough of them that nobody can make other content to fit.
 pub fn number(body: &str) -> String {
     let d = Sha256::digest(format!("masterbrain release number\n{body}"));
-    let n = u64::from_be_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]) % 100_000_000;
-    format!("{:04} {:04}", n / 10_000, n % 10_000)
+    let n = u128::from_be_bytes(std::array::from_fn(|i| d[i])) % 10u128.pow(24);
+    let text = format!("{n:024}");
+    (0..6).map(|i| &text[i * 4..i * 4 + 4]).collect::<Vec<_>>().join(" ")
 }
 
 // ---- Keys ----
