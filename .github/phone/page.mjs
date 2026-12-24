@@ -36,7 +36,7 @@ async function open(url) {
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
     if (d.method === "Runtime.exceptionThrown") wrong.push(d.params.exceptionDetails.exception?.description);
-    if (d.method === "Log.entryAdded" && d.params.entry.level === "error") wrong.push(d.params.entry.text);
+    if (d.method === "Log.entryAdded" && d.params.entry.level === "error") wrong.push(d.params.entry.text + " " + (d.params.entry.url || ""));
     waiting.get(d.id)?.(d.result);
   };
   const send = (method, params = {}) => new Promise((r) => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
@@ -151,8 +151,8 @@ try {
   const kept = ["phone.json", "audit.log", "masterbrain.log"].map((f) => { try { return readFileSync(join(host.home, f), "utf8"); } catch { return ""; } }).join();
   if (kept.includes(link.searchParams.get("secret")) || digits(kept).includes(digits(shown).slice(-16))) throw new Error("a secret was written down");
   for (const m of all) {
-    // Asking with wrong digits is answered with an error on purpose.
-    const wrong = m.page.wrong.filter((w) => !/status of 400|favicon/.test(w));
+    // Asking with wrong digits is answered with an error on purpose, and a browser looks for an icon.
+    const wrong = m.page.wrong.filter((w) => !/status of 400|favicon\.ico/.test(w));
     if (wrong.length) throw new Error("the page reported: " + wrong.join("; "));
   }
   ok = true;
