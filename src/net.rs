@@ -6,7 +6,7 @@
 
 use crate::blobs::Store;
 use crate::hub::Hub;
-use crate::proto::{ALPN_MAIN, ALPN_PAIR, HostAddr, PairRequest, Reply, Request, Signed, now};
+use crate::proto::{ALPN_MAIN, ALPN_PAIR, ALPN_PHONE, HostAddr, PairRequest, Reply, Request, Signed, now};
 use crate::t;
 use crate::trust::{Rules, sha};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -34,8 +34,17 @@ pub async fn write_msg<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), msg: &T)
 }
 
 pub async fn read_msg<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin)) -> Result<T> {
+    read_up_to(r, MAX_MESSAGE).await
+}
+
+/// From someone who is not known yet.
+pub async fn read_small<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin)) -> Result<T> {
+    read_up_to(r, 8 * 1024).await
+}
+
+async fn read_up_to<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin), max: u32) -> Result<T> {
     let n = r.read_u32().await?;
-    ensure!(n <= MAX_MESSAGE, "message too large");
+    ensure!(n <= max, "message too large");
     // Grow with what really arrives rather than trust the length.
     let mut raw = Vec::new();
     r.take(u64::from(n)).read_to_end(&mut raw).await?;
@@ -53,6 +62,10 @@ pub struct Setup {
     /// Pretend that no direct path exists, as between two strict networks.
     #[cfg(test)]
     pub relay_only: bool,
+    /// Where the host is, for a code that only says who it is. Outside of tests
+    /// that is looked up.
+    #[cfg(test)]
+    pub host_at: Vec<String>,
 }
 
 pub async fn endpoint(key: SecretKey, setup: &Setup, host: bool) -> Result<Endpoint> {
@@ -75,7 +88,7 @@ pub async fn endpoint(key: SecretKey, setup: &Setup, host: bool) -> Result<Endpo
         url => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([parse_relay(url)?])),
     };
     if host {
-        b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec()]);
+        b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec()]);
     }
     #[cfg(test)]
     {
@@ -106,12 +119,22 @@ pub fn relay_trouble(ep: &Endpoint) -> Option<String> {
     })
 }
 
+/// Whether others can find this machine from another network just now.
+pub fn reachable(ep: &Endpoint) -> bool {
+    ep.home_relay_status().get().iter().any(|r| r.is_connected())
+}
+
+/// Compares without stopping at the first difference.
+pub fn same_text(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |x, (a, b)| x | (a ^ b)) == 0
+}
+
 pub fn addr_of(ep: &Endpoint) -> HostAddr {
     let a = ep.addr();
     HostAddr { id: a.id.to_string(), relay: a.relay_urls().next().map(|r| r.to_string()), direct: a.ip_addrs().map(|s| s.to_string()).take(8).collect() }
 }
 
-fn to_iroh(a: &HostAddr) -> Result<EndpointAddr> {
+pub fn addr_of_text(a: &HostAddr) -> Result<EndpointAddr> {
     let id: EndpointId = a.id.parse().map_err(|_| anyhow!("bad machine id"))?;
     let mut out = EndpointAddr::new(id);
     if let Some(r) = &a.relay {
@@ -196,7 +219,7 @@ pub fn check_number(code: &Code, joiner: &str, theirs: &str, joiners: &str) -> R
 /// Asks to join, shows the check number, and waits for the person's yes on the
 /// owner device. The rules that come back are checked against the code.
 pub async fn join(ep: &Endpoint, code: &Code, name: &str, show: impl FnOnce(String)) -> Result<(String, Rules)> {
-    let conn = timeout(Duration::from_secs(40), ep.connect(to_iroh(&code.host)?, ALPN_PAIR)).await.ok().and_then(Result::ok).context(t!(
+    let conn = timeout(Duration::from_secs(40), ep.connect(addr_of_text(&code.host)?, ALPN_PAIR)).await.ok().and_then(Result::ok).context(t!(
         "连不到主机。请确认主机开着、masterbrain 正在执行，而且两边是同一个版本。",
         "could not reach the host. Check that it is on, that masterbrain is running there, and that both are the same version."
     ))?;
@@ -384,7 +407,7 @@ impl Remote {
         if let Some(old) = slot.take() {
             old.close(0u32.into(), b"reconnecting");
         }
-        let addr = to_iroh(&self.host.lock().unwrap().clone())?;
+        let addr = addr_of_text(&self.host.lock().unwrap().clone())?;
         let conn = match timeout(Duration::from_secs(25), self.ep.connect(addr, ALPN_MAIN)).await {
             Ok(Ok(c)) => c,
             _ => bail!(unreachable()),

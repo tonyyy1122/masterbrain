@@ -126,10 +126,11 @@ function meter(used, total, limit) {
 // ---- Parts ----
 
 function setup() {
-  if (S.role !== "new") return null;
+  if (S.role !== "new" || S.joining?.phone) return null;
   const name = el("input", { type: "text", value: S.name });
   const name2 = el("input", { type: "text", value: S.name });
-  const code = el("textarea", { placeholder: "MB2-..." });
+  const code = el("textarea", { rows: 8, spellcheck: false, placeholder: T("MB2-...，或照片里的 8 行数字", "MB2-..., or the 8 lines of digits from the picture") });
+  const relay = el("input", { type: "text", placeholder: "https://..." });
   const wait = el("div");
   return [
     el("h2", {}, T("这台电脑要当什么？", "What is this computer for?")),
@@ -142,18 +143,27 @@ function setup() {
       el("div", { class: "card" },
         el("h3", {}, T("加入主机", "Join a host")),
         p(T("在管理装置（一开始就是主机）的页面按“加一台电脑”，把配对码贴到这里。不同网络也可以。", "Press “Add a computer” on the page of an owner device (at first, the host) and paste the code here. It also works from another network.")),
+        p(T("用手机设定过主机的话，就贴上照片里的 8 行数字。", "If you set up the host with your phone, paste the 8 lines of digits from the picture.")),
         el("label", {}, T("电脑名称", "Computer name"), name2),
-        el("label", {}, T("配对码", "Pairing code"), code),
+        el("label", {}, T("配对码或主机的身份码", "Pairing code, or the host’s code"), code),
+        el("details", {}, el("summary", { class: "dim small" }, T("主机用自己架的中转点？", "Does the host use a relay of its own?")),
+          el("label", {}, T("中转点地址（只有贴照片里的数字时要填）", "Relay address (only needed with the digits from a picture)"), relay)),
         button(T("加入", "Join"), async () => {
           $("setup").dataset.busy = "1";
           wait.replaceChildren(p(T("正在连主机…", "Reaching the host…")));
-          const joined = ask("join", { code: code.value, name: name2.value, relay: "" });
+          const byPhone = !/MB2-/i.test(code.value);
+          const joined = ask("join", { code: code.value, name: name2.value, relay: relay.value });
           let over = false;
           joined.catch(() => {}).then(() => (over = true));
           (async () => {
             let j;
             while (!over && !(j = (await ask("state").catch(() => null))?.joining)) await new Promise((r) => setTimeout(r, 500));
             if (over || !j) return;
+            if (j.phone) {
+              // From here on it is drawn from the state, so it is still there after a reload.
+              delete $("setup").dataset.busy;
+              return void refresh(true);
+            }
             const same = button(T("数字一样", "Same number"), async () => {
               await ask("join_confirm", { yes: true });
               wait.replaceChildren(el("div", { class: "number" }, j.check), p(T("好，等产生配对码的那台电脑也按同意。", "Good. Now agree on the computer that made the code, too.")));
@@ -165,7 +175,7 @@ function setup() {
           })();
           try {
             const r = await joined;
-            return T(`已加入 ${r.host}。接着在下面选这台电脑可以做什么。`, `Joined ${r.host}. Next, choose below what this computer may do.`);
+            return T(`已加入 ${r.host}。`, `Joined ${r.host}.`) + (byPhone ? "" : T("接着在下面选这台电脑可以做什么。", " Next, choose below what this computer may do."));
           } finally {
             delete $("setup").dataset.busy;
             wait.replaceChildren();
@@ -173,6 +183,116 @@ function setup() {
         }, "main"),
         wait)),
   ];
+}
+
+/** A field for the six digits of an authenticator. */
+function digitsField(label, act) {
+  const i = el("input", { type: "text", class: "digits", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, placeholder: "000000" });
+  const go = button(label, () => { const d = i.value; i.value = ""; return act(d); }, "main");
+  i.addEventListener("keydown", (e) => { if (e.key === "Enter") { i.blur(); go.click(); } });
+  return [el("label", {}, T("手机上的 6 位数", "The 6 digits on your phone"), el("div", { class: "row" }, i, go))];
+}
+
+/** On the laptop, once the host has answered: it wants the digits on the phone. */
+function joining() {
+  const j = S.joining?.phone;
+  if (!j) return null;
+  const off = Math.round(Math.abs(j.ahead) / 60);
+  return el("div", { class: "card ask" },
+    el("h3", {}, T(`连上主机 ${j.host} 了`, `Connected to the host ${j.host}`)),
+    j.busy ? p(T("正在核对…", "Checking…")) : [
+      p(T("打开手机上的 Authenticator，输入 masterbrain 现在的 6 位数。", "Open the authenticator on your phone and type the 6 digits it shows for masterbrain now.")),
+      j.said && el("div", { class: "red" }, j.said),
+      ...digitsField(T("加入", "Join"), async (d) => {
+        if (!d.trim()) throw new Error(T("请输入手机上的 6 位数", "Type the 6 digits on your phone"));
+        await ask("phone_digits", { digits: d });
+      }),
+      dim(T(`还能试 ${j.left} 次。用完就要到主机上重新开。`, `${j.left} tries left. After that it has to be opened again at the host.`)),
+      off >= 1 && el("div", { class: "amber small" }, T(`主机和这台电脑的时间差了约 ${off} 分钟。数字一直不对的话，可能是主机的时间不准。`, `The clocks of the host and this computer differ by about ${off} minutes. If the digits are never right, the host’s clock may be wrong.`)),
+      button(T("不加入了", "Stop"), () => ask("phone_digits", { digits: "" }))]);
+}
+
+/** On a new owner device: the one thing left to do. */
+function last() {
+  const host = S.devices?.find((d) => d.id === S.host_id);
+  if (!host?.owner || S.is_host || localStorage.getItem("host-may-decide") === host.id) return null;
+  return el("div", { class: "card ask" },
+    el("h3", {}, T("还有一步：让主机不能核准", "One more step: take approving from the host")),
+    p(T("主机整天开着，不常有人看着。现在它还能核准任何任务，也能加管理装置。拿掉之后，就算它被入侵，也不能叫其他电脑执行你没核准过的东西。", "The host is on all day with nobody watching. For now it may still approve any task and add owner devices. Without that, someone who breaks into it cannot make your computers run anything you have not approved.")),
+    p(T("代价是：之后这台电脑若遗失，又没有别的管理装置，主机也帮不上忙，要全部重新设定。", "The price: if this computer is then lost and there is no other owner device, the host cannot help, and everything has to be set up again.")),
+    el("div", { class: "row" },
+      button(T("让主机不能核准", "Take approving from the host"), () => ask("device", { id: host.id, owner: false, submit: false }), "main"),
+      button(T("先不要", "Not now"), () => { localStorage.setItem("host-may-decide", host.id); shown.last = ""; })));
+}
+
+/** Rows of a QR code as a picture. Black on white in dark mode too, or phones cannot read it. */
+function qrPicture(rows) {
+  const make = (tag, props, ...kids) => {
+    const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(props)) e.setAttribute(k, v);
+    e.append(...kids);
+    return e;
+  };
+  const n = rows.length + 8;
+  const dots = rows.flatMap((r, y) => [...r].map((c, x) => (c === "1" ? `M${x + 4} ${y + 4}h1v1h-1z` : ""))).join("");
+  return make("svg", { viewBox: `0 0 ${n} ${n}`, class: "qr", role: "img", "aria-label": T("给 Authenticator 扫的 QR 码", "QR code for the authenticator"), "shape-rendering": "crispEdges" },
+    make("rect", { width: n, height: n, fill: "#fff" }), make("path", { d: dots, fill: "#000" }));
+}
+
+/** What is on show while someone sets the host up with a phone. Kept here only, never in the state. */
+let wizard = null;
+
+/** At the host: a way in for the first laptop, with only a phone here. */
+function phone() {
+  const host = S.devices?.find((d) => d.id === S.me);
+  if (!S.is_host || !S.phone || !host?.owner) return null;
+  const { open, past } = S.phone;
+  if (!open && wizard?.lines) wizard = null;
+  const date = (s) => new Date(s * 1000).toLocaleString();
+  const title = el("h3", {}, T("用手机设定，回家再加笔电", "Set up with your phone, add the laptop from home"));
+  const stop = button(T("取消", "Cancel"), () => { wizard = null; });
+  const start = (label, kind) => button(label, async () => { wizard = await ask("phone_start"); }, kind);
+  if (wizard?.qr) {
+    return el("div", { class: "card ask" }, title,
+      p(T("1. 打开手机上的 Authenticator（Google 或 Microsoft 的都行），按 + 新增，扫这个 QR 码。只用 Authenticator 扫，不要拍照。", "1. Open the authenticator on your phone (Google’s or Microsoft’s will do), press + to add an account and scan this QR code. Only scan it with the app; do not take a picture of it.")),
+      qrPicture(wizard.qr),
+      el("details", {}, el("summary", { class: "dim small" }, T("扫不到？改用输入的", "Cannot scan it? Type it instead")), el("div", { class: "code" }, wizard.key), dim(T("类型选“基于时间”。", "Choose “time-based”."))),
+      p(T("2. 输入手机上显示的 6 位数，确认手机和这台电脑对得上。", "2. Type the 6 digits that the phone shows, to be sure that the two agree.")),
+      ...digitsField(T("下一步", "Next"), async (digits) => { wizard = await ask("phone_check", { digits }); }), stop);
+  }
+  if (wizard?.lines) {
+    const line = (ok, text) => el("li", {}, el("span", { class: ok ? "green" : "amber" }, ok ? "✓ " : "– "), text);
+    const auto = el("input", { type: "checkbox", checked: S.autostart });
+    auto.addEventListener("change", async () => { try { await ask("autostart", { on: auto.checked }); } catch (e) { say(e.message, true); } refresh(true); });
+    return el("div", { class: "card ask" }, title,
+      p(T("3. 用手机拍下这 8 行数字，这是主机的身份码。", "3. Take a picture of these 8 lines. They are the host’s code.")),
+      el("div", { class: "lines" }, wizard.lines.join("\n")),
+      wizard.relay && p(T("也拍下中转点地址：", "And of the relay address: "), el("b", {}, wizard.relay)),
+      dim(T("照片不要传给别人。别人有照片还不能加入，但再拿到你手机上的数字就可以。笔电加好后可以删掉。", "Do not pass the picture on. It is not enough to get in, but together with the digits on your phone it is. Delete it once the laptop is in.")),
+      p(T("离开之前看一下：", "Before you leave:")),
+      el("ul", { class: "plain" },
+        line(S.reachable, S.reachable ? T("从别的网络连得到这台主机", "This host can be reached from other networks") : T("现在从别的网络还连不到这台主机。请先看网络，等这里变成打勾再走。", "This host cannot be reached from other networks yet. Look at its network, and wait for a tick here before you leave.")),
+        line(true, T("接着电源，盖子打开，屏幕锁定。不要登出。", "It is on power with the lid open, and the screen is locked. Do not sign out.")),
+        el("li", {}, el("label", { class: "check" }, auto, T("开机登录后自动执行", "Start when you sign in to this computer")))),
+      p(T("回家后：在笔电打开 masterbrain，在“加入主机”贴上这 8 行数字，再输入手机上的 6 位数。", "At home: open masterbrain on the laptop, paste these 8 lines under “Join a host”, and type the 6 digits on your phone.")),
+      button(T("拍好了", "I have the picture"), () => { wizard = null; }, "main"));
+  }
+  const said = !open && past && {
+    used: T(`${past.name} 已经加入（${date(past.at)}），入口关掉了。不是你的电脑，就在下面移除它。`, `${past.name} has joined (${date(past.at)}), so this is closed. If that is not your computer, remove it below.`),
+    locked: T(`输错太多次，入口关掉了（${date(past.at)}）。`, `Closed after too many wrong digits (${date(past.at)}).`),
+    expired: T("入口过期了。", "This has expired."),
+    closed: T("入口关掉了。", "This is closed."),
+  }[past.why];
+  return el("div", { class: "card" + (open ? " ask" : "") }, title,
+    open
+      ? [p(T(`入口开着，等你的笔电加入。${date(open.until)} 前有效，还能输错 ${open.left} 次。`, `Open, and waiting for your laptop. Until ${date(open.until)}; ${open.left} tries left.`)),
+        !S.reachable && el("div", { class: "amber" }, T("现在从别的网络连不到这台主机。", "This host cannot be reached from other networks just now.")),
+        el("div", { class: "row" },
+          button(T("再看一次身份码", "Show the code again"), async () => { wizard = await ask("phone_code"); }),
+          careful(T("重新来过", "Start over"), T("旧的照片和 Authenticator 里的那一笔会失效。", "The old picture and the entry in the authenticator stop working."), async () => { wizard = await ask("phone_start"); }),
+          careful(T("关掉入口", "Close it"), T("照片会失效。", "The picture stops working."), () => ask("phone_close")))]
+      : [p(T("笔电不在身边时用这个：现在用手机扫码、拍照，回家再用手机上的 6 位数把笔电加成管理装置。不用另外装 App，有 Authenticator 就行。", "For when the laptop is not here: scan and take a picture with your phone now, and at home use the 6 digits on the phone to make the laptop an owner device. All it needs is an authenticator app.")),
+        said && dim(said), start(past ? T("重新开一次", "Open it again") : T("开始", "Start"), S.devices.length === 1 ? "main" : "")]);
 }
 
 function notice() {
@@ -564,7 +684,10 @@ function draw() {
   part("top", 1, () => button(zh ? "English" : "中文", () => ask("settings", { lang: zh ? "en" : "zh" })));
   const tick = Math.floor(Date.now() / 5000), o = S.overview;
   part("notice", [S.trouble, S.host?.connected, S.host?.error, o?.stopped, S.host?.connected ? 0 : tick], notice);
-  part("setup", [S.role, S.name], setup);
+  part("setup", [S.role, S.name, !!S.joining?.phone], setup);
+  part("joining", S.joining?.phone, joining);
+  part("last", [S.devices?.find((d) => d.id === S.host_id)?.owner, S.is_host], last);
+  part("phone", [S.phone, wizard, S.reachable, S.autostart, S.devices?.map((d) => [d.id, d.owner])], phone);
   part("pending", S.pending, pending);
   part("approvals", S.approvals, approvals);
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);

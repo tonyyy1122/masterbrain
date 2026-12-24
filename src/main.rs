@@ -12,6 +12,7 @@ mod lang;
 mod ledger;
 mod mcp;
 mod net;
+mod phone;
 mod project;
 mod proto;
 mod redact;
@@ -102,7 +103,7 @@ enum Command {
     },
     /// Make a one-time code for a new machine and confirm it (owner device)
     Pair,
-    /// Join a host with a pairing code
+    /// Join a host with a pairing code, or with its 8 lines of digits and a phone
     Join {
         code: String,
     },
@@ -230,7 +231,14 @@ async fn run(command: Command) -> Result<()> {
             let confirm = async {
                 let check = loop {
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                    if let Some(c) = daemon::call(&home, &Ask::State).await?["joining"]["check"].as_str() {
+                    let s = daemon::call(&home, &Ask::State).await?;
+                    let p = &s["joining"]["phone"];
+                    if p["busy"] == false {
+                        println!("{}", t!("主机 {}，还能试 {} 次。{}", "Host {}, {} tries left. {}", text(&p["host"]), p["left"], text(&p["said"])));
+                        let digits = tokio::task::spawn_blocking(|| line(&t!("Authenticator 上的 6 位数：", "The 6 digits on the authenticator: "))).await?;
+                        daemon::call(&home, &Ask::PhoneDigits { digits: digits.unwrap_or_default() }).await?;
+                    }
+                    if let Some(c) = s["joining"]["check"].as_str() {
                         break c.to_string();
                     }
                 };
@@ -434,11 +442,15 @@ fn yes(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!(t!("这一步要你本人在终端机里回答", "this step has to be answered by a person at a terminal"));
     }
-    print!("{question} [y/N] ");
+    Ok(matches!(line(&format!("{question} [y/N] "))?.to_lowercase().as_str(), "y" | "yes" | "是"))
+}
+
+fn line(question: &str) -> Result<String> {
+    print!("{question}");
     std::io::stdout().flush()?;
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
-    Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes" | "是"))
+    Ok(line.trim().to_string())
 }
 
 fn target_or_here(t: Option<String>) -> Result<String> {

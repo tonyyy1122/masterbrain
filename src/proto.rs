@@ -8,6 +8,9 @@ pub const ALPN_MAIN: &[u8] = b"masterbrain/2";
 /// Joining. Refused unless a pairing code is open.
 pub const ALPN_PAIR: &[u8] = b"masterbrain-pair/2";
 
+/// Joining with a phone's digits. Refused unless that was opened at the host.
+pub const ALPN_PHONE: &[u8] = b"masterbrain-phone/1";
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Names that the host gives to jobs and tasks. They become file names here, so
@@ -586,6 +589,64 @@ pub struct PendingPair {
     pub commit: String,
     #[serde(default)]
     pub reveal: String,
+}
+
+/// How setting up by phone ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Why {
+    /// A laptop has come in.
+    Used,
+    /// Too many wrong digits.
+    Locked,
+    Expired,
+    /// By the person, or because the host may not decide any more.
+    Closed,
+}
+
+/// Says which code this is about, without its secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneHello {
+    pub gate: String,
+}
+
+/// The laptop's halves of the exchange. See `phone`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneTry {
+    pub halves: Vec<String>,
+    pub name: String,
+    pub os: String,
+}
+
+/// What the host says to a laptop that comes in with a phone's digits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "re", rename_all = "snake_case")]
+pub enum PhoneSay {
+    Ready {
+        host_name: String,
+        /// The host's clock, so that a wrong one can be named.
+        time: u64,
+        left: u32,
+    },
+    Closed {
+        why: Why,
+        at: u64,
+        name: String,
+    },
+    Halves {
+        halves: Vec<String>,
+    },
+    Wrong {
+        left: u32,
+        time: u64,
+    },
+    In {
+        index: usize,
+        proof: String,
+        host_name: String,
+        addr: HostAddr,
+        rules: Vec<Signed>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
