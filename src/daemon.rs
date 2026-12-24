@@ -10,6 +10,7 @@ use crate::phone::{self, Answer, Caller, Joined, Reached};
 use crate::project::{self, FILE, Project};
 use crate::proto::*;
 use crate::trust::{Rules, Trust, approval_key, files_hash};
+use crate::update::{self, Updates};
 use crate::worker::Worker;
 use crate::{claude, secret, sys, t, vmware};
 use anyhow::{Context, Result, bail, ensure};
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -58,6 +60,8 @@ pub enum Ask {
         relay: Option<String>,
         keep_awake: Option<bool>,
         work_dir: Option<String>,
+        #[serde(default)]
+        updates: Option<bool>,
     },
     Autostart {
         on: bool,
@@ -142,6 +146,22 @@ pub enum Ask {
     Unapprove {
         key: String,
     },
+    // New versions.
+    UpdateLook,
+    /// Every machine goes to this version, which has been shown to the person.
+    UpdateAll {
+        version: String,
+    },
+    UpdateStop,
+    // For whoever publishes masterbrain. The keys pass through and are not kept.
+    PublisherKeys,
+    Publisher {
+        on: bool,
+    },
+    PublisherSign {
+        key: String,
+        number: String,
+    },
     /// A key for opening the page, which works once.
     Ticket,
     /// Passed on to the host, which checks who may do what.
@@ -216,8 +236,19 @@ struct ByPhone {
 
 const CODE_LIFETIME: u64 = 10 * 60;
 
+/// Counts what is being done for the person here, however it ends.
+struct Doing<'a>(&'a AtomicUsize);
+
+impl Drop for Doing<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub struct Daemon {
     pub trust: Arc<Trust>,
+    pub updates: Arc<Updates>,
+    doing: AtomicUsize,
     pairing: Mutex<Pairing>,
     joining: Mutex<Option<Joining>>,
     tickets: Mutex<Vec<(String, u64)>>,
@@ -236,6 +267,8 @@ impl Daemon {
         Ok(Arc::new(Daemon {
             store: Store::at(home.path("cache"))?,
             trust: Arc::new(Trust::open(&home)?),
+            updates: Updates::open(&home)?,
+            doing: Default::default(),
             pairing: Default::default(),
             joining: Default::default(),
             tickets: Default::default(),
@@ -259,7 +292,7 @@ impl Daemon {
         #[cfg(test)]
         return Setup { relay: if relay.is_empty() { self.setup.relay.clone() } else { relay.into() }, ..self.setup.clone() };
         #[cfg(not(test))]
-        Setup { relay: relay.into() }
+        Setup { relay: relay.into(), port: 0 }
     }
 
     /// Goes on the network in whatever role this machine has.
@@ -290,7 +323,15 @@ impl Daemon {
     async fn go_live(&self, config: &Config) -> Result<()> {
         let key = secret::machine_key(&self.home)?;
         let is_host = config.role == Role::Host;
-        let ep = net::endpoint(key.clone(), &self.setup(&config.relay), is_host).await?;
+        let setup = Setup { port: if is_host { config.port } else { 0 }, ..self.setup(&config.relay) };
+        let ep = net::endpoint(key.clone(), &setup, is_host).await?;
+        let port = net::port(&ep);
+        if is_host && port != config.port {
+            self.home.update(|c| {
+                c.port = port;
+                Ok(())
+            })?;
+        }
         let mut tasks = vec![];
         let (link, hub) = if is_host {
             let hub = Hub::open(&self.home, &key, config.name.clone())?;
@@ -313,7 +354,7 @@ impl Daemon {
             tasks.push(tokio::spawn(remember_host(self.home.clone(), link.clone())));
             (link, None)
         };
-        let worker = Worker::new(self.home.clone(), link.clone(), key, self.trust.clone())?;
+        let worker = Worker::new(self.home.clone(), link.clone(), key, self.trust.clone(), self.updates.clone())?;
         tasks.push(tokio::spawn(worker.clone().run()));
         *self.live.write().await = Some(Live { link, worker, hub, ep, tasks });
         Ok(())
@@ -374,6 +415,82 @@ impl Daemon {
 
     fn key(&self) -> Result<iroh::SecretKey> {
         secret::machine_key(&self.home)
+    }
+
+    // ---- New versions. See `update` ----
+
+    pub fn me(&self) -> Result<String> {
+        Ok(self.key()?.public().to_string())
+    }
+
+    /// Stops taking work, or takes it again. Says whether nothing is going on here.
+    pub async fn rest(&self, yes: bool) -> bool {
+        let live = self.live.read().await;
+        let idle = live.as_ref().is_none_or(|l| l.worker.rest(yes));
+        let joining = self.joining.lock().unwrap().is_some();
+        let pairing = self.pairing.lock().unwrap().codes.values().any(|c| c.until > now() && c.used.is_none()) || !self.pair_pending().is_empty();
+        idle && !joining && !pairing && self.doing.load(Ordering::Relaxed) == 0
+    }
+
+    /// Whether this machine is connected, and at the host, whether others are.
+    pub async fn connection(&self) -> (bool, bool) {
+        let live = self.live.read().await;
+        let Some(l) = live.as_ref() else { return (false, false) };
+        match &l.hub {
+            Some(hub) => (net::reachable(&l.ep), hub.has_company()),
+            None => (l.link.status().connected, false),
+        }
+    }
+
+    /// Whether this new version does what the one before did, some time after its start.
+    pub async fn works(&self, before: &crate::swap::Trial, up: Duration) -> bool {
+        if self.live.read().await.is_none() {
+            // Nothing to go on the network for, on a machine that is not set up.
+            return self.home.load().is_ok_and(|c| c.role == Role::New) && up > Duration::from_secs(3);
+        }
+        let (connected, others) = self.connection().await;
+        (connected || !before.connected) && (others || !before.others) && up > Duration::from_secs(3)
+    }
+
+    /// The host goes after the others, so that they can still ask it, and the
+    /// machine with the person in front of it goes last, so that they can watch.
+    pub async fn my_turn(&self, decided_by: &str, version: &str) -> bool {
+        let Ok(me) = self.me() else { return true };
+        let host = self.trust.get().is_ok_and(|r| r.host == me);
+        if !host && me != decided_by {
+            return true;
+        }
+        let Ok(link) = self.link().await else { return true };
+        let Ok(Reply::Overview(o)) = link.call(&Request::Overview).await else { return false };
+        !o.machines.iter().any(|m| {
+            let r = &m.resources;
+            let before_me = m.id != me && (if host { m.id != decided_by } else { true });
+            // What has given up, or never updates by itself, is not waited for.
+            let coming = !matches!(r.update.state.as_str(), "failed" | "off" | "no_keys") && !crate::release::newer("0.4.0", &r.version);
+            before_me && m.online && coming && (crate::release::newer(version, &r.version) || r.update.state == "trying")
+        })
+    }
+
+    async fn want(&self, release: Option<Signed>) -> Result<()> {
+        let (link, key) = (self.link().await?, self.key()?);
+        for _ in 0..5 {
+            let rules = self.trust.catch_up(&link).await?;
+            ensure!(rules.owner(&key.public().to_string()), t!("只有管理装置能决定更新", "only an owner device may decide about updates"));
+            let known = link.call(&Request::Wanted).await;
+            if known.as_ref().is_err_and(|e| e.to_string().contains("unknown variant")) {
+                bail!(t!("主机还是旧版，要先在主机上手动装一次新版", "the host is on an old version; install the new one there by hand first"));
+            }
+            if let Reply::Wanted { note: Some(note) } = known? {
+                let _ = self.updates.accept(note, &rules);
+            }
+            let note = Signed::new(&key, &Wanted { group: rules.group.clone(), seq: self.updates.after(&rules), at: now(), release: release.clone() })?;
+            match link.call(&Request::Want { note: note.clone() }).await? {
+                Reply::Ok => return self.updates.accept(note, &rules),
+                Reply::Behind => continue,
+                _ => bail!("unexpected reply"),
+            }
+        }
+        bail!(t!("别的管理装置正在改，请再试一次", "another owner device is making changes; try again"))
     }
 
     /// Signs a change and hands it to the host, on top of the latest rules.
@@ -663,6 +780,10 @@ impl Daemon {
     }
 
     pub async fn ask(self: &Arc<Self>, ask: Ask) -> Result<Value> {
+        // Looking does not hold a new version up. Everything else is let finish.
+        let looking = matches!(ask, Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Host { request: Request::Overview });
+        self.doing.fetch_add(usize::from(!looking), Ordering::Relaxed);
+        let _doing = (!looking).then(|| Doing(&self.doing));
         match ask {
             Ask::State => self.state().await,
 
@@ -736,7 +857,7 @@ impl Daemon {
                 self.trust.set(None)?;
                 Ok(json!({}))
             }
-            Ask::Settings { lang, relay, keep_awake, work_dir } => {
+            Ask::Settings { lang, relay, keep_awake, work_dir, updates } => {
                 let restart = relay.is_some();
                 self.home.update(|c| {
                     if let Some(l) = lang {
@@ -748,6 +869,9 @@ impl Daemon {
                     }
                     if let Some(k) = keep_awake {
                         c.keep_awake = k;
+                    }
+                    if let Some(u) = updates {
+                        c.updates = u;
                     }
                     if let Some(w) = work_dir {
                         ensure!(w.is_empty() || Path::new(&w).is_absolute(), t!("请写完整路径", "give a full path"));
@@ -928,6 +1052,34 @@ impl Daemon {
                 }
                 Ok(json!({}))
             }
+            Ask::UpdateLook => {
+                self.updates.look().await?;
+                Ok(json!({}))
+            }
+            Ask::UpdateAll { version } => {
+                self.want(Some(self.updates.offer(&version)?)).await?;
+                Ok(json!({}))
+            }
+            Ask::UpdateStop => {
+                self.want(None).await?;
+                Ok(json!({}))
+            }
+            Ask::PublisherKeys => Ok(update::new_keys()),
+            Ask::Publisher { on } => {
+                self.home.update(|c| {
+                    c.publisher = on;
+                    Ok(())
+                })?;
+                Ok(json!({}))
+            }
+            Ask::PublisherSign { key, number } => {
+                let r = self.updates.sign(&key, &number)?;
+                // For the download page, so that others can get it too. Not needed for the machines here.
+                std::fs::create_dir_all(self.home.path("out"))?;
+                let file = self.home.path("out").join(crate::release::SIGNED);
+                write_json(&file, &self.updates.offer(&r.version)?)?;
+                Ok(json!({ "file": file }))
+            }
             Ask::Ticket => Ok(json!({ "ticket": self.ticket() })),
             Ask::Host { request } => {
                 ensure!(
@@ -964,6 +1116,7 @@ impl Daemon {
             "test_vms": config.test_vms.iter().map(|v| json!({ "name": v.name, "vmx": v.vmx, "snapshot": v.snapshot, "user": v.user })).collect::<Vec<_>>(),
             "tasks_here": self.places()?,
             "autostart": claude::autostart_on(&self.home),
+            "updates": self.updates.state(self.trust.get().ok().as_ref()),
             "trouble": *self.trouble.lock().unwrap(),
             "joining": self.joining.lock().unwrap().as_ref().and_then(|j| match &j.phone {
                 Some(p) => Some(json!({ "phone": p })),
@@ -1285,7 +1438,7 @@ impl Door {
     }
 }
 
-pub async fn serve(daemon: Arc<Daemon>) -> Result<(Door, impl Future<Output = Result<()>>)> {
+pub async fn serve(daemon: Arc<Daemon>, until: impl Future<Output = ()> + Send + 'static) -> Result<(Door, impl Future<Output = Result<()>>)> {
     let old = Door::read(&daemon.home).ok().flatten();
     // The same port as last time, but a new key: while this was not running, another
     // program may have taken the port and been shown the old one.
@@ -1297,7 +1450,7 @@ pub async fn serve(daemon: Arc<Daemon>) -> Result<(Door, impl Future<Output = Re
     let door = Door { port: listener.local_addr()?.port(), token: net::nonce() };
     write_private(&daemon.home.path("door.json"), &serde_json::to_vec(&door)?)?;
     let app = web(daemon, door.clone());
-    Ok((door, async move { Ok(axum::serve(listener, app).await?) }))
+    Ok((door, async move { Ok(axum::serve(listener, app).with_graceful_shutdown(until).await?) }))
 }
 
 fn web(daemon: Arc<Daemon>, door: Door) -> axum::Router {
@@ -1416,7 +1569,7 @@ mod tests {
     async fn other_web_pages_and_other_users_cannot_call_in() {
         let d = temp();
         let daemon = Daemon::new(Home::at(d.path().into()).unwrap()).unwrap();
-        let (door, server) = serve(daemon.clone()).await.unwrap();
+        let (door, server) = serve(daemon.clone(), std::future::pending()).await.unwrap();
         tokio::spawn(server);
         let (p, t) = (door.port, &door.token);
         let ask = r#"{"op":"state"}"#;
@@ -1443,7 +1596,7 @@ mod tests {
         assert!(enter(&ticket).await.starts_with("HTTP/1.1 403"));
 
         // The next run has another key.
-        let (again, _server) = serve(daemon.clone()).await.unwrap();
+        let (again, _server) = serve(daemon.clone(), std::future::pending()).await.unwrap();
         assert_ne!(again.token, *t);
     }
 }

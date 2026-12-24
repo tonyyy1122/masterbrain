@@ -2,55 +2,10 @@
 //! starting with the computer.
 
 use crate::config::Home;
-use crate::{sys, t};
+use crate::{swap, sys, t};
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
-/// The copy that everything points at, so the downloaded file can be deleted.
-/// On a Mac the app in the Applications folder is that copy already.
-pub fn installed(home: &Home) -> PathBuf {
-    if let Some(app) = mac_app() {
-        return app;
-    }
-    home.path("bin").join(if cfg!(windows) { "masterbrain.exe" } else { "masterbrain" })
-}
-
-fn mac_app() -> Option<PathBuf> {
-    std::env::current_exe().ok().filter(|e| cfg!(target_os = "macos") && e.to_string_lossy().contains(".app/Contents/MacOS/"))
-}
-
-/// Copies this program into place if a newer or different one is running.
-pub fn install(home: &Home) -> Result<PathBuf> {
-    let (from, to) = (std::env::current_exe()?, installed(home));
-    // A Mac runs an app that was never moved from a passing place, which is gone next time.
-    ensure!(
-        !from.to_string_lossy().contains("/AppTranslocation/"),
-        t!("请先把 masterbrain 拖进“应用程序”文件夹，再从那里打开", "move masterbrain to the Applications folder first, then open it from there")
-    );
-    if from == to || std::fs::canonicalize(&from).ok() == std::fs::canonicalize(&to).ok() {
-        return Ok(to);
-    }
-    if same_content(&from, &to) {
-        return Ok(to);
-    }
-    std::fs::create_dir_all(to.parent().context("no parent")?)?;
-    let new = to.with_extension(format!("new{:x}", rand::random::<u32>()));
-    std::fs::copy(&from, &new)?;
-    // A running program cannot be overwritten on Windows, but it can be moved aside.
-    let old = to.with_extension("old");
-    let _ = std::fs::remove_file(&old);
-    if to.exists() {
-        std::fs::rename(&to, &old)?;
-    }
-    std::fs::rename(&new, &to)?;
-    Ok(to)
-}
-
-fn same_content(a: &Path, b: &Path) -> bool {
-    let size = |p: &Path| p.metadata().map(|m| m.len()).ok();
-    size(a).is_some() && size(a) == size(b) && std::fs::read(a).ok() == std::fs::read(b).ok()
-}
 
 /// Opens the page. Its address holds a key, and on a Mac or Linux everyone signed
 /// in to the computer can read command lines, so it is not put on one.
@@ -83,7 +38,7 @@ pub fn open(what: &str) {
 
 /// Makes the file that Claude Desktop installs with a double-click.
 pub fn desktop_bundle(home: &Home) -> Result<PathBuf> {
-    let exe = install(home)?;
+    let exe = swap::installed(home)?;
     let file = exe.file_name().context("no name")?.to_string_lossy().into_owned();
     let entry = format!("server/{file}");
     let tools: Vec<_> = crate::mcp::tools().iter().map(|t| serde_json::json!({ "name": t["name"], "description": t["description"] })).collect();
@@ -115,7 +70,7 @@ pub fn desktop_bundle(home: &Home) -> Result<PathBuf> {
 }
 
 pub fn add_to_claude_code(home: &Home) -> Result<String> {
-    let exe = install(home)?;
+    let exe = swap::installed(home)?;
     let claude = sys::which("claude").context(t!("这台电脑没有装 Claude Code", "Claude Code is not installed on this machine"))?;
     // Adding fails if it is there already, perhaps with an old path.
     let _ = sys::quiet(&claude).args(["mcp", "remove", "--scope", "user", "masterbrain"]).output();
@@ -140,7 +95,7 @@ pub fn autostart_on(_home: &Home) -> bool {
 }
 
 pub fn autostart(home: &Home, on: bool) -> Result<()> {
-    let exe = install(home)?;
+    let exe = swap::installed(home)?;
     if cfg!(windows) {
         let line = format!("\"{}\" start", exe.display());
         let out = if on {
@@ -175,19 +130,4 @@ fn agent_plist(exe: &Path) -> String {
 </dict></plist>
 "#
     )
-}
-
-/// Starts the long-running part on its own, so it outlives whatever called it.
-pub fn start_in_background(home: &Home) -> Result<()> {
-    let exe = install(home)?;
-    let log = std::fs::File::create(home.path("masterbrain.log"))?;
-    let mut c = sys::quiet(&exe);
-    c.arg("up").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
-    }
-    c.spawn()?;
-    Ok(())
 }

@@ -605,6 +605,7 @@ function here() {
         i.addEventListener("change", async () => { try { await ask("autostart", { on: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
         return el("label", { class: "check" }, i, T("开机登录后自动执行", "Start when you sign in to this computer"));
       })(),
+      updateSetting(),
       (() => {
         const i = el("input", { type: "text", value: S.relay, placeholder: T("留空：用公用中转点（适合试用）", "Empty: free public relays (for trying out)") });
         return el("label", {}, T("中转点地址（两边网络连不通时用；自己架的填这里）", "Relay address (used when the two networks cannot connect directly; enter your own here)"), el("div", { class: "row" }, i, button(T("保存", "Save"), () => ask("settings", { relay: i.value }))));
@@ -679,6 +680,147 @@ function behind() {
   return el("div", { class: "card amber" }, T(`还没收到最新名单：${list(S.behind)}。在它们连上之前，刚移除的电脑和刚收回的核准在那里还算数。`, `Have not received the latest list yet: ${list(S.behind)}. Until they connect, a computer just removed or an approval just taken back still counts there.`));
 }
 
+// ---- New versions ----
+
+/** Whether version a is newer than b. */
+function newer(a, b) {
+  const [x, y] = [a, b].map((v) => (v || "0.0.0").split(".").map(Number));
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+const lines = (text) => el("div", { class: "changes" }, text);
+
+/** How far one machine is with going to a version. */
+function updateLine(m, to) {
+  const r = m.resources, v = r.version, u = r.update || {};
+  const row = (color, text) => el("li", {}, el("b", {}, m.name), " ", dim(v || ""), " ", el("span", { class: color }, text));
+  if (!newer(to, v) && v) return u.state === "trying" ? row("blue", T("装好了，正在确认能连线", "In place; making sure that it connects")) : row("green", T("✓ 已是新版", "✓ On the new version"));
+  if (v && newer("0.4.0", v)) return row("amber", T("版本太旧，这次要手动装一次", "Too old for this; install it by hand this once"));
+  if (!m.online) return row("dim", T("离线，连上后会自己更新", "Offline; it will update once it connects"));
+  if (u.state === "failed") return row("red", u.error || T("没有成功", "Did not work"));
+  const said = {
+    off: ["amber", T("这台关掉了更新，要在它自己的页面打开", "Updates are turned off there; turn them on on its own page")],
+    no_keys: ["amber", T("这台装的是不能自动更新的版本，要手动装一次", "The build on it cannot update itself; install it by hand this once")],
+    loading: ["blue", T(`正在下载 ${u.percent}%`, `Downloading, ${u.percent}%`)],
+    jobs: ["blue", T("等手上的工作做完", "Waiting for its work to finish")],
+    others: ["dim", T("准备好了，等其他电脑先换", "Ready; the others go first")],
+    installing: ["blue", T("正在换成新版", "Changing over")],
+  }[u.state];
+  return row(...(said || ["dim", T("还没开始", "Not started yet")]));
+}
+
+const later = () => localStorage.getItem("not-now");
+
+function updates() {
+  const u = S.updates;
+  if (!u || S.role === "new") return null;
+  const out = [];
+  const all = S.overview?.machines || [];
+  const old = (to) => all.filter((m) => m.last_seen && newer(to, m.resources.version));
+  const going = u.wanted && !u.wanted.old && old(u.wanted.version).length ? u.wanted : null;
+  if (!S.devices) {
+    if (u.mine?.state && u.mine.to) out.push(el("div", { class: "card" }, T(`这台电脑正在更新到 ${u.mine.to}`, `This computer is going to ${u.mine.to}`), u.mine.error && el("div", { class: "red" }, u.mine.error)));
+    return out;
+  }
+  const next = u.offer && old(u.offer.version).length && (!going || newer(u.offer.version, going.version)) ? u.offer : null;
+  if (next && later() !== next.version) {
+    out.push(el("div", { class: "card ask" },
+      el("h3", {}, T(`有新版 ${next.version}，${old(next.version).length} 台电脑要更新`, `Version ${next.version} is out; ${old(next.version).length} computers to update`)),
+      lines(zh ? next.zh : next.en),
+      dim(T("每台会自己下载、检查发布者的签名，等手上的工作做完再换。换了不能用，会自动换回旧版。", "Each computer downloads it, checks the publisher’s signature, and changes over once its work is done. If the new version does not work there, it goes back by itself.")),
+      el("div", { class: "row" },
+        button(T("全部更新", "Update all"), () => ask("update_all", { version: next.version }), "main"),
+        button(T("先不要", "Not now"), () => { localStorage.setItem("not-now", next.version); shown.updates = ""; }))));
+  }
+  if (going) {
+    const failed = old(going.version).some((m) => m.online && m.resources.update?.state === "failed");
+    out.push(el("div", { class: "card" },
+      el("h3", {}, T(`更新到 ${going.version}`, `Going to ${going.version}`)),
+      el("ul", { class: "plain" }, all.filter((m) => m.last_seen).map((m) => updateLine(m, going.version))),
+      old(going.version).some((m) => m.id === S.me) && dim(T("这台最后才换。换的时候这个页面会断线，再打开 masterbrain 就行。", "This one goes last. The page then loses its connection; just open masterbrain again.")),
+      el("div", { class: "row" },
+        failed && u.offer?.version === going.version && button(T("再试一次", "Try again"), () => ask("update_all", { version: going.version }), "main"),
+        careful(T("停止更新", "Stop updating"), T("已经换好的不会换回来。", "Those that are done stay on the new version."), () => ask("update_stop")))));
+  }
+  return out;
+}
+
+/** For whoever publishes: a version is on the page, and only their key can release it. */
+function toSign() {
+  const d = S.devices && S.updates?.draft;
+  if (!d) return null;
+  const key = el("input", { type: "password", autocomplete: "off", placeholder: "MBKEY-…" });
+  return el("div", { class: "card ask" },
+    el("h3", {}, T(`${d.version} 已经在下载页，等你签名`, `${d.version} is on the download page and waits for your signature`)),
+    lines(zh ? d.zh : d.en),
+    p(T("内容核对码：", "Number of its content: "), el("b", {}, d.number)),
+    el("div", { class: "amber" }, T("只有你自己刚发布的版本才签。不是你放上去的，就不要签，先检查你的 GitHub 帐号。", "Sign only a version that you have just published yourself. If you did not put it there, do not sign it, and look at your GitHub account first.")),
+    el("label", {}, T("贴上你的发布钥匙（用完就忘，不会存下来）", "Paste your publishing key (used once and not kept)"), key),
+    button(T("签名", "Sign"), async () => {
+      const k = key.value;
+      key.value = "";
+      const r = await ask("publisher_sign", { key: k, number: d.number });
+      return T(`已签名，现在可以按“全部更新”。要让别人也能更新，把这个文件加到下载页：${r.file}`, `Signed; you can now press “Update all”. To let other people update too, add this file to the download page: ${r.file}`);
+    }, "main"));
+}
+
+/** New keys on show. Kept here only. */
+let made = null;
+
+function publisher() {
+  const u = S.updates;
+  if (!u) return null;
+  const copy = (text) => button(T("复制", "Copy"), () => navigator.clipboard.writeText(text).then(() => T("已复制", "Copied")));
+  const plain = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const body = [];
+  if (made && !made.kept) {
+    const back = ["main", "spare"].map(() => el("input", { type: "password", autocomplete: "off" }));
+    body.push(
+      p(T("这两把钥匙只显示这一次，masterbrain 不会存。有它的人就能以你的名义发布新版，所以不要给任何人，也不要给 Claude。", "These two keys are shown only this once and masterbrain does not keep them. Whoever has one can publish in your name, so give them to nobody, and not to Claude either.")),
+      el("h3", {}, T("1. 平常用的", "1. For every day")), el("div", { class: "code" }, made.main), copy(made.main), dim(T("存进你的密码管理器。每次发布新版时要贴一次。", "Put it in your password manager. You paste it once for each new version.")),
+      el("h3", {}, T("2. 备用的", "2. The spare one")), el("div", { class: "code" }, made.spare), copy(made.spare), dim(T("放在别的地方，例如印出来收好。第一把不见或被偷，就用它换新的，不用每台电脑重装。", "Keep it somewhere else, for example on paper. If the first is lost or stolen, this one replaces it without a visit to every computer.")),
+      el("label", {}, T("从你存的地方贴回来，确认两把都存好了：平常用的", "Paste them back from where you put them, to be sure: the everyday one"), back[0]), el("label", {}, T("备用的", "The spare one"), back[1]),
+      el("div", { class: "row" },
+        button(T("都存好了", "Both are safe"), () => {
+          if (plain(back[0].value) !== plain(made.main) || plain(back[1].value) !== plain(made.spare)) throw new Error(T("和上面的不一样，请再贴一次", "They are not the same as above; paste them again"));
+          made = { kept: true, public: made.public };
+        }, "main"),
+        button(T("不要了", "Discard"), () => { made = null; })));
+  } else if (made) {
+    body.push(p(T("最后一步：把这两行交给写程式的人（或 Claude），放进 release-keys.txt。这是公开的那一半，不是密码。", "Last step: hand these two lines to whoever writes the program (or Claude) for release-keys.txt. They are the public halves and not secret.")),
+      el("pre", { class: "code" }, made.public), el("div", { class: "row" }, copy(made.public), button(T("好了", "Done"), () => { made = null; })));
+  } else {
+    const on = el("input", { type: "checkbox", checked: u.publisher });
+    on.addEventListener("change", async () => { try { await ask("publisher", { on: on.checked }); if (on.checked) await ask("update_look"); } catch (e) { say(e.message, true); } refresh(true); });
+    body.push(p(T("只有发布 masterbrain 新版的人才需要。平常使用不用管。", "Only for the person who publishes new versions of masterbrain. Everyone else can ignore it.")),
+      el("label", { class: "check" }, on, T("下载页有还没签名的新版时，在这台告诉我", "Tell me here when a version on the download page still has to be signed")),
+      dim(u.can ? T("这个版本已经有发布钥匙。做新的钥匙，要用旧的签一个新版才会生效。", "This build has publishing keys already. New ones only count after a version signed with the old ones brings them.") : T("这个版本还没有发布钥匙，所以不能自动更新。", "This build has no publishing keys yet, so it cannot update itself.")),
+      button(T("做两把发布钥匙", "Make two publishing keys"), async () => { made = await ask("publisher_keys"); }));
+  }
+  const box = el("details", { class: "card" }, el("summary", {}, T("我是发布 masterbrain 的人", "I publish masterbrain")), ...body);
+  box.open = !!made || $("publisher").querySelector("details")?.open || false;
+  return box;
+}
+
+/** On the page's own card: whether to take new versions, and what looking for them gives away. */
+function updateSetting() {
+  const u = S.updates;
+  if (!u.can) return dim(T(`版本 ${S.version}。这个试用版不会自动更新。`, `Version ${S.version}. This trial build does not update itself.`));
+  const i = el("input", { type: "checkbox", checked: u.on });
+  i.addEventListener("change", async () => { try { await ask("settings", { updates: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
+  return [
+    el("label", { class: "check" }, i, T("我在管理装置上同意新版后，让这台自动换", "Change to a new version here once I agree to it on an owner device")),
+    S.devices && el("div", { class: "row" }, dim(T(`版本 ${S.version}`, `Version ${S.version}`) + (u.looked ? T(`，${ago(Date.now() / 1000 - u.looked)}前查过`, `, looked ${ago(Date.now() / 1000 - u.looked)} ago`) : "")), button(T("现在查有没有新版", "Look for a new version now"), async () => {
+      await ask("update_look");
+      localStorage.removeItem("not-now");
+      const { updates: n } = await ask("state");
+      return n.offer && newer(n.offer.version, S.version) ? T(`有新版 ${n.offer.version}`, `Version ${n.offer.version} is out`) : T("没有新版", "Nothing new");
+    })),
+    u.look_error && el("div", { class: "amber small" }, u.look_error),
+    S.devices && dim(T("查新版只是向 GitHub 的下载页要一个每个人都一样的文件，不会送出电脑名称、编号或项目。GitHub 看得到你的网络地址，和开网页时一样。", "Looking only asks GitHub’s download page for a file that is the same for everyone. No computer names, numbers or projects are sent. GitHub sees your network address, as when you open a web page.")),
+  ];
+}
+
 // ---- Loop ----
 
 function draw() {
@@ -688,6 +830,9 @@ function draw() {
   part("top", 1, () => button(zh ? "English" : "中文", () => ask("settings", { lang: zh ? "en" : "zh" })));
   const tick = Math.floor(Date.now() / 5000), o = S.overview;
   part("notice", [S.trouble, S.host?.connected, S.host?.error, o?.stopped, S.host?.connected ? 0 : tick], notice);
+  part("tosign", [!!S.devices, S.updates?.draft], toSign);
+  part("updates", [S.updates?.offer, S.updates?.wanted, S.updates?.mine, S.role, !!S.devices, later(), o?.machines.map((m) => [m.id, m.online, m.resources.version, m.resources.update])], updates);
+  part("publisher", [S.updates?.can, S.updates?.publisher, made], publisher);
   part("setup", [S.role, S.name, !!S.joining?.phone], setup);
   part("joining", S.joining?.phone, joining);
   part("last", [S.devices?.find((d) => d.id === S.host_id)?.owner, S.is_host], last);
@@ -699,7 +844,7 @@ function draw() {
   part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
   part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.jobs_mb]), Math.floor(tick / 12)], machines);
   const c = S.check;
-  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.disk_free_mb >> 10, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.disk_free_mb >> 10, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
   part("devices", [S.devices, S.host_id, code?.code], devices);
   // On its own, so that it does not redraw a question that is being answered.
@@ -718,7 +863,8 @@ async function refresh(force) {
       say("");
     }
   } catch (e) {
-    say(e.message, true);
+    const leaving = ["others", "jobs", "installing"].includes(S?.updates?.mine?.state);
+    say(leaving ? T("这台电脑正在换成新版。换好之后，请再打开 masterbrain。", "This computer is changing to the new version. Open masterbrain again afterwards.") : e.message, !leaving);
     $("message").dataset.gone = "1";
   }
   loading = false;

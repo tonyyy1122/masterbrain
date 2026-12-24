@@ -1,0 +1,80 @@
+# Makes a new version ready to publish. A person starts this by hand, and what it
+# makes is a draft that only the repository's owner can see. Nothing is public
+# until that person presses "Publish release" on it, and no computer takes it
+# until they have signed it on their own machine: the key for that is not here,
+# and must never be put here. See docs/releasing.md.
+name: release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, name: mac }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Only with keys, or it could never be updated
+        shell: bash
+        run: test "$(tr -d '\r' < release-keys.txt | grep -cE '^[0-9a-f]{64}$')" = 2
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p files
+          case "$RUNNER_OS" in
+            Windows) cp target/${{ matrix.target }}/release/masterbrain.exe files/ ;;
+            Linux) cp target/${{ matrix.target }}/release/masterbrain files/masterbrain-linux ;;
+            macOS)
+              rustup target add aarch64-apple-darwin
+              cargo build --release --locked --target aarch64-apple-darwin
+              packaging/mac-app.sh target/aarch64-apple-darwin/release/masterbrain target/x86_64-apple-darwin/release/masterbrain
+              cp dist/masterbrain-mac.zip target/masterbrain-mac files/ ;;
+          esac
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: files-${{ matrix.name }}
+          path: files/*
+          retention-days: 1
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: files-*
+          merge-multiple: true
+          path: files
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -f files/masterbrain.exe && test -f files/masterbrain-mac && test -f files/masterbrain-linux
+          chmod +x files/masterbrain-linux
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if git ls-remote --exit-code origin "refs/tags/v$version"; then echo "version $version is out already; raise it in Cargo.toml"; exit 1; fi
+          files/masterbrain-linux release-list files packaging "$(cat packaging/oldest.txt)" | tee said.txt
+          number=$(cut -d' ' -f2,3 said.txt)
+          python3 -I packaging/notices.py files/THIRD-PARTY-NOTICES.txt
+          { cat packaging/changes.zh.txt; echo; cat packaging/changes.en.txt; echo; echo "Windows: masterbrain.exe · Mac: masterbrain-mac.zip"; } > notes.txt
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "masterbrain $version" --notes-file notes.txt files/*
+          echo "### masterbrain $version — $number" >> "$GITHUB_STEP_SUMMARY"

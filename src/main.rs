@@ -16,14 +16,17 @@ mod phone;
 mod project;
 mod proto;
 mod redact;
+mod release;
 mod runner;
 mod secret;
+mod swap;
 mod sys;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod testutil;
 mod trust;
+mod update;
 mod vmware;
 mod worker;
 
@@ -37,7 +40,7 @@ use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(version, about = "Send builds and VMware tests to your other computers, by free memory and CPU")]
+#[command(version = proto::VERSION, about = "Send builds and VMware tests to your other computers, by free memory and CPU")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -121,6 +124,18 @@ enum Command {
     /// Cancel everything and stop handing out work
     StopAll,
     Resume,
+    /// Look for a new version and bring every computer to it (owner device)
+    Update,
+    /// Write the list that is signed for a new version (for publishing)
+    #[command(hide = true)]
+    ReleaseList {
+        /// Folder with the finished files
+        files: std::path::PathBuf,
+        /// Folder with changes.zh.txt and changes.en.txt
+        notes: std::path::PathBuf,
+        /// The oldest version that can go to this one by itself
+        oldest: String,
+    },
     /// Show what was done, by whom
     Audit {
         #[arg(default_value_t = 50)]
@@ -140,8 +155,22 @@ async fn run(command: Command) -> Result<()> {
     let home = Home::find()?;
     let lang = std::env::var("MASTERBRAIN_LANG").ok().or_else(|| home.load().ok().map(|c| c.lang)).unwrap_or_default();
     lang::set(&lang);
+    if let Command::ReleaseList { files, notes, oldest } = &command {
+        return update::write_list(files, notes, oldest);
+    }
+    let by_person = matches!(command, Command::Open | Command::Start | Command::Up);
+    let end = async || {
+        if mcp::running(&home).await {
+            let _ = stop(&home).await;
+        }
+    };
+    if let swap::Turn::Other(program) = swap::turn(&home, by_person, end).await? {
+        match swap::hand_over(&program)? {}
+    }
     let host = |request| Ask::Host { request };
     match command {
+        Command::ReleaseList { .. } => {}
+        Command::Update => update_all(&home).await?,
         Command::Open => {
             start(&home).await?;
             let url = page(&home).await?;
@@ -329,7 +358,7 @@ async fn start(home: &Home) -> Result<()> {
         // An older one is running: let this one take its place.
         stop(home).await?;
     }
-    claude::start_in_background(home)?;
+    swap::start(home)?;
     for _ in 0..60 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         if mcp::running(home).await {
@@ -351,25 +380,94 @@ async fn stop(home: &Home) -> Result<()> {
 }
 
 async fn up(home: Home) -> Result<()> {
+    #[cfg(feature = "drill")]
+    if env!("MB_DRILL_BREAK") == "crash" {
+        std::process::exit(3);
+    }
+    let running = swap::running(&home)?;
     if mcp::running(&home).await {
         bail!(t!("masterbrain 已经在执行", "masterbrain is already running"));
     }
-    let daemon = Daemon::new(home)?;
-    let (door, server) = daemon::serve(daemon.clone()).await?;
+    let daemon = Daemon::new(home.clone())?;
+    let leave = std::sync::Arc::new(tokio::sync::Notify::new());
+    let left = leave.clone();
+    let (door, server) = daemon::serve(daemon.clone(), async move { left.notified().await }).await?;
     println!("{}", t!("页面（只能打开一次）：{}", "Page (opens once): {}", door.url(&daemon.ticket())));
     let d = daemon.clone();
     tokio::spawn(async move {
+        #[cfg(feature = "drill")]
+        if env!("MB_DRILL_BREAK") == "mute" {
+            return;
+        }
         // Without a network at first, keep trying: laptops wake up before their Wi-Fi does.
         while let Err(e) = d.start().await {
             eprintln!("{e:#}");
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
     });
-    tokio::select! {
-        r = server => r?,
-        _ = tokio::signal::ctrl_c() => {}
+    let undo = async {
+        if update::prove(&home, &daemon).await {
+            std::future::pending::<()>().await;
+        }
+    };
+    let mut server = tokio::spawn(server);
+    let next = tokio::select! {
+        r = &mut server => return r?,
+        _ = tokio::signal::ctrl_c() => None,
+        plan = daemon.updates.clone().run(daemon.clone()) => Some(Some(plan)),
+        () = undo => Some(None),
+    };
+    // Pages that are open let go of this program, and the next one can have the port.
+    leave.notify_one();
+    if tokio::time::timeout(Duration::from_secs(3), &mut server).await.is_err() {
+        server.abort();
     }
     daemon.stop().await;
+    drop(running);
+    match next {
+        None => {}
+        Some(None) => {
+            swap::back(&home, swap::no_connection(), true)?;
+            swap::start(&home)?;
+        }
+        Some(Some((version, connected, others))) => {
+            let updates = daemon.updates.clone();
+            // The old version stays behind to see whether the new one works.
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let again = match swap::forward(&home, &version, connected, others) {
+                    Ok(()) => match swap::start(&home) {
+                        Ok(child) => swap::watch(&home, child, update::PROOF)?,
+                        Err(e) => swap::back(&home, format!("{e:#}"), false).map(|()| true)?,
+                    },
+                    Err(e) => {
+                        updates.could_not(format!("{e:#}"));
+                        true
+                    }
+                };
+                if again {
+                    swap::start(&home)?;
+                }
+                Ok(())
+            })
+            .await??;
+        }
+    }
+    Ok(())
+}
+
+async fn update_all(home: &Home) -> Result<()> {
+    let _ = daemon::call(home, &Ask::UpdateLook).await;
+    let s = daemon::call(home, &Ask::State).await?;
+    let u = &s["updates"];
+    let (offer, version) = (&u["offer"], text(&u["offer"]["version"]));
+    if !offer.is_object() {
+        println!("{}", if text(&u["look_error"]).is_empty() { t!("没有新版，现在是 {}", "nothing new; this is {}", proto::VERSION) } else { text(&u["look_error"]) });
+        return Ok(());
+    }
+    println!("{version}\n{}", shown(&text(&offer[if lang::chinese() { "zh" } else { "en" }])));
+    if yes(&t!("所有电脑都更新到 {}？", "Bring every computer to {}?", version))? {
+        daemon::call(home, &Ask::UpdateAll { version }).await?;
+    }
     Ok(())
 }
 

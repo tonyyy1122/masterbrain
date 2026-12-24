@@ -30,7 +30,7 @@ use std::sync::Mutex;
 /// An order is good for this long, so that old code cannot be run again for ever.
 pub const ORDER_LIFETIME: u64 = 7 * 24 * 3600;
 /// Clocks differ between computers. This much is let pass.
-const CLOCK_SLACK: u64 = 24 * 3600;
+pub const CLOCK_SLACK: u64 = 24 * 3600;
 
 pub fn sha(data: impl AsRef<[u8]>) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(data))
@@ -49,15 +49,23 @@ impl Note for Order {
 impl Note for Heard {
     const KIND: &'static str = "masterbrain heard 1";
 }
+impl Note for Wanted {
+    const KIND: &'static str = "masterbrain wanted version 1";
+}
 impl Note for Outcome {
     const KIND: &'static str = "masterbrain result 1";
 }
 
 impl Signed {
     pub fn new<T: Note>(key: &SecretKey, note: &T) -> Result<Signed> {
-        let (by, body) = (key.public().to_string(), serde_json::to_string(note)?);
+        Ok(Signed::text::<T>(key, serde_json::to_string(note)?))
+    }
+
+    /// Signs a note that is written down already, letter for letter.
+    pub fn text<T: Note>(key: &SecretKey, body: String) -> Signed {
+        let by = key.public().to_string();
         let sig = key.sign(Signed::bytes::<T>(&by, &body).as_bytes());
-        Ok(Signed { sig: data_encoding::HEXLOWER.encode(&sig.to_bytes()), by, body })
+        Signed { sig: data_encoding::HEXLOWER.encode(&sig.to_bytes()), by, body }
     }
 
     fn bytes<T: Note>(by: &str, body: &str) -> String {

@@ -1,11 +1,15 @@
 #!/bin/bash
-# Makes dist/masterbrain-mac.zip with an app for both kinds of Mac. Run on a Mac.
+# Makes dist/masterbrain-mac.zip with an app for both kinds of Mac, and the bare
+# program that updates bring, target/masterbrain-mac. Run on a Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=dist/masterbrain.app
 rm -rf "$app" && mkdir -p "$app/Contents/MacOS"
 lipo -create "$@" -output "$app/Contents/MacOS/masterbrain"
+cp "$app/Contents/MacOS/masterbrain" target/masterbrain-mac
+codesign --force --sign - target/masterbrain-mac
+codesign --verify --strict --verbose=2 target/masterbrain-mac
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

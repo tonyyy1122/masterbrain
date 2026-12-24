@@ -6,7 +6,7 @@
 use crate::config::Home;
 use crate::daemon::{self, Ask};
 use crate::proto::*;
-use crate::{claude, t};
+use crate::{swap, t};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -133,7 +133,7 @@ async fn handle(home: &Home, line: &str) -> Option<Value> {
 /// Asks the running program, starting it if it is not there.
 async fn ask(home: &Home, ask: &Ask) -> Result<Value> {
     if daemon::call(home, &Ask::State).await.is_err() && !running(home).await {
-        claude::start_in_background(home)?;
+        swap::start(home)?;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if running(home).await {
@@ -346,7 +346,7 @@ mod tests {
         let d = crate::testutil::temp();
         let home = Home::at(d.path().join("home")).unwrap();
         let daemon = daemon::Daemon::new(home.clone()).unwrap();
-        let (_, server) = daemon::serve(daemon).await.unwrap();
+        let (_, server) = daemon::serve(daemon, std::future::pending()).await.unwrap();
         tokio::spawn(server);
         crate::testutil::write(d.path(), "download/masterbrain.toml", "project = 'x'\n");
         let path = d.path().join("download").to_string_lossy().into_owned();

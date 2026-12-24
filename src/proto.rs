@@ -11,7 +11,10 @@ pub const ALPN_PAIR: &[u8] = b"masterbrain-pair/2";
 /// Joining with a phone's digits. Refused unless that was opened at the host.
 pub const ALPN_PHONE: &[u8] = b"masterbrain-phone/1";
 
+#[cfg(not(feature = "drill"))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(feature = "drill")]
+pub const VERSION: &str = env!("MB_DRILL_VERSION");
 
 /// Names that the host gives to jobs and tasks. They become file names here, so
 /// nothing else is taken for one.
@@ -359,6 +362,38 @@ pub struct Resources {
     pub vms: Vec<Vm>,
     pub grants: Grants,
     pub version: String,
+    #[serde(default)]
+    pub update: UpdateView,
+}
+
+/// How far a machine is with a new version. Words rather than kinds, because an
+/// older host has to be able to read what a newer machine says.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateView {
+    /// Empty when there is nothing to do. "off": the person does not want updates
+    /// here. "no_keys": this build cannot. "loading", "jobs" (waits for work to
+    /// end), "others" (waits for its turn), "installing", "trying" (runs, but has
+    /// not shown yet that it works), "failed".
+    pub state: String,
+    /// The version that it is about.
+    pub to: String,
+    pub percent: u8,
+    pub error: String,
+}
+
+/// What an owner device has decided about versions. Each takes the place of the
+/// one before. It is not one of the rules, because machines on 0.3 and earlier
+/// could not read those any more.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Wanted {
+    /// The group of machines it is meant for.
+    pub group: String,
+    /// Only grows, so that an older one cannot be put back.
+    pub seq: u64,
+    pub at: u64,
+    /// The version to go to, with the publisher's signature. None: stay.
+    pub release: Option<Signed>,
 }
 
 /// A note and who signed it. See `trust`.
@@ -466,6 +501,9 @@ pub struct SyncReply {
     pub start: Vec<Assignment>,
     pub cancel: Vec<String>,
     pub keep: Vec<String>,
+    /// Names the latest `Wanted`, if there is one.
+    #[serde(default)]
+    pub wanted: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -729,9 +767,14 @@ pub enum Request {
     Rules {
         after: u64,
     },
+    /// Which version to be on.
+    Wanted,
     // Only owner devices.
     Change {
         rule: Signed,
+    },
+    Want {
+        note: Signed,
     },
     PairOpen {
         gate: String,
@@ -796,6 +839,9 @@ pub enum Reply {
         rules: Vec<Signed>,
         /// The number of the latest one.
         seq: u64,
+    },
+    Wanted {
+        note: Option<Signed>,
     },
     /// Someone else changed the rules first; look again.
     Behind,

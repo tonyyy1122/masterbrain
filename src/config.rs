@@ -31,6 +31,8 @@ pub struct Config {
     /// An address: your own relay, and nothing of iroh's is used.
     /// "off": the local network only.
     pub relay: String,
+    /// At the host: the port it was last reached at.
+    pub port: u16,
     pub grants: Grants,
     /// Where jobs run. A short path helps old Windows build tools.
     pub work_dir: String,
@@ -41,6 +43,11 @@ pub struct Config {
     pub projects: BTreeMap<String, String>,
     /// Do not let this machine fall asleep while masterbrain runs.
     pub keep_awake: bool,
+    /// Take new versions that an owner device agrees to, and on an owner device,
+    /// look for them.
+    pub updates: bool,
+    /// The person here publishes masterbrain, and signs new versions.
+    pub publisher: bool,
 }
 
 /// A VM that the person marked as safe to revert.
@@ -65,6 +72,7 @@ impl Default for Config {
             lang: String::new(),
             host: HostAddr::default(),
             relay: String::new(),
+            port: 0,
             grants: Grants::default(),
             work_dir: String::new(),
             tools: BTreeMap::new(),
@@ -72,6 +80,8 @@ impl Default for Config {
             test_vms: vec![],
             projects: BTreeMap::new(),
             keep_awake: true,
+            updates: true,
+            publisher: false,
         }
     }
 }

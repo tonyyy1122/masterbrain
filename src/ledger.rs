@@ -108,6 +108,11 @@ fn kind_name(kind: Kind) -> String {
     }
 }
 
+/// Whether it takes no new work, because a new version is about to take over.
+pub fn resting(res: &Resources) -> bool {
+    matches!(res.update.state.as_str(), "jobs" | "installing")
+}
+
 /// Whether this machine can take the job, and if not, why, in plain words.
 pub fn fit(m: &Machine, task: &Task) -> Fit {
     let res = m.res;
@@ -117,6 +122,9 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
     }
     if !m.online {
         return Fit::Later(t!("没有连线，可能在休眠或关机", "offline, perhaps asleep or switched off"));
+    }
+    if resting(res) {
+        return Fit::Later(t!("正在换成新版", "changing to a new version"));
     }
     if !res.grants.allows(task.kind) {
         return Fit::No(t!("你还没有允许它做{}", "you have not allowed it to do {}", kind_name(task.kind)));
