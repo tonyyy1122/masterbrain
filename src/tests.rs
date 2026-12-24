@@ -941,7 +941,14 @@ async fn a_phone_works_across_networks() {
     let host = Node::host(&away).await;
     host.code().await;
     let (picture, key) = with_a_phone(&host).await;
-    assert_eq!(host.ask(Ask::State).await.unwrap()["reachable"], true);
+    // The page says so once the relay has answered.
+    for n in 0.. {
+        if host.ask(Ask::State).await.unwrap()["reachable"] == true {
+            break;
+        }
+        assert!(n < 200, "it never said that the host can be reached");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let laptop = Node::new(&away);
     laptop.by_phone(&picture, &[&fresh(&key).await]).await.unwrap();
     assert_eq!(laptop.view().await.machines.len(), 2);
