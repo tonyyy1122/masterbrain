@@ -77,7 +77,13 @@ impl Node {
         let join = self.ask(Ask::Join { code: code.into(), name: name.into(), relay: String::new() });
         tokio::pin!(join, answer);
         tokio::select! {
-            r = &mut join => r,
+            r = &mut join => {
+                // The one who agreed is still taking in the new list.
+                if r.is_ok() {
+                    answer.await?;
+                }
+                r
+            }
             a = &mut answer => {
                 a?;
                 join.await

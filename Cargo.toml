@@ -25,7 +25,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
-spake2 = "0.4"
+# The version before it brings a curve library with a known fault (RUSTSEC-2026-0620).
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
 tar = { version = "0.4", default-features = false }
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
