@@ -704,7 +704,7 @@ function updateLine(m, to) {
   if (!newer(to, v) && v) return u.state === "trying" ? row("blue", T("装好了，正在确认能连线", "In place; making sure that it connects")) : row("green", T("✓ 已是新版", "✓ On the new version"));
   if (v && newer("0.4.0", v)) return row("amber", T("版本太旧，这次要手动装一次", "Too old for this; install it by hand this once"));
   if (!m.online) return row("dim", T("离线，连上后会自己更新", "Offline; it will update once it connects"));
-  if (u.state === "failed") return row("red", u.error || T("没有成功", "Did not work"));
+  if (u.state === "failed" && (!u.to || u.to === to)) return row("red", u.error || T("没有成功", "Did not work"));
   const said = new Map(Object.entries({
     off: ["amber", T("这台关掉了更新，要在它自己的页面打开", "Updates are turned off there; turn them on on its own page")],
     no_keys: ["amber", T("这台装的是不能自动更新的版本，要手动装一次", "The build on it cannot update itself; install it by hand this once")],

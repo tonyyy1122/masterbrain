@@ -361,6 +361,8 @@ pub fn start_on_trial(home: &Home) -> Result<std::process::Child> {
 
 fn start_with(home: &Home, words: &[&str]) -> Result<std::process::Child> {
     let log = File::create(home.path("masterbrain.log"))?;
+    #[cfg(windows)]
+    keep_own_output();
     let mut c = crate::sys::quiet(current(home));
     c.args(words).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     #[cfg(unix)]
@@ -369,6 +371,18 @@ fn start_with(home: &Home, words: &[&str]) -> Result<std::process::Child> {
         c.process_group(0);
     }
     Ok(c.spawn()?)
+}
+
+/// Windows gives a new program every handle that may be passed on, also the output
+/// of this one. Whoever reads that would then wait for as long as the new one runs.
+#[cfg(windows)]
+fn keep_own_output() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: only changes a flag of a handle that this program owns, if it has one.
+        unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 // ---- Handing over ----
