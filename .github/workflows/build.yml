@@ -1,0 +1,138 @@
+# Tests on real Windows, Mac and Linux machines, and makes trial builds to
+# download from the run's page. Nothing is released from here.
+#
+# Actions are named by commit, because a version name can be moved to other code.
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MASTERBRAIN_LANG: en
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: masterbrain-windows }
+          # Intel, because the Apple chip runners are often all taken. The app holds both.
+          - { os: macos-15-intel, target: x86_64-apple-darwin, name: masterbrain-mac }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: masterbrain-linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 8.0.x
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+      # The relays belong to someone else and may be down, so this only informs.
+      - name: Pair once over the public relays
+        continue-on-error: true
+        timeout-minutes: 5
+        run: cargo test --locked pairs_over_the_public_relays -- --ignored
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Add the Apple chip half (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          packaging/mac-app.sh target/aarch64-apple-darwin/release/masterbrain target/x86_64-apple-darwin/release/masterbrain
+      - name: Collect (Windows, Linux)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: mkdir -p dist && cp target/${{ matrix.target }}/release/masterbrain${{ runner.os == 'Windows' && '.exe' || '' }} dist/
+      - name: Start and stop the finished program
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            ditto -x -k dist/*.zip try
+            program=$(find try -type f -path '*/Contents/MacOS/*')
+          else
+            program=$(ls dist/masterbrain*)
+          fi
+          "$program" --version
+          "$program" start
+          # A machine that is not set up yet says so.
+          "$program" machines 2>&1 | tee said.txt || true
+          grep -q "not set up yet" said.txt
+          "$program" stop
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          retention-days: 14
+
+  # Opens the finished app on an Apple chip, the way a person would. These
+  # machines are often all taken, so a red mark here does not fail the run.
+  apple-chip:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: masterbrain-mac
+          path: app
+      - name: Open the finished app
+        run: |
+          set -x
+          test "$(uname -m)" = arm64
+          ditto -x -k app/masterbrain-mac.zip /Applications
+          app=/Applications/masterbrain.app
+          program=$app/Contents/MacOS/masterbrain
+          lipo -archs "$program"
+          codesign --verify --strict --verbose=2 "$app"
+          codesign -dvv "$app"
+          open "$app"
+          home="$HOME/Library/Application Support/masterbrain"
+          for i in $(seq 30); do [ -f "$home/door.json" ] && break; sleep 1; done
+          "$program" machines 2>&1 | tee said.txt || true
+          grep -q "not set up yet" said.txt
+          # The Apple chip half itself, not the Intel one in translation.
+          pid=$(pgrep -f "$program up" | head -1)
+          test "$(sysctl -n sysctl.proc_translated)" = 0
+          vmmap -summary "$pid" | grep -i "code type" | tee type.txt
+          grep -qi arm64 type.txt
+          # Set up as a host, as the user's Mac will be, then started again as at sign-in.
+          key=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["port"], d["token"])' "$home/door.json")
+          set -- $key
+          ask() { curl -sf -H "X-Masterbrain: $2" -H 'Content-Type: application/json' -d "$3" "http://127.0.0.1:$1/api"; }
+          ask "$1" "$2" '{"op":"setup_host","name":"mac","relay":"off"}'
+          pmset -g assertions | grep -i caffeinate
+          ask "$1" "$2" '{"op":"autostart","on":true}'
+          plutil -lint ~/Library/LaunchAgents/io.github.tonyyy1122.masterbrain.plist
+          "$program" stop
+          launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.tonyyy1122.masterbrain.plist
+          sleep 5
+          "$program" machines | tee said.txt
+          grep -q "^mac:" said.txt
+          ls -l "$home"
+          "$program" stop
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+
+  # Known holes in the libraries that this is built from.
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit

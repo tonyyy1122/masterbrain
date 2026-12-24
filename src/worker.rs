@@ -1,0 +1,564 @@
+//! Does jobs on this machine and tells the host how they go.
+
+use crate::blobs::Store;
+use crate::config::{Config, Home};
+use crate::net::Link;
+use crate::project::{self, Project};
+use crate::proto::*;
+use crate::redact::{Redactor, summary};
+use crate::runner::{self, End, Gauge};
+use crate::sys::Sampler;
+use crate::trust::Trust;
+use crate::vmware::{self, Survey};
+use crate::{develop, t};
+use anyhow::{Context, Result, bail, ensure};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
+
+const EVERY: Duration = Duration::from_secs(2);
+/// The host gives a silent machine's jobs up after this long, so there is no
+/// point in going on with them.
+const ALONE_FOR: Duration = Duration::from_secs(10 * 60);
+const MAX_LOG: usize = 20 * 1024 * 1024;
+/// Far more than an honest host hands to one machine.
+const MAX_JOBS: usize = 32;
+
+/// A job whose order, approval and files' origin this machine has checked itself.
+struct Checked {
+    id: String,
+    task: Task,
+    vm: String,
+    instruction: String,
+}
+
+struct Running {
+    cancel: watch::Sender<bool>,
+    keep: watch::Sender<bool>,
+}
+
+pub struct Worker {
+    pub link: Link,
+    key: iroh::SecretKey,
+    trust: Arc<Trust>,
+    home: Home,
+    store: Store,
+    active: Mutex<HashMap<String, Running>>,
+    sampler: Mutex<Sampler>,
+    survey: Mutex<(Option<Instant>, Survey)>,
+    latest: Mutex<Resources>,
+    /// Why jobs were not done, by job.
+    #[cfg(test)]
+    refused: Mutex<HashMap<String, String>>,
+}
+
+impl Worker {
+    #[cfg(test)]
+    pub fn turned_down(&self, id: &str) -> Option<String> {
+        self.refused.lock().unwrap().remove(id)
+    }
+    #[cfg(test)]
+    pub fn take(self: &Arc<Self>, a: Assignment) {
+        self.follow(SyncReply { start: vec![a], ..Default::default() });
+    }
+
+    pub fn new(home: Home, link: Link, key: iroh::SecretKey, trust: Arc<Trust>) -> Result<Arc<Worker>> {
+        Ok(Arc::new(Worker {
+            store: Store::at(home.path("cache"))?,
+            home,
+            link,
+            key,
+            trust,
+            active: Default::default(),
+            sampler: Mutex::new(Sampler::new()),
+            survey: Default::default(),
+            latest: Default::default(),
+            #[cfg(test)]
+            refused: Default::default(),
+        }))
+    }
+
+    /// What the last check of this machine found.
+    pub fn latest(&self) -> Resources {
+        self.latest.lock().unwrap().clone()
+    }
+
+    pub fn vm_paths(&self) -> Vec<(String, String)> {
+        self.survey.lock().unwrap().1.paths.clone()
+    }
+
+    pub fn busy(&self) -> usize {
+        self.active.lock().unwrap().len()
+    }
+
+    /// Looks again at once, after the person installed something or changed a setting.
+    pub fn recheck(&self) {
+        self.sampler.lock().unwrap().recheck_tools();
+        self.survey.lock().unwrap().0 = None;
+    }
+
+    pub fn check(&self) -> Result<Resources> {
+        let config = self.home.load()?;
+        let mut r = self.sampler.lock().unwrap().read(&config, &self.home.work_dir(&config));
+        let mut s = self.survey.lock().unwrap();
+        // Starting vmrun takes a moment, so not on every round.
+        if s.0.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
+            *s = (Some(Instant::now()), vmware::survey(&config));
+        }
+        r.vmware = s.1.info.clone();
+        r.vms = s.1.vms.clone();
+        *self.latest.lock().unwrap() = r.clone();
+        Ok(r)
+    }
+
+    pub async fn run(self: Arc<Self>) {
+        let config = self.home.load().unwrap_or_default();
+        // Whatever an earlier run left behind belongs to jobs that are over.
+        let _ = std::fs::remove_dir_all(self.home.work_dir(&config).join("jobs"));
+        let _ = self.store.prune(Duration::from_secs(14 * 24 * 3600));
+        let mut last_ok = Instant::now();
+        loop {
+            let me = self.clone();
+            if let Ok(Ok(resources)) = tokio::task::spawn_blocking(move || me.check()).await {
+                let active: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
+                let sync = self.trust.get().and_then(|r| {
+                    let heard = Signed::new(&self.key, &Heard { group: r.group, seq: r.seq })?;
+                    Ok(Request::Sync { resources: Box::new(resources), active, heard })
+                });
+                let Ok(sync) = sync else { return };
+                match self.link.call(&sync).await {
+                    Ok(Reply::Sync(r)) => {
+                        last_ok = Instant::now();
+                        // At once, not only when there is work: until then, a rule that
+                        // was taken back would still count here.
+                        if self.trust.get().is_ok_and(|mine| mine.seq != r.rules)
+                            && let Err(e) = self.trust.catch_up(&self.link).await
+                        {
+                            eprintln!("rules: {e:#}");
+                        }
+                        self.follow(r);
+                    }
+                    _ if last_ok.elapsed() > ALONE_FOR => self.stop_all(),
+                    _ => {}
+                }
+            }
+            tokio::time::sleep(EVERY).await;
+        }
+    }
+
+    pub fn stop_all(&self) {
+        for r in self.active.lock().unwrap().values() {
+            r.cancel.send_replace(true);
+        }
+    }
+
+    fn follow(self: &Arc<Self>, r: SyncReply) {
+        let mut active = self.active.lock().unwrap();
+        for id in r.cancel {
+            if let Some(j) = active.get(&id) {
+                j.cancel.send_replace(true);
+            }
+        }
+        for id in r.keep {
+            if let Some(j) = active.get(&id) {
+                j.keep.send_replace(true);
+            }
+        }
+        for a in r.start {
+            // The name becomes a folder here, so it may only be a plain name.
+            if !valid_id(&a.id) || active.contains_key(&a.id) || active.len() >= MAX_JOBS {
+                continue;
+            }
+            let (cancel, cancel_rx) = watch::channel(false);
+            let (keep, keep_rx) = watch::channel(a.keep);
+            active.insert(a.id.clone(), Running { cancel, keep });
+            let me = self.clone();
+            tokio::spawn(async move {
+                let id = a.id.clone();
+                let (order, index) = (a.order.hash::<Order>(), a.index);
+                let finish = me.job(a, cancel_rx, keep_rx).await;
+                me.report(&id, order, index, finish).await;
+                me.active.lock().unwrap().remove(&id);
+            });
+        }
+    }
+
+    /// Hands in the result, trying for as long as the host would still take it.
+    async fn report(&self, id: &str, order: String, index: usize, mut finish: Finish) {
+        let start = Instant::now();
+        loop {
+            let sent = async {
+                let hashes = finish.outputs.iter().map(|f| f.hash.clone()).collect();
+                self.link.upload(&self.store, hashes).await.context("upload")?;
+                let done = Outcome { order: order.clone(), index, ok: finish.ok, outputs: finish.outputs.clone(), deleted: finish.deleted.clone() };
+                self.link.call(&Request::Finish { id: id.into(), finish: finish.clone(), outcome: Signed::new(&self.key, &done)? }).await
+            };
+            match sent.await {
+                Ok(_) => return,
+                Err(_) if start.elapsed() > ALONE_FOR => return,
+                Err(e) if start.elapsed() > ALONE_FOR / 2 => {
+                    // Better a result without files than none at all.
+                    finish.outputs.clear();
+                    finish.deleted.clear();
+                    finish.ok = false;
+                    finish.error = format!("{e:#}");
+                }
+                Err(_) => {}
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
+    async fn job(&self, a: Assignment, cancel: watch::Receiver<bool>, keep: watch::Receiver<bool>) -> Finish {
+        let config = self.home.load().unwrap_or_default();
+        let dir = self.home.work_dir(&config).join("jobs").join(&a.id);
+        let log = Arc::new(JobLog::new(a.id.clone()));
+        let sender = tokio::spawn(log.clone().send_loop(self.link.clone()));
+        let result = self.work(&a, &config, &dir, &log, cancel.clone(), keep).await;
+        log.done.send_replace(true);
+        let _ = tokio::time::timeout(Duration::from_secs(60), sender).await;
+
+        let gone = dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            // Windows may hold on to files for a moment after a program ends.
+            for _ in 0..5 {
+                if std::fs::remove_dir_all(&gone).is_ok() || !gone.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        })
+        .await;
+
+        let mut f = match result {
+            Ok(f) => f,
+            Err(e) => {
+                #[cfg(test)]
+                self.refused.lock().unwrap().insert(a.id.clone(), format!("{e:#}"));
+                Finish { error: format!("{e:#}"), exit_code: -1, ..Default::default() }
+            }
+        };
+        f.cancelled |= *cancel.borrow();
+        if !f.ok && !f.cancelled && f.summary.is_empty() {
+            f.summary = summary(&log.text());
+        }
+        {
+            let r = log.redact.lock().unwrap();
+            f.error = r.line(&f.error);
+            f.summary = f.summary.iter().map(|l| r.line(l)).collect();
+        }
+        f.peak_mb = log.gauge.peak.load(Ordering::Relaxed);
+        f
+    }
+
+    async fn work(
+        &self,
+        a: &Assignment,
+        config: &Config,
+        dir: &Path,
+        log: &Arc<JobLog>,
+        cancel: watch::Receiver<bool>,
+        keep: watch::Receiver<bool>,
+    ) -> Result<Finish> {
+        // The host decides who gets what. That the work is wanted at all, it has to
+        // prove: with an order signed by a machine that may send work, for a task
+        // that an owner device has approved, on the files that the order names.
+        let rules = self.trust.catch_up(&self.link).await?;
+        let order = rules.check_order(&a.order, Some(now()))?;
+        let item = rules.check_step(&order, a.index)?;
+        // Where it runs is part of what was approved.
+        let me = rules.members.get(&self.key.public().to_string()).context("not a member")?;
+        let (needs, latest) = (&item.task.needs, self.latest());
+        let vm_os = || latest.vms.iter().find(|v| v.name == a.vm).map(|v| v.guest_os.clone()).unwrap_or_default();
+        let os_ok = match item.task.kind {
+            Kind::VmTest => vm_os() == if needs.os.is_empty() { "windows" } else { &needs.os },
+            _ => needs.os.is_empty() || needs.os == std::env::consts::OS,
+        };
+        let vm_ok = item.task.vm.as_ref().is_none_or(|v| v.name.is_empty() || v.name == a.vm);
+        ensure!(
+            me.work && os_ok && vm_ok && (needs.machine.is_empty() || needs.machine == me.name),
+            t!("这个任务核准的不是在这里跑", "this task was not approved to run here")
+        );
+        // And this machine's own settings have the last word.
+        ensure!(config.grants.allows(item.task.kind), t!("这台电脑没有允许做这种工作", "this machine is not allowed to do this kind of work"));
+        project::check_task(&item.name, &item.task)?;
+        let Reply::Source { files, results } = self.link.call(&Request::Source { id: a.id.clone() }).await? else { bail!("unexpected reply") };
+        let files = rules.files_for(&a.order, &order, a.index, files, &results)?;
+        let a = &Checked { id: a.id.clone(), task: item.task.clone(), vm: a.vm.clone(), instruction: order.instruction.clone() };
+
+        std::fs::create_dir_all(dir)?;
+        let mut tries = 0;
+        while let Err(e) =
+            self.link.download(&self.store, files.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetSource { id: a.id.clone(), hashes }).await
+        {
+            tries += 1;
+            ensure!(tries < 5 && !*cancel.borrow(), "{e:#}");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        self.store.lay_out(&files, dir)?;
+        log.say(t!("收到 {} 个文件", "got {} files", files.len()));
+        match a.task.kind {
+            Kind::Build | Kind::Test => self.run_steps(a, dir, log, cancel).await,
+            Kind::VmTest => self.run_in_vm(a, config, dir, log, cancel, keep).await,
+            Kind::Develop => self.run_session(a, dir, &files, log, cancel).await,
+        }
+    }
+
+    async fn run_steps(&self, a: &Checked, dir: &Path, log: &Arc<JobLog>, cancel: watch::Receiver<bool>) -> Result<Finish> {
+        let tools = self.latest().tools;
+        let deadline = Instant::now() + limit(&a.task);
+        for (i, s) in a.task.steps.iter().enumerate() {
+            log.step(s.name.clone(), i as u32 + 1, a.task.steps.len() as u32);
+            log.say(format!("> {}", s.run.join(" ")));
+            let mut cmd = runner::Cmd {
+                program: tools.get(&s.run[0]).map(Into::into).unwrap_or_else(|| s.run[0].clone().into()),
+                args: s.run[1..].to_vec(),
+                ..Default::default()
+            };
+            cmd.dir = if s.dir.is_empty() { dir.into() } else { crate::blobs::safe_join(dir, &s.dir)? };
+            // A program that comes with the project is found from the step's folder.
+            if cmd.program.is_relative() && cmd.dir.join(&cmd.program).is_file() {
+                cmd.program = cmd.dir.join(&cmd.program);
+            }
+            // Build servers that stay behind would keep memory that the book thinks is free.
+            for (k, v) in [
+                ("MSBUILDDISABLENODEREUSE", "1"),
+                ("DOTNET_CLI_USE_MSBUILD_SERVER", "0"),
+                ("UseSharedCompilation", "false"),
+                ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+                ("DOTNET_NOLOGO", "1"),
+            ] {
+                cmd.env.insert(k.into(), v.into());
+            }
+            cmd.env.extend(s.env.clone());
+            cmd.remove_env = vec!["MASTERBRAIN_HOME".into()];
+            let end = self.watch_program(&cmd, log, cancel.clone(), deadline.saturating_duration_since(Instant::now()), Some).await?;
+            match end {
+                End::Exit(0) => {}
+                End::Exit(code) => {
+                    return Ok(Finish {
+                        exit_code: code,
+                        error: t!("步骤“{}”失败，代码 {}", "step \"{}\" failed with code {}", s.name, code),
+                        ..Default::default()
+                    });
+                }
+                End::Cancelled => return Ok(Finish { cancelled: true, ..Default::default() }),
+                End::TimedOut => bail!(t!("超过时间上限，已停止", "stopped: it went past its time limit")),
+            }
+        }
+        Ok(Finish { ok: true, outputs: self.gather(dir, &a.task.outputs, log)?, ..Default::default() })
+    }
+
+    async fn watch_program(
+        &self,
+        cmd: &runner::Cmd,
+        log: &Arc<JobLog>,
+        cancel: watch::Receiver<bool>,
+        limit: Duration,
+        show: impl Fn(String) -> Option<String>,
+    ) -> Result<End> {
+        let (tx, mut rx) = mpsc::channel::<String>(256);
+        let print = async {
+            while let Some(l) = rx.recv().await {
+                if let Some(l) = show(l) {
+                    log.say(l);
+                }
+            }
+        };
+        let (end, ()) = tokio::join!(runner::run(cmd, tx, cancel, limit, &log.gauge), print);
+        end
+    }
+
+    fn gather(&self, dir: &Path, globs: &[String], log: &JobLog) -> Result<Vec<FileRef>> {
+        let out = project::collect(dir, globs, &self.store)?;
+        if !globs.is_empty() {
+            log.say(t!("带回 {} 个文件", "bringing back {} files", out.len()));
+        }
+        Ok(out)
+    }
+
+    async fn run_in_vm(
+        &self,
+        a: &Checked,
+        config: &Config,
+        dir: &Path,
+        log: &Arc<JobLog>,
+        cancel: watch::Receiver<bool>,
+        keep: watch::Receiver<bool>,
+    ) -> Result<Finish> {
+        let vm = vmware::Session::open(config, &a.vm, cancel.clone())?;
+        log.hide(vm.secrets());
+        let (l1, l2) = (log.clone(), log.clone());
+        let report = vmware::Report { log: &move |s| l1.say(s), step: &move |s, i, n| l2.step(s, i, n) };
+        let ran = vm.test(&a.task, dir, &report).await;
+        if ran.is_ok() && *keep.borrow() && !*cancel.borrow() {
+            log.say(t!("虚拟机留着没关，用完按取消", "the VM is left on; cancel when you are done with it"));
+            log.kept.send_replace(true);
+            log.step(t!("虚拟机留给你使用", "the VM is yours to use"), 1, 1);
+            runner::raised(cancel.clone()).await;
+            vm.off().await;
+            // The test itself was over; letting go of the VM does not undo its result.
+            return self.vm_result(a, dir, log, ran?);
+        }
+        // Never turn off a VM that this job did not turn on.
+        if vm.touched() {
+            vm.off().await;
+        }
+        if *cancel.borrow() {
+            return Ok(Finish { cancelled: true, ..Default::default() });
+        }
+        self.vm_result(a, dir, log, ran?)
+    }
+
+    fn vm_result(&self, a: &Checked, dir: &Path, log: &JobLog, code: i32) -> Result<Finish> {
+        let mut globs = a.task.outputs.clone();
+        globs.push(vmware::SCREENSHOT.into());
+        globs.extend(a.task.vm.iter().flat_map(|v| &v.copy_out).map(|c| c.to.clone()));
+        let error = if code == 0 { String::new() } else { t!("虚拟机里的测试失败，代码 {}", "the test in the VM failed with code {}", code) };
+        Ok(Finish { ok: code == 0, exit_code: code, error, outputs: self.gather(dir, &globs, log)?, ..Default::default() })
+    }
+
+    async fn run_session(&self, a: &Checked, dir: &Path, before: &[FileRef], log: &Arc<JobLog>, cancel: watch::Receiver<bool>) -> Result<Finish> {
+        let program = self.latest().tools.get("claude").cloned().context(t!("没有装 Claude Code", "Claude Code is not installed"))?;
+        let version = tokio::process::Command::from(crate::sys::quiet(&program)).arg("--version").output().await?;
+        develop::check_version(&String::from_utf8_lossy(&version.stdout))?;
+        // Read the project's own rules before the session can touch them.
+        let rules = Project::load(dir).unwrap_or_default();
+
+        log.step(t!("Claude 正在改代码", "Claude is editing the code"), 1, 1);
+        let cmd = develop::command(&program, dir, &a.task.develop.clone().unwrap_or_default(), &a.instruction);
+        let last = Mutex::new((String::new(), None));
+        let end = self
+            .watch_program(&cmd, log, cancel, limit(&a.task), |l| match develop::describe(&l) {
+                Some((text, Some(ok))) => {
+                    *last.lock().unwrap() = (text, Some(ok));
+                    None
+                }
+                Some((text, None)) => Some(text),
+                None => (!l.starts_with('{')).then_some(l),
+            })
+            .await?;
+        let (said, ok) = last.into_inner().unwrap_or_default();
+        let summary: Vec<String> = said.lines().filter(|l| !l.trim().is_empty()).take(20).map(|l| log.redact.lock().unwrap().line(l)).collect();
+        match end {
+            End::Cancelled => return Ok(Finish { cancelled: true, ..Default::default() }),
+            End::TimedOut => bail!(t!("超过时间上限，已停止", "stopped: it went past its time limit")),
+            End::Exit(code) if code != 0 || ok != Some(true) => {
+                let error = t!(
+                    "Claude 没有做完：{}",
+                    "Claude did not finish: {}",
+                    if said.is_empty() { log.text().lines().last().unwrap_or("").to_string() } else { said }
+                );
+                return Ok(Finish { exit_code: code, error, summary, ..Default::default() });
+            }
+            End::Exit(_) => {}
+        }
+        let after = project::scan(dir, &rules, &self.store)?;
+        // Files the scan would hold back were never sent, so they cannot be missing.
+        let (outputs, deleted, refused) = develop::changes(before, after.files);
+        for r in &refused {
+            log.say(t!("没有采用对 {} 的改动，因为它会影响权限或设置", "the change to {} was not taken, because it affects permissions or settings", r));
+        }
+        log.say(t!("改了 {} 个文件，删除 {} 个", "{} files changed, {} removed", outputs.len(), deleted.len()));
+        Ok(Finish { ok: true, outputs, deleted, summary, ..Default::default() })
+    }
+}
+
+fn limit(t: &Task) -> Duration {
+    Duration::from_secs(60 * u64::from(if t.timeout_minutes == 0 { 60 } else { t.timeout_minutes }))
+}
+
+/// Gathers a job's output and sends it to the host about once a second.
+struct JobLog {
+    id: String,
+    all: Mutex<String>,
+    at: Mutex<(String, u32, u32)>,
+    kept: watch::Sender<bool>,
+    done: watch::Sender<bool>,
+    gauge: Gauge,
+    redact: Mutex<Redactor>,
+}
+
+impl JobLog {
+    fn new(id: String) -> JobLog {
+        JobLog {
+            id,
+            all: Default::default(),
+            at: Mutex::new((t!("准备文件", "getting files"), 0, 0)),
+            kept: watch::channel(false).0,
+            done: watch::channel(false).0,
+            gauge: Gauge::default(),
+            redact: Mutex::new(Redactor::new(vec![])),
+        }
+    }
+
+    fn hide(&self, secrets: Vec<String>) {
+        *self.redact.lock().unwrap() = Redactor::new(secrets);
+    }
+
+    fn say(&self, text: String) {
+        let r = self.redact.lock().unwrap();
+        let mut all = self.all.lock().unwrap();
+        for l in text.lines() {
+            if all.len() > MAX_LOG {
+                return;
+            }
+            all.push_str(&r.line(l));
+            all.push('\n');
+            if all.len() > MAX_LOG {
+                all.push_str("[...]\n");
+            }
+        }
+    }
+
+    fn step(&self, name: String, i: u32, n: u32) {
+        *self.at.lock().unwrap() = (name, i, n);
+    }
+
+    fn text(&self) -> String {
+        self.all.lock().unwrap().clone()
+    }
+
+    async fn send_loop(self: Arc<Self>, link: Link) {
+        let mut sent = 0usize;
+        let mut done = self.done.subscribe();
+        loop {
+            let last = *done.borrow_and_update();
+            let (log, more) = {
+                let all = self.all.lock().unwrap();
+                let mut end = all.len().min(sent + 512 * 1024);
+                while !all.is_char_boundary(end) {
+                    end -= 1;
+                }
+                (all[sent..end].to_string(), end < all.len())
+            };
+            let (step, step_index, step_total) = self.at.lock().unwrap().clone();
+            let progress = Progress {
+                step,
+                step_index,
+                step_total,
+                mem_mb: self.gauge.now.load(Ordering::Relaxed),
+                peak_mb: self.gauge.peak.load(Ordering::Relaxed),
+                kept: *self.kept.borrow(),
+                log_offset: sent as u64,
+                log,
+            };
+            let n = progress.log.len();
+            if link.call(&Request::Progress { id: self.id.clone(), progress }).await.is_ok() {
+                sent += n;
+                if last && !more {
+                    return;
+                }
+            }
+            if !more {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    _ = done.changed(), if !last => {}
+                }
+            }
+        }
+    }
+}
