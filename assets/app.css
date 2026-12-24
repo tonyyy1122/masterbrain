@@ -30,6 +30,7 @@ main { max-width: 920px; margin: 0 auto; padding: 4px 20px 60px; }
 .job { margin-top: 8px; }
 .merge:has(.card) { flex-basis: 100%; }
 .merge .card { margin: 0; }
+.changes { white-space: pre-line; margin: 6px 0 10px; }
 ul.plain { list-style: none; padding: 0; }
 button { font: inherit; padding: 6px 14px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
 button:hover { border-color: var(--dim); }

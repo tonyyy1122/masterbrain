@@ -1,0 +1,3 @@
+- Updates: agree once on an owner device, and every computer downloads the new version, checks its signature, and changes over when its work is done.
+- A new version that does not start or cannot connect is replaced by the old one again.
+- The host stays at the same port after a restart, so it is found again on a network without relays.

@@ -8,7 +8,8 @@ use crate::config::Home;
 use crate::daemon::{Ask, Daemon};
 use crate::net::{self, Code, Link, Setup};
 use crate::proto::*;
-use crate::testutil::{Temp, temp, write};
+use crate::release;
+use crate::testutil::{Page, Temp, temp, write};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ struct Node {
 }
 
 fn lan() -> Setup {
-    Setup { relay: "off".into(), test_ca: true, relay_only: false, host_at: vec![] }
+    Setup { relay: "off".into(), port: 0, test_ca: true, relay_only: false, host_at: vec![] }
 }
 
 impl Node {
@@ -628,7 +629,7 @@ async fn a_machine_cannot_touch_jobs_that_are_not_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn works_across_networks_and_after_moving() {
     let (_, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
-    let away = Setup { relay: url.to_string(), test_ca: true, relay_only: true, host_at: vec![] };
+    let away = Setup { relay: url.to_string(), port: 0, test_ca: true, relay_only: true, host_at: vec![] };
     let office = Node::host(&away).await;
     let home = Node::member(&away, &office, "home-pc", false).await;
     home.grant(|g| g.build = true).await;
@@ -647,6 +648,343 @@ async fn works_across_networks_and_after_moving() {
     let work = id(&office.run(dir.to_str().unwrap()).await);
     let (_, jobs) = office.wait(&work, "success", |_, j| j[0].state.done()).await;
     assert_eq!(jobs[0].state, State::Succeeded, "{}", jobs[0].error);
+}
+
+// ---- New versions ----
+
+/// A program that says it is this version, and can do nothing else.
+fn program(version: &str) -> Vec<u8> {
+    format!("#!/bin/sh\necho masterbrain {version}\n").into_bytes()
+}
+
+/// Puts a version on the page, signed with the publisher's key or another one.
+fn publish(page: &Page, version: &str, key: &iroh::SecretKey) -> Signed {
+    let r = release::tests::release(version, &program(version));
+    let s = Signed::new(key, &r).unwrap();
+    page.put(&format!("/latest/download/{}", release::SIGNED), serde_json::to_string(&s).unwrap());
+    page.put(&format!("/latest/download/{}", release::LIST), s.body.clone());
+    page.put(&format!("/download/v{version}/masterbrain-test"), program(version));
+    s
+}
+
+impl Node {
+    /// Lets this machine update itself as far as to the last step, which only whole programs can do.
+    fn updates(&self, url: &str) -> tokio::task::JoinHandle<(String, bool, bool)> {
+        self.d.updates.read_from(url);
+        tokio::spawn(self.d.updates.clone().run(self.d.clone()))
+    }
+    async fn shows(&self, state: &str) -> UpdateView {
+        for _ in 0..200 {
+            let v = self.d.updates.view();
+            if v.state == state {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("never got to {state}: {:?}", self.d.updates.view())
+    }
+    fn next(&self) -> Option<Vec<u8>> {
+        std::fs::read(crate::swap::next(&self.d.home)).ok()
+    }
+}
+
+/// Whoever is given all the time still does nothing.
+async fn nothing_comes(n: &Node, job: &tokio::task::JoinHandle<(String, bool, bool)>, why: &str) {
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(!job.is_finished() && n.next().is_none(), "{why}: {:?}", n.d.updates.view());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn one_yes_brings_every_machine_to_the_new_version_in_turn() {
+    let (page, url) = Page::open().await;
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    pc.grant(|g| g.build = true).await;
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false }).await.unwrap();
+
+    let (h, l, p) = (host.updates(&url), laptop.updates(&url), pc.updates(&url));
+    publish(&page, "9.0.0", &release::tests::key());
+    laptop.ask(Ask::UpdateLook).await.unwrap();
+    let u = laptop.ask(Ask::State).await.unwrap()["updates"].clone();
+    assert_eq!((&u["offer"]["version"], &u["wanted"]), (&json!("9.0.0"), &Value::Null));
+    // Showing it changes nothing anywhere, and only an owner device may agree.
+    nothing_comes(&pc, &p, "nobody has agreed").await;
+    assert!(pc.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.is_err() && host.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.is_err());
+    assert!(laptop.ask(Ask::UpdateAll { version: "9.0.1".into() }).await.is_err(), "another version than the one shown");
+
+    // The pc is in the middle of a build.
+    let dir = laptop.project(&build("echo began; sleep 9"));
+    let work = id(&laptop.run(dir.to_str().unwrap()).await);
+    laptop.approve_all().await;
+    laptop.wait(&work, "running", |_, j| j[0].last_line == "began").await;
+    laptop.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.unwrap();
+
+    // The build is not cut short. Meanwhile the machine gets no new work.
+    pc.shows("jobs").await;
+    laptop.shows("others").await;
+    host.shows("others").await;
+    assert!(!p.is_finished());
+    let again = id(&laptop.run(dir.to_str().unwrap()).await);
+    let (_, jobs) = laptop.wait(&work, "the build to end", |_, j| j[0].state.done()).await;
+    assert_eq!(jobs[0].state, State::Succeeded);
+    assert_eq!(p.await.unwrap(), ("9.0.0".into(), true, false));
+    assert_eq!(pc.next().unwrap(), program("9.0.0"));
+    let (_, jobs) = laptop.wait(&again, "waiting for another machine", |_, j| j[0].state == State::Queued).await;
+    assert!(jobs[0].machine.is_empty());
+
+    // It goes away to change over. Then the host, and then the machine with the person.
+    assert!(!h.is_finished() && !l.is_finished());
+    pc.d.stop().await;
+    let (v, _, others) = tokio::time::timeout(Duration::from_secs(60), h).await.unwrap().unwrap();
+    assert_eq!((v.as_str(), others), ("9.0.0", true));
+    assert!(!l.is_finished());
+
+    // What the page was asked for says nothing about who asks.
+    let me = laptop.d.me().unwrap();
+    for q in page.asked.lock().unwrap().iter() {
+        let q = q.to_lowercase();
+        assert!(q.contains("user-agent: masterbrain\r\n") && !q.contains("cookie") && !q.contains(&me) && !q.contains("laptop") && !q.contains(VERSION), "{q}");
+    }
+}
+
+/// Another program at this port. Windows takes a moment to let go of it.
+async fn taken(port: u16) -> std::net::UdpSocket {
+    for _ in 0..100 {
+        if let Ok(s) = std::net::UdpSocket::bind(("0.0.0.0", port)) {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("port {port} is never let go of")
+}
+
+/// Without a relay there is nobody to ask where the host went, so it has to stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_relays_is_found_again_after_a_restart() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    pc.view().await;
+    host.d.start().await.unwrap();
+    let found = async {
+        while pc.call(Request::Overview).await.is_err() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(90), found).await.expect("the host was not found again");
+    // Another program has taken the port meanwhile: better another one than none.
+    let port = host.d.home.load().unwrap().port;
+    host.d.stop().await;
+    let _taken = taken(port).await;
+    host.d.start().await.unwrap();
+    assert_ne!(host.d.home.load().unwrap().port, port);
+}
+
+/// The host has been broken into, and so has the download page. Neither can bring
+/// a version onto the other machines, nor an old decision back.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn no_version_comes_without_both_signatures() {
+    let (page, url) = Page::open().await;
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false }).await.unwrap();
+    let p = pc.updates(&url);
+    laptop.d.updates.read_from(&url);
+    let publisher = release::tests::key();
+    let (host_key, laptop_key) = (host.d.home.clone(), laptop.d.home.clone());
+    let (host_key, laptop_key) = (crate::secret::machine_key(&host_key).unwrap(), crate::secret::machine_key(&laptop_key).unwrap());
+    let hub = host.d.live_hub().await;
+    for _ in 0..100 {
+        if pc.d.trust.get().unwrap().seq == laptop.d.trust.get().unwrap().seq {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let group = laptop.d.trust.get().unwrap().group;
+    let note = |by: &iroh::SecretKey, seq: u64, at: u64, release: Option<Signed>| Signed::new(by, &Wanted { group: group.clone(), seq, at, release }).unwrap();
+
+    // The page is taken over: its version has no good signature, so it is not even shown.
+    let evil = publish(&page, "9.0.0", &iroh::SecretKey::generate());
+    assert!(laptop.ask(Ask::UpdateLook).await.is_err());
+    let u = laptop.ask(Ask::State).await.unwrap()["updates"].clone();
+    assert!(u["offer"].is_null() && !u["look_error"].as_str().unwrap().is_empty());
+    assert!(laptop.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.is_err());
+
+    let real = publish(&page, "9.0.0", &publisher);
+    let old = Signed::new(&publisher, &release::tests::release("0.1.0", b"x")).unwrap();
+    let mut far = release::tests::release("9.0.0", &program("9.0.0"));
+    far.oldest = "8.0.0".into();
+    let mut lie = note(&host_key, 1, now(), Some(real.clone()));
+    lie.by = laptop_key.public().to_string();
+    for (why, n) in [
+        ("a real version, wanted only by the host", note(&host_key, 1, now(), Some(real.clone()))),
+        ("the host under the laptop's name", lie),
+        ("wanted by the laptop, but not by the publisher", note(&laptop_key, 2, now(), Some(evil))),
+        ("signed by the laptop in the publisher's place", note(&laptop_key, 3, now(), Some(Signed::new(&laptop_key, &far).unwrap()))),
+        ("an older version", note(&laptop_key, 4, now(), Some(old))),
+        ("a yes from long ago", note(&laptop_key, 5, now() - crate::update::LIFETIME - 10, Some(real.clone()))),
+        ("too far apart", note(&laptop_key, 6, now(), Some(Signed::new(&publisher, &far).unwrap()))),
+        ("for another group", Signed::new(&laptop_key, &Wanted { group: "00".repeat(32), seq: 7, at: now(), release: Some(real.clone()) }).unwrap()),
+    ] {
+        hub.want_anyway(n);
+        nothing_comes(&pc, &p, why).await;
+    }
+
+    // Agreed to and then stopped. The host goes on showing the first of the two.
+    let yes = note(&laptop_key, 20, now(), Some(real.clone()));
+    hub.want_anyway(note(&laptop_key, 21, now(), None));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    hub.want_anyway(yes);
+    nothing_comes(&pc, &p, "a decision that was taken back").await;
+
+    // The laptop's next decision counts, whatever the host shows: it knows its own.
+    laptop.ask(Ask::UpdateLook).await.unwrap();
+    laptop.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(60), p).await.unwrap().unwrap().0, "9.0.0");
+}
+
+/// A machine that has been taken off the list no longer has a say about versions.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_owner_neither_pushes_nor_blocks_a_version() {
+    let (page, url) = Page::open().await;
+    let host = Node::host(&lan()).await;
+    let lost = Node::member(&lan(), &host, "lost", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let real = publish(&page, "9.0.0", &release::tests::key());
+    let key = crate::secret::machine_key(&lost.d.home).unwrap();
+    let group = host.d.trust.get().unwrap().group;
+    host.ask(Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: Some(false) }).await.unwrap();
+    // The thief wants to stay on this version for ever.
+    let block = Signed::new(&key, &Wanted { group: group.clone(), seq: u64::MAX, at: now(), release: None }).unwrap();
+    lost.d.live_link().await.call(&Request::Want { note: block.clone() }).await.unwrap();
+    let p = pc.updates(&url);
+    host.d.updates.read_from(&url);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    host.ask(Ask::RemoveDevice { id: host.id_of("lost").await }).await.unwrap();
+    let push = Signed::new(&key, &Wanted { group, seq: u64::MAX, at: now(), release: Some(real) }).unwrap();
+    host.d.live_hub().await.want_anyway(push);
+    nothing_comes(&pc, &p, "wanted by a machine that was removed").await;
+    host.ask(Ask::UpdateLook).await.unwrap();
+    host.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(60), p).await.unwrap().unwrap().0, "9.0.0");
+    // Where the person has turned updates off, nothing happens.
+    let h = host.updates(&url);
+    host.shows("off").await;
+    nothing_comes(&host, &h, "turned off").await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_signed_file_is_taken_however_the_line_behaves() {
+    let (page, url) = Page::open().await;
+    let host = Node::host(&lan()).await;
+    let h = host.updates(&url);
+    publish(&page, "9.0.0", &release::tests::key());
+    let at = "/download/v9.0.0/masterbrain-test";
+    host.ask(Ask::UpdateLook).await.unwrap();
+    let yes = || host.ask(Ask::UpdateAll { version: "9.0.0".into() });
+
+    // Another program under the same name, of the same size and larger.
+    let mut other = program("9.0.0");
+    other[12] ^= 1;
+    let real = program("9.0.0");
+    for (why, bad) in [("changed", other), ("longer", [real.clone(), b"rm -rf /".to_vec()].concat()), ("empty", vec![]), ("shorter", real[..9].to_vec())] {
+        page.put(at, bad);
+        yes().await.unwrap();
+        let v = host.shows("failed").await;
+        assert!(!v.error.is_empty(), "{why}");
+        nothing_comes(&host, &h, why).await;
+        for e in std::fs::read_dir(host.d.home.path("app")).unwrap().flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    // Cut off twice on the way: it goes on where it stopped.
+    page.put(at, real.clone());
+    page.asked.lock().unwrap().clear();
+    *page.cut.lock().unwrap() = vec![5, 9];
+    for _ in 0..2 {
+        yes().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(host.shows("failed").await.to, "9.0.0");
+    }
+    yes().await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(20), h).await.unwrap().unwrap().0, "9.0.0");
+    assert_eq!(host.next().unwrap(), real);
+    let asked = page.asked.lock().unwrap().iter().filter(|a| a.contains(at)).map(|a| a.to_lowercase()).collect::<Vec<_>>();
+    assert!(asked.len() == 3 && asked[1].contains("bytes=9-") && asked[2].contains("bytes=14-"), "{asked:?}");
+}
+
+/// Before the person has put the signature on the page, and with a page that goes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_publisher_signs_what_is_shown_and_nothing_else() {
+    let (page, url) = Page::open().await;
+    let n = Node::new(&lan());
+    n.ask(Ask::SetupHost { name: "laptop".into(), relay: String::new() }).await.unwrap();
+    n.d.updates.read_from(&url);
+    let list = format!("/latest/download/{}", release::LIST);
+    let r = release::tests::release("9.0.0", b"x");
+    page.put(&list, serde_json::to_string(&r).unwrap());
+    let state = async || n.ask(Ask::State).await.unwrap()["updates"].clone();
+
+    // Someone who only uses the program is not asked to sign anything.
+    n.ask(Ask::UpdateLook).await.unwrap();
+    assert!(state().await["draft"].is_null() && state().await["offer"].is_null());
+    n.ask(Ask::Publisher { on: true }).await.unwrap();
+    n.ask(Ask::UpdateLook).await.unwrap();
+    let number = state().await["draft"]["number"].as_str().unwrap().to_string();
+    assert!(state().await["offer"].is_null() && n.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.is_err());
+
+    let good = release::write_secret(&release::tests::key());
+    let other = release::write_secret(&iroh::SecretKey::generate());
+    let sign = |key: &str, number: &str| n.ask(Ask::PublisherSign { key: key.into(), number: number.into() });
+    assert!(sign(&other, &number).await.is_err() && sign("", &number).await.is_err() && sign(&good, "0000 0000").await.is_err());
+    // The page changes its mind just before.
+    let mut later = r.clone();
+    later.files.values_mut().for_each(|f| f.sha256 = "0".repeat(64));
+    page.put(&list, serde_json::to_string(&later).unwrap());
+    n.ask(Ask::UpdateLook).await.unwrap();
+    assert!(sign(&good, &number).await.is_err());
+    page.put(&list, serde_json::to_string(&r).unwrap());
+    n.ask(Ask::UpdateLook).await.unwrap();
+    let file = sign(&good, &number).await.unwrap()["file"].as_str().unwrap().to_string();
+    let signed: Signed = crate::config::read_json(file.as_ref()).unwrap().unwrap();
+    assert_eq!(release::Release::open(&signed, &release::keys()).unwrap(), r);
+    assert!(!n.all_files().contains(&good) && !n.all_files().contains(&good.replace('-', "")), "the key was written down");
+    // It can be used here at once, and still after the next look.
+    n.ask(Ask::UpdateLook).await.unwrap();
+    assert_eq!(state().await["offer"]["version"], "9.0.0");
+    assert!(state().await["draft"].is_null());
+
+    // Something that the person could not be shown is not signed.
+    page.put(&list, serde_json::to_string(&release::tests::release("9.1.0", b"x")).unwrap().replacen('{', "{\"extra\":1,", 1));
+    assert!(n.ask(Ask::UpdateLook).await.is_err() && state().await["draft"].is_null());
+    page.put(&list, serde_json::to_string(&r).unwrap());
+
+    // The page goes back to an older one, properly signed at the time.
+    let old = Signed::new(&release::tests::key(), &release::tests::release("8.0.0", b"x")).unwrap();
+    page.put(&format!("/latest/download/{}", release::SIGNED), serde_json::to_string(&old).unwrap());
+    page.files.lock().unwrap().remove(&list);
+    assert!(n.ask(Ask::UpdateLook).await.is_err() && state().await["offer"].is_null());
+
+    // Someone with one stolen key puts the highest version there is on the page. A
+    // version signed with the spare key still gets through.
+    let signed = format!("/latest/download/{}", release::SIGNED);
+    let high = Signed::new(&release::tests::key(), &release::tests::release("4294967295.0.0", b"x")).unwrap();
+    page.put(&signed, serde_json::to_string(&high).unwrap());
+    n.ask(Ask::UpdateLook).await.unwrap();
+    let mended = Signed::new(&iroh::SecretKey::from_bytes(&[8; 32]), &release::tests::release("9.2.0", b"x")).unwrap();
+    page.put(&signed, serde_json::to_string(&mended).unwrap());
+    n.ask(Ask::UpdateLook).await.unwrap();
+    assert_eq!(state().await["offer"]["version"], "9.2.0");
+
+    let keys = n.ask(Ask::PublisherKeys).await.unwrap();
+    let public = |k: &str| release::read_secret(keys[k].as_str().unwrap()).unwrap().public().to_string();
+    assert_eq!(keys["public"], format!("{}\n{}", public("main"), public("spare")));
+    assert!(!n.all_files().contains(keys["main"].as_str().unwrap()));
 }
 
 // ---- Only a phone at the host ----
@@ -715,7 +1053,7 @@ impl Node {
         self.ask(Ask::State).await.unwrap()["phone"].clone()
     }
     fn all_files(&self) -> String {
-        ["phone.json", "host.json", "config.json", "audit.log"].iter().filter_map(|f| std::fs::read_to_string(self.d.home.path(f)).ok()).collect()
+        ["phone.json", "host.json", "config.json", "audit.log", "updates.json"].iter().filter_map(|f| std::fs::read_to_string(self.d.home.path(f)).ok()).collect()
     }
 }
 
@@ -908,6 +1246,7 @@ async fn a_host_that_is_asleep_costs_no_try() {
     let e = laptop.by_phone(&picture, &[]).await.unwrap_err().to_string();
     assert!(e.contains("0.3"), "{e}");
     // It starts again, at another address, and still knows.
+    let _taken = taken(host.d.home.load().unwrap().port).await;
     host.d.start().await.unwrap();
     assert_eq!(host.phone().await["open"]["left"], 10);
     let laptop = host.elsewhere().await;
@@ -937,7 +1276,7 @@ async fn an_owner_paired_in_the_usual_way_closes_the_phone_too() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_works_across_networks() {
     let (_, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
-    let away = Setup { relay: url.to_string(), test_ca: true, relay_only: true, host_at: vec![] };
+    let away = Setup { relay: url.to_string(), port: 0, test_ca: true, relay_only: true, host_at: vec![] };
     let host = Node::host(&away).await;
     host.code().await;
     let (picture, key) = with_a_phone(&host).await;
@@ -958,7 +1297,7 @@ async fn a_phone_works_across_networks() {
 #[ignore]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_works_over_the_public_relays() {
-    let far = Setup { relay: String::new(), test_ca: false, relay_only: true, host_at: vec![] };
+    let far = Setup { relay: String::new(), port: 0, test_ca: false, relay_only: true, host_at: vec![] };
     let host = Node::host(&far).await;
     let (picture, key) = with_a_phone(&host).await;
     let mut said = String::new();
@@ -979,7 +1318,7 @@ async fn a_phone_works_over_the_public_relays() {
 #[ignore]
 #[tokio::test(flavor = "multi_thread")]
 async fn pairs_over_the_public_relays() {
-    let far = Setup { relay: String::new(), test_ca: false, relay_only: true, host_at: vec![] };
+    let far = Setup { relay: String::new(), port: 0, test_ca: false, relay_only: true, host_at: vec![] };
     let host = Node::host(&far).await;
     let pc = Node::member(&far, &host, "pc", false).await;
     assert_eq!(pc.view().await.machines.len(), 2);

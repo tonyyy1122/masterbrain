@@ -1,12 +1,17 @@
 [package]
 name = "masterbrain"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.91"
 description = "Send builds and VMware tests to your other computers, by free memory and CPU"
 license = "Apache-2.0"
 repository = "https://github.com/tonyyy1122/masterbrain"
 publish = false
+
+[features]
+# Only for trying updates out with whole programs: the version, the keys and the
+# download page come from MB_DRILL_... when it is built. See .github/drill.
+drill = []
 
 [dependencies]
 anyhow = "1"
@@ -21,6 +26,7 @@ ignore = "0.4"
 iroh = "1.7"
 qrcodegen = "1.8"
 rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
@@ -42,6 +48,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_Power",
     "Win32_System_Threading",

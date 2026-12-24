@@ -40,6 +40,8 @@ struct Saved {
     jobs: BTreeMap<String, Job>,
     /// Highest memory use of the last few runs, by project and task.
     peaks: BTreeMap<String, Vec<u64>>,
+    /// Which version to be on. The host only passes it on.
+    decided: crate::update::Decided,
 }
 
 struct Seen {
@@ -187,6 +189,11 @@ impl Hub {
         self.lock().rules.clone()
     }
 
+    /// Whether a machine other than this one is connected.
+    pub fn has_company(&self) -> bool {
+        self.lock().seen.iter().any(|(id, s)| *id != self.id && now() - s.at <= OFFLINE_AFTER)
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -203,6 +210,10 @@ impl Hub {
     pub fn hand_out_to(&self, like: &str, id: &str, machine: &str) {
         self.hand_out(like, id);
         self.lock().saved.jobs.get_mut(id).unwrap().machine = machine.into();
+    }
+    #[cfg(test)]
+    pub fn want_anyway(&self, note: Signed) {
+        self.lock().saved.decided.note = Some(note);
     }
     #[cfg(test)]
     pub fn forget_last_rule(&self) {
@@ -526,6 +537,7 @@ impl Hub {
         let only_works = || t!("这台电脑只干活，不能派工作，也看不到别台的工作", "this machine only does work; it may not send any or see that of others");
         match req {
             Request::Change { .. }
+            | Request::Want { .. }
             | Request::PairOpen { .. }
             | Request::PairPending
             | Request::PairNonce { .. }
@@ -557,7 +569,7 @@ impl Hub {
                 let work = inner.saved.works.get(id).context("no such work")?;
                 ensure!(work.submitter == who, "that work was started on another machine");
             }
-            Request::Hello | Request::Overview | Request::Sync { .. } | Request::Rules { .. } => {}
+            Request::Hello | Request::Overview | Request::Sync { .. } | Request::Rules { .. } | Request::Wanted => {}
         }
         Ok(())
     }
@@ -816,6 +828,16 @@ impl Hub {
                 Reply::Rules { rules: inner.saved.rules[from..].iter().take(2000).cloned().collect(), seq: inner.rules.seq }
             }
             Request::Change { rule } => self.change(&mut inner, who, &who_name, rule)?,
+            Request::Wanted => Reply::Wanted { note: inner.saved.decided.note.clone() },
+            Request::Want { note } => {
+                ensure!(note.by == who, "that decision is signed by another machine");
+                let Inner { saved, rules, .. } = &mut *inner;
+                let Ok(w) = saved.decided.take(note, rules) else { return Ok(Reply::Behind) };
+                let version = w.release.and_then(|r| r.open::<crate::release::Release>().ok()).map(|r| r.version);
+                self.audit(&who_name, if version.is_some() { "update" } else { "stop_update" }, version.unwrap_or_default());
+                self.save(&inner);
+                Reply::Ok
+            }
             Request::PairOpen { gate } => {
                 ensure!(gate.len() == 64, "bad gate");
                 inner.pairing.codes.retain(|(_, until)| *until > now());
@@ -1009,12 +1031,28 @@ impl Hub {
     }
 
     fn sync(&self, inner: &mut Inner, who: &str, res: Resources, active: Vec<String>) -> SyncReply {
-        inner.seen.insert(who.into(), Seen { at: now(), res });
+        let name = inner.rules.members.get(who).map_or("", |m| &m.name).to_string();
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).take(300).collect::<String>();
+        let (version, update) = (clean(&res.version), res.update.clone());
+        let resting = crate::ledger::resting(&res);
+        let before = inner.seen.insert(who.into(), Seen { at: now(), res });
+        if let Some(b) = before.map(|b| b.res) {
+            if b.version != version {
+                self.audit(&name, "updated", format!("{} -> {version}", b.version));
+            } else if b.update.state != update.state && update.state == "failed" {
+                self.audit(&name, "update_failed", clean(&update.error));
+            }
+        }
         let mut changed = false;
         for j in inner.saved.jobs.values_mut().filter(|j| j.machine == who && j.state.active()) {
             j.lost = false;
             if active.contains(&j.id) {
                 changed |= !std::mem::replace(&mut j.delivered, true);
+            } else if resting && !j.delivered && !j.cancelling {
+                // Handed out just as the machine began to change to a new version.
+                reset(j);
+                j.state = State::Queued;
+                changed = true;
             } else if j.delivered {
                 interrupt(j, t!("那台电脑重新启动或关过 masterbrain", "that machine restarted, or masterbrain was closed on it"));
                 changed = true;
@@ -1022,7 +1060,7 @@ impl Hub {
         }
         self.fail_followers(inner);
         self.schedule(inner);
-        let mut out = SyncReply { rules: inner.rules.seq, ..Default::default() };
+        let mut out = SyncReply { rules: inner.rules.seq, wanted: inner.saved.decided.note.as_ref().map(crate::update::name_of).unwrap_or_default(), ..Default::default() };
         for id in &active {
             match inner.saved.jobs.get(id) {
                 Some(j) if j.machine == who && j.state.active() => {

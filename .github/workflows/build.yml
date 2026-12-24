@@ -74,6 +74,14 @@ jobs:
         env:
           CHROME: google-chrome
         run: node .github/phone/page.mjs "$PWD/dist/masterbrain" - pictures
+      # The steps of release.yml that can be tried without publishing anything.
+      - name: Try the list for a release (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir release && cp dist/masterbrain release/masterbrain-linux
+          release/masterbrain-linux release-list release packaging "$(cat packaging/oldest.txt)"
+          python3 -I packaging/notices.py release/THIRD-PARTY-NOTICES.txt
+          ls -l release && python3 -m json.tool release/release.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ matrix.name }}
@@ -112,7 +120,7 @@ jobs:
           "$program" machines 2>&1 | tee said.txt || true
           grep -q "not set up yet" said.txt
           # The Apple chip half itself, not the Intel one in translation.
-          pid=$(pgrep -f "$program up" | head -1)
+          pid=$(pgrep -f "$home/app/masterbrain up" | head -1)
           test "$(sysctl -n sysctl.proc_translated)" = 0
           vmmap -summary "$pid" | grep -i "code type" | tee type.txt
           grep -qi arm64 type.txt
@@ -162,6 +170,30 @@ jobs:
           name: phone-pictures
           path: pictures/*
           retention-days: 14
+
+  # Updates whole programs, with versions that work and ones that do not, and a
+  # power cut in the middle. They believe a throwaway key and are not kept.
+  drill:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel, ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    # The Apple chip runners are often all taken.
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - shell: bash
+        run: .github/drill/build.sh programs
+      - shell: bash
+        run: |
+          node --version
+          if [ "$RUNNER_OS" = Linux ]; then export CHROME=google-chrome; fi
+          node .github/drill/drill.mjs run programs
 
   # Known holes in the libraries that this is built from.
   advisories:

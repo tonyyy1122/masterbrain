@@ -56,6 +56,7 @@ impl Sampler {
             vms: vec![],
             grants: config.grants.clone(),
             version: VERSION.into(),
+            update: Default::default(),
         }
     }
 
@@ -64,7 +65,7 @@ impl Sampler {
     }
 }
 
-fn disk_free(dir: &Path) -> u64 {
+pub fn disk_free(dir: &Path) -> u64 {
     let dir = dir.ancestors().find_map(|a| std::fs::canonicalize(a).ok()).unwrap_or_else(|| dir.to_path_buf());
     // Windows gives such paths a \\?\ prefix that disk names do not have.
     let text = dir.to_string_lossy().replace(r"\\?\", "");

@@ -57,6 +57,9 @@ pub async fn read_up_to<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin), m
 pub struct Setup {
     /// See `Config::relay`.
     pub relay: String,
+    /// The port to listen on if it is free. The host keeps its own from one run to
+    /// the next, or machines without a relay could not find it again.
+    pub port: u16,
     #[cfg(test)]
     pub test_ca: bool,
     /// Pretend that no direct path exists, as between two strict networks.
@@ -69,6 +72,24 @@ pub struct Setup {
 }
 
 pub async fn endpoint(key: SecretKey, setup: &Setup, host: bool) -> Result<Endpoint> {
+    if setup.port != 0 {
+        // The run before this one may need a moment to let go of it.
+        for _ in 0..15 {
+            if let Ok(ep) = bind(key.clone(), setup, host, setup.port).await {
+                return Ok(ep);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    bind(key, setup, host, 0).await
+}
+
+/// The port that machines on the same network reach this one at.
+pub fn port(ep: &Endpoint) -> u16 {
+    ep.bound_sockets().iter().find(|s| s.is_ipv4()).map_or(0, |s| s.port())
+}
+
+async fn bind(key: SecretKey, setup: &Setup, host: bool, port: u16) -> Result<Endpoint> {
     let transport =
         QuicTransportConfig::builder().max_idle_timeout(Some(Duration::from_secs(30).try_into()?)).keep_alive_interval(Duration::from_secs(8)).build();
     let mut b = match setup.relay.as_str() {
@@ -87,6 +108,9 @@ pub async fn endpoint(key: SecretKey, setup: &Setup, host: bool) -> Result<Endpo
         "off" => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
         url => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([parse_relay(url)?])),
     };
+    if port != 0 {
+        b = b.bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?;
+    }
     if host {
         b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec()]);
     }

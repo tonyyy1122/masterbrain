@@ -1,0 +1,3 @@
+# The public halves of the two keys that new versions of masterbrain are signed
+# with: the main one, then the spare one. One on each line. They are not secret.
+# While there are none here, masterbrain cannot update itself.

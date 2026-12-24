@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "masterbrain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2005,6 +2005,7 @@ dependencies = [
  "libc",
  "qrcodegen",
  "rand 0.9.5",
+ "reqwest",
  "serde",
  "serde_json",
  "sha1 0.10.7",

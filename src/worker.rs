@@ -9,6 +9,7 @@ use crate::redact::{Redactor, summary};
 use crate::runner::{self, End, Gauge};
 use crate::sys::Sampler;
 use crate::trust::Trust;
+use crate::update::Updates;
 use crate::vmware::{self, Survey};
 use crate::{develop, t};
 use anyhow::{Context, Result, bail, ensure};
@@ -44,9 +45,13 @@ pub struct Worker {
     pub link: Link,
     key: iroh::SecretKey,
     trust: Arc<Trust>,
+    updates: Arc<Updates>,
     home: Home,
     store: Store,
     active: Mutex<HashMap<String, Running>>,
+    /// Takes no new work, because a new version is about to take over. Changed
+    /// only while `active` is held.
+    resting: std::sync::atomic::AtomicBool,
     sampler: Mutex<Sampler>,
     survey: Mutex<(Option<Instant>, Survey)>,
     latest: Mutex<Resources>,
@@ -65,14 +70,16 @@ impl Worker {
         self.follow(SyncReply { start: vec![a], ..Default::default() });
     }
 
-    pub fn new(home: Home, link: Link, key: iroh::SecretKey, trust: Arc<Trust>) -> Result<Arc<Worker>> {
+    pub fn new(home: Home, link: Link, key: iroh::SecretKey, trust: Arc<Trust>, updates: Arc<Updates>) -> Result<Arc<Worker>> {
         Ok(Arc::new(Worker {
             store: Store::at(home.path("cache"))?,
             home,
             link,
             key,
             trust,
+            updates,
             active: Default::default(),
+            resting: Default::default(),
             sampler: Mutex::new(Sampler::new()),
             survey: Default::default(),
             latest: Default::default(),
@@ -94,6 +101,14 @@ impl Worker {
         self.active.lock().unwrap().len()
     }
 
+    /// Stops taking new work, or takes it again. Says whether it is idle. A job that
+    /// the host hands out meanwhile is offered again to the next version.
+    pub fn rest(&self, yes: bool) -> bool {
+        let active = self.active.lock().unwrap();
+        self.resting.store(yes, Ordering::Relaxed);
+        active.is_empty()
+    }
+
     /// Looks again at once, after the person installed something or changed a setting.
     pub fn recheck(&self) {
         self.sampler.lock().unwrap().recheck_tools();
@@ -110,6 +125,7 @@ impl Worker {
         }
         r.vmware = s.1.info.clone();
         r.vms = s.1.vms.clone();
+        r.update = self.updates.view();
         *self.latest.lock().unwrap() = r.clone();
         Ok(r)
     }
@@ -139,6 +155,11 @@ impl Worker {
                         {
                             eprintln!("rules: {e:#}");
                         }
+                        if let Ok(rules) = self.trust.get()
+                            && let Err(e) = self.updates.heard(&self.link, &r.wanted, &rules).await
+                        {
+                            eprintln!("which version: {e:#}");
+                        }
                         self.follow(r);
                     }
                     _ if last_ok.elapsed() > ALONE_FOR => self.stop_all(),
@@ -167,7 +188,8 @@ impl Worker {
                 j.keep.send_replace(true);
             }
         }
-        for a in r.start {
+        let start = if self.resting.load(Ordering::Relaxed) { vec![] } else { r.start };
+        for a in start {
             // The name becomes a folder here, so it may only be a plain name.
             if !valid_id(&a.id) || active.contains_key(&a.id) || active.len() >= MAX_JOBS {
                 continue;
