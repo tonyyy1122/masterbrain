@@ -481,6 +481,9 @@ fn version_of(program: &Path) -> Option<String> {
 /// Goes on as that other copy, with the same words on the command line.
 pub fn hand_over(to: &Path) -> Result<std::convert::Infallible> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // The other copy gets its own way to this output, and nothing more than that.
+    #[cfg(windows)]
+    keep_own_output();
     let mut c = std::process::Command::new(to);
     c.args(args);
     #[cfg(unix)]
