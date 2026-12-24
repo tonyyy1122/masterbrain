@@ -246,9 +246,14 @@ try {
   const tool = spawn(pc.download, ["mcp"], { env: { ...process.env, MASTERBRAIN_HOME: pc.home, MASTERBRAIN_LANG: "en" }, stdio: ["pipe", "pipe", "ignore"] });
   let said = "";
   tool.stdout.on("data", (d) => (said += d));
-  const asks = async (id) => {
-    tool.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "list_machines", arguments: {} } }) + "\n");
-    await until("the AI tool to answer", () => said.split("\n").some((l) => l.includes(`"id":${id}`) && l.includes("laptop")));
+  // Asked again now and then: just while a machine changes over, the answer is that it is not there.
+  const asks = async (nth) => {
+    let id = nth * 1000;
+    await until("the AI tool to answer", async () => {
+      tool.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "list_machines", arguments: {} } }) + "\n");
+      await sleep(2500);
+      return said.split("\n").some((l) => l.includes(`"id":${id}`) && l.includes("laptop"));
+    });
   };
   await asks(1);
 
@@ -296,10 +301,13 @@ try {
   await release("0.4.4");
   await until("the pc to change over", async () => pc.app().trial?.from, 120);
   let n = 0;
-  for (const end = Date.now() + 1500; Date.now() < end; await sleep(50)) for (const p of pc.processes()) try { process.kill(p, "SIGKILL"); n++; } catch {}
+  // Finding out which are the pc's takes too long on Windows, so there it goes everywhere.
+  for (const end = Date.now() + 1500; Date.now() < end; await sleep(50))
+    if (windows) try { execFileSync("taskkill", ["/F", "/IM", "masterbrain.exe"], { stdio: "ignore" }); n++; } catch {}
+    else for (const p of pc.processes()) try { process.kill(p, "SIGKILL"); n++; } catch {}
   if (!n || pc.processes().length) throw new Error("the pc is still running");
   console.log(`-- power cut on the pc: ${JSON.stringify(pc.app().trial)}`);
-  pc.run("start");
+  for (const m of windows ? all : [pc]) m.run("start");
   await everyoneOn("0.4.4", 120);
   console.log("-- everyone is on 0.4.4, the pc as well");
 
