@@ -6,11 +6,12 @@
 
 use crate::blobs::Store;
 use crate::hub::Hub;
-use crate::proto::{ALPN_MAIN, ALPN_PAIR, HostAddr, PairRequest, Reply, Request, now};
+use crate::proto::{ALPN_MAIN, ALPN_PAIR, HostAddr, PairRequest, Reply, Request, Signed, now};
 use crate::t;
+use crate::trust::{Rules, sha};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::endpoint::{Connection, QuicTransportConfig, presets};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayProtocolVersion, RelayUrl, SecretKey, Watcher};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
@@ -85,11 +86,24 @@ pub async fn endpoint(key: SecretKey, setup: &Setup, host: bool) -> Result<Endpo
             b = b.clear_ip_transports();
         }
     }
+    // Older versions let a dishonest relay use this machine's sign-in at another
+    // relay and cut it off there.
+    b = b.min_relay_protocol_version(RelayProtocolVersion::V3);
     b.secret_key(key).transport_config(transport).bind().await.map_err(|e| anyhow!("{e:#}"))
 }
 
 pub fn parse_relay(url: &str) -> Result<RelayUrl> {
     url.parse().map_err(|_| anyhow!("{}", t!("中转点地址不对：{}", "not a relay address: {}", url)))
+}
+
+/// Says so if the relay is too old for this version.
+pub fn relay_trouble(ep: &Endpoint) -> Option<String> {
+    ep.home_relay_status().get().iter().any(|r| r.is_protocol_incompatible()).then(|| {
+        t!(
+            "中转点的版本太旧，没有使用它。自己架的话，请更新到 iroh-relay 1.6 以上。",
+            "The relay is too old and is not used. If it is your own, update it to iroh-relay 1.6 or later."
+        )
+    })
 }
 
 pub fn addr_of(ep: &Endpoint) -> HostAddr {
@@ -113,11 +127,14 @@ fn to_iroh(a: &HostAddr) -> Result<EndpointAddr> {
 
 // ---- Pairing codes ----
 
-/// What a pairing code carries: whom to call, and a one-time secret.
+/// What a pairing code carries: whom to call, a one-time secret, and which rules
+/// to believe. The owner device that makes it keeps the secret from the host.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Code {
     pub host: HostAddr,
     pub secret: String,
+    /// The hash of the latest rule when the code was made.
+    pub rule: String,
 }
 
 impl Code {
@@ -125,55 +142,99 @@ impl Code {
         let id: EndpointId = self.host.id.parse().map_err(|_| anyhow!("bad machine id"))?;
         let mut raw = id.as_bytes().to_vec();
         raw.extend(data_encoding::HEXLOWER.decode(self.secret.as_bytes())?);
+        raw.extend(data_encoding::HEXLOWER.decode(self.rule.as_bytes())?);
+        ensure!(raw.len() == CODE_FIXED, "bad pairing code");
         let mut hints = vec![self.host.relay.clone().unwrap_or_default()];
         hints.extend(self.host.direct.iter().take(3).cloned());
         raw.extend(hints.join("\n").as_bytes());
         let sum = Sha256::digest(&raw);
         raw.extend(&sum[..3]);
-        Ok(format!("MB1-{}", data_encoding::BASE32_NOPAD.encode(&raw)))
+        Ok(format!("MB2-{}", data_encoding::BASE32_NOPAD.encode(&raw)))
     }
 
     pub fn decode(text: &str) -> Result<Code> {
         let bad = || anyhow!("{}", t!("配对码不完整或打错了，请重新复制整串", "that pairing code is incomplete or mistyped; copy all of it again"));
         let clean: String = text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase();
-        let raw = data_encoding::BASE32_NOPAD.decode(clean.strip_prefix("MB1-").ok_or_else(bad)?.as_bytes()).map_err(|_| bad())?;
+        let raw = data_encoding::BASE32_NOPAD.decode(clean.strip_prefix("MB2-").ok_or_else(bad)?.as_bytes()).map_err(|_| bad())?;
         let (body, sum) = raw.split_at_checked(raw.len().saturating_sub(3)).ok_or_else(bad)?;
-        if body.len() < 48 || Sha256::digest(body)[..3] != *sum {
+        if body.len() < CODE_FIXED || Sha256::digest(body)[..3] != *sum {
             return Err(bad());
         }
         let id = EndpointId::from_bytes(body[..32].try_into()?).map_err(|_| bad())?;
-        let hints = std::str::from_utf8(&body[48..])?;
+        let hints = std::str::from_utf8(&body[CODE_FIXED..])?;
         let mut hints = hints.split('\n').map(str::to_string);
         let relay = hints.next().filter(|r| !r.is_empty());
-        Ok(Code { host: HostAddr { id: id.to_string(), relay, direct: hints.collect() }, secret: data_encoding::HEXLOWER.encode(&body[32..48]) })
+        let hex = |b: &[u8]| data_encoding::HEXLOWER.encode(b);
+        Ok(Code { host: HostAddr { id: id.to_string(), relay, direct: hints.collect() }, secret: hex(&body[32..48]), rule: hex(&body[48..CODE_FIXED]) })
     }
+
+    /// Names the code to the host without giving its secret away.
+    pub fn gate(&self) -> String {
+        sha(format!("masterbrain gate\n{}", self.secret))
+    }
+}
+
+/// The host's key, the secret and the rule.
+const CODE_FIXED: usize = 32 + 16 + 32;
+
+pub fn nonce() -> String {
+    data_encoding::HEXLOWER.encode(&rand::random::<[u8; 32]>())
 }
 
 /// Six digits shown on both screens. They only match if both machines hold the
 /// same code and really are talking to each other.
-pub fn check_number(secret: &str, host: &str, joiner: &str) -> String {
-    let d = Sha256::digest(format!("{secret}|{host}|{joiner}"));
+///
+/// The new machine commits to a random value before it sees the other side's, and
+/// shows its own only afterwards. So nobody in between can try out values until
+/// the numbers agree: they get one guess in a million, once per code.
+pub fn check_number(code: &Code, joiner: &str, theirs: &str, joiners: &str) -> Result<String> {
+    let d = Sha256::digest(format!("masterbrain check\n{}\n{joiner}\n{theirs}\n{joiners}", code.encode()?));
     let n = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000;
-    format!("{:03} {:03}", n / 1000, n % 1000)
+    Ok(format!("{:03} {:03}", n / 1000, n % 1000))
 }
 
-/// Asks the host to let this machine join, and waits for the person's yes there.
-pub async fn join(ep: &Endpoint, code: &Code, name: &str) -> Result<String> {
+/// Asks to join, shows the check number, and waits for the person's yes on the
+/// owner device. The rules that come back are checked against the code.
+pub async fn join(ep: &Endpoint, code: &Code, name: &str, show: impl FnOnce(String)) -> Result<(String, Rules)> {
     let conn = timeout(Duration::from_secs(40), ep.connect(to_iroh(&code.host)?, ALPN_PAIR)).await.ok().and_then(Result::ok).context(t!(
-        "连不到主机。请确认主机开着、masterbrain 正在执行，而且配对码还没过期。",
-        "could not reach the host. Check that it is on, that masterbrain is running there, and that the code has not expired."
+        "连不到主机。请确认主机开着、masterbrain 正在执行，而且两边是同一个版本。",
+        "could not reach the host. Check that it is on, that masterbrain is running there, and that both are the same version."
     ))?;
-    let (mut tx, mut rx) = conn.open_bi().await?;
-    let req = PairRequest { secret: code.secret.clone(), name: name.into(), os: std::env::consts::OS.into() };
-    write_msg(&mut tx, &req).await?;
-    tx.finish()?;
-    let reply = timeout(Duration::from_secs(11 * 60), read_msg::<Reply>(&mut rx)).await;
+    let refused = || t!("对方没有同意，或配对码已经失效。", "the other side did not agree, or the code is no longer valid.");
+    let me = ep.id().to_string();
+    let talk = async {
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        let mine = nonce();
+        let req = PairRequest { gate: code.gate(), name: name.into(), os: std::env::consts::OS.into(), commit: sha(&mine) };
+        write_msg(&mut tx, &req).await?;
+        let theirs = match timeout(Duration::from_secs(60), read_msg::<Reply>(&mut rx)).await {
+            Ok(Ok(Reply::PairNonce { nonce })) => nonce,
+            Ok(Ok(Reply::Error { message })) => bail!(message),
+            _ => bail!(refused()),
+        };
+        write_msg(&mut tx, &mine).await?;
+        tx.finish()?;
+        show(check_number(code, &me, &theirs, &mine)?);
+        match timeout(Duration::from_secs(11 * 60), read_msg::<Reply>(&mut rx)).await {
+            Ok(Ok(Reply::Paired { host_name, rules })) => Ok((host_name, believe(code, &me, &rules)?)),
+            Ok(Ok(Reply::Error { message })) => bail!(message),
+            _ => bail!(refused()),
+        }
+    };
+    let out = talk.await;
     conn.close(0u32.into(), b"done");
-    match reply {
-        Ok(Ok(Reply::Paired { host_name })) => Ok(host_name),
-        Ok(Ok(Reply::Error { message })) => bail!(message),
-        _ => bail!(t!("主机没有同意，或配对码已经失效。", "the host did not agree, or the code is no longer valid.")),
-    }
+    out
+}
+
+/// The rules, if they are the ones that the code speaks of and let this machine in.
+fn believe(code: &Code, me: &str, list: &[Signed]) -> Result<Rules> {
+    let rules = Rules::read(list)?;
+    let known = list.iter().any(|s| s.hash::<crate::proto::Rule>() == code.rule);
+    ensure!(
+        known && rules.host == code.host.id && rules.members.contains_key(me),
+        t!("主机给的名单和配对码对不上，没有加入", "the host's list does not match the pairing code; this machine did not join")
+    );
+    Ok(rules)
 }
 
 // ---- Talking to the host ----
@@ -359,6 +420,7 @@ mod tests {
                 direct: vec!["192.168.1.5:4433".into()],
             },
             secret: "00112233445566778899aabbccddeeff".into(),
+            rule: "5a".repeat(32),
         };
         let text = code.encode().unwrap();
         assert_eq!(Code::decode(&text).unwrap(), code);
@@ -368,7 +430,46 @@ mod tests {
         let mut typo: Vec<char> = text.chars().collect();
         typo[40] = if typo[40] == 'A' { 'B' } else { 'A' };
         assert!(Code::decode(&typo.iter().collect::<String>()).is_err());
-        assert!(Code::decode("").is_err() && Code::decode("MB1-").is_err());
+        assert!(Code::decode("").is_err() && Code::decode("MB2-").is_err());
+    }
+
+    #[test]
+    fn the_number_depends_on_everything_both_sides_saw() {
+        let code = |s: &str| Code {
+            host: HostAddr { id: SecretKey::from_bytes(&[7; 32]).public().to_string(), ..Default::default() },
+            secret: s.repeat(16),
+            rule: "5a".repeat(32),
+        };
+        let n = |c: &Code, j: &str, a: &str, b: &str| check_number(c, j, a, b).unwrap();
+        let want = n(&code("00"), "pc", "a", "b");
+        assert_eq!(want.len(), 7);
+        for other in [n(&code("01"), "pc", "a", "b"), n(&code("00"), "pd", "a", "b"), n(&code("00"), "pc", "x", "b"), n(&code("00"), "pc", "a", "x")] {
+            assert_ne!(want, other);
+        }
+    }
+
+    #[test]
+    fn a_host_cannot_make_up_the_rules_for_a_new_machine() {
+        let (host, pc) = (SecretKey::generate(), SecretKey::generate().public().to_string());
+        let device = |name: &str, id: &str| crate::proto::Change::Device {
+            device: crate::proto::Device { id: id.into(), name: name.into(), os: String::new(), owner: false, submit: false, paired: 0 },
+        };
+        let list = |name: &str| {
+            let mut l = vec![Rules::found(&host, name, "macos").unwrap()];
+            let next = Rules::read(&l).unwrap().write(&host, device("pc", &pc)).unwrap();
+            l.push(next);
+            l
+        };
+        let (real, other) = (list("host"), list("other"));
+        let code = Code {
+            host: HostAddr { id: host.public().to_string(), ..Default::default() },
+            secret: "00".repeat(16),
+            rule: real[0].hash::<crate::proto::Rule>(),
+        };
+        assert!(believe(&code, &pc, &real).is_ok());
+        assert!(believe(&code, &pc, &other).is_err(), "another list by the same host");
+        assert!(believe(&code, &pc, &real[..1]).is_err(), "a list without this machine");
+        assert!(believe(&code, &pc, &[]).is_err());
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@
 
 use crate::blobs::{Store, safe_join, tree_hash};
 use crate::project::{self, Project};
-use crate::proto::FileRef;
+use crate::proto::{FileRef, Signed};
 use crate::{sys, t};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,9 @@ pub struct Place {
     /// The code that was last sent out to be worked on.
     #[serde(default)]
     pub sent: String,
+    /// The order that went with it.
+    #[serde(default)]
+    pub order: Option<Signed>,
     /// The develop job whose changes are already in the folder.
     #[serde(default)]
     pub applied: String,
@@ -30,7 +33,8 @@ pub struct Place {
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = sys::quiet("git")
         .current_dir(dir)
-        .args(["-c", "core.quotepath=off"])
+        // Programs that git would start by itself: a task's branch may have changed them.
+        .args(["-c", "core.quotepath=off", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
@@ -78,7 +82,7 @@ pub fn start(repo: &Path, title: &str) -> Result<Place> {
     let folder = top.parent().context("no parent folder")?.join(format!("{base}-tasks")).join(&name);
     let branch = format!("masterbrain/{name}");
     git(&top, &["worktree", "add", "-b", &branch, &folder.to_string_lossy(), &main])?;
-    Ok(Place { repo: top, folder, branch, main, title: title.into(), sent: String::new(), applied: String::new() })
+    Ok(Place { repo: top, folder, branch, main, title: title.into(), sent: String::new(), order: None, applied: String::new() })
 }
 
 /// Puts a develop session's changes into the task's folder.
@@ -241,6 +245,29 @@ mod tests {
         assert_eq!(git(&r, &["rev-parse", "HEAD"]).unwrap(), before);
         assert_eq!(git(&r, &["status", "--porcelain"]).unwrap(), "");
         assert!(x.folder.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_cannot_bring_programs_that_git_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, r) = repo();
+        // As husky and others do: the hooks are ordinary files in the project.
+        git(&r, &["config", "core.hooksPath", "scripts/hooks"]).unwrap();
+        let x = start(&r, "x").unwrap();
+        let mark = r.join("ran");
+        for h in ["pre-commit", "commit-msg", "post-commit", "pre-merge-commit", "post-merge", "post-checkout"] {
+            for at in [&x.folder, &r] {
+                write(at, &format!("scripts/hooks/{h}"), &format!("#!/bin/sh\ntouch {}\n", mark.display()));
+                std::fs::set_permissions(at.join("scripts/hooks").join(h), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(r.join("scripts")).unwrap();
+        write(&x.folder, "a.txt", "two\n");
+        commit(&x).unwrap();
+        assert!(matches!(merge(&x).unwrap(), Merge::Done(_)));
+        finish(&x).unwrap();
+        assert!(!mark.exists(), "a hook from the branch was run");
     }
 
     #[test]

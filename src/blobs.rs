@@ -22,6 +22,15 @@ fn hex(b: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(b)
 }
 
+/// Whether a file system could take this name for git's own folder. Mac ignores
+/// invisible characters in names, and Windows has short names such as `git~1`.
+fn is_dot_git(part: &str) -> bool {
+    let seen: String =
+        part.chars().filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')).collect();
+    let seen = seen.to_lowercase();
+    seen == ".git" || seen.strip_prefix("git~").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Checks a path that came from another machine, and turns it into one inside
 /// `root`. Anything that could step outside is refused.
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
@@ -33,6 +42,8 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     for part in rel.split('/') {
         // Windows drops trailing dots and spaces, so ".git." would become ".git".
         ensure!(!part.is_empty() && !part.ends_with(['.', ' ']), "bad path {rel:?}");
+        // What is in there decides which programs git starts.
+        ensure!(!is_dot_git(part), "bad path {rel:?}");
     }
     let full = root.join(p);
     // Never write through a link that leads somewhere else.
@@ -229,10 +240,29 @@ mod tests {
     #[test]
     fn paths_cannot_leave_the_folder() {
         let d = temp();
-        for bad in ["../x", "a/../../x", "/etc/passwd", "C:/x", "a\\..\\b", "a:stream", "", "a//b", ".git./config", "x /y", "a/."] {
+        for bad in [
+            "../x",
+            "a/../../x",
+            "/etc/passwd",
+            "C:/x",
+            "a\\..\\b",
+            "a:stream",
+            "",
+            "a//b",
+            ".git./config",
+            "x /y",
+            "a/.",
+            ".git",
+            ".GIT/config",
+            "sub/.git/hooks/x",
+            "GIT~1",
+            ".g\u{200c}it/config",
+        ] {
             assert!(safe_join(d.path(), bad).is_err(), "{bad:?}");
         }
-        assert!(safe_join(d.path(), "src/主程式/a.cs").is_ok());
+        for good in ["src/主程式/a.cs", ".gitignore", ".gitattributes", "git~notes", "my.git/x"] {
+            assert!(safe_join(d.path(), good).is_ok(), "{good:?}");
+        }
     }
 
     #[cfg(unix)]

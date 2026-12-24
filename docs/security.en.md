@@ -2,40 +2,80 @@
 
 masterbrain runs programs on your other computers, so be clear about what it stops and what it does not.
 
+This page comes from the author's own review. It is not an independent audit.
+
 ## Who may do what
 
-| | Host | Owner device | Other computer |
+| | Owner device | Computer that may send work | Computer that only works |
 |---|---|---|---|
-| See progress, cancel | yes | yes | yes |
-| Send approved tasks | yes | yes | yes, unless set to only work |
-| Approve tasks | yes | yes | no |
-| Add and remove computers | yes | yes | no |
+| Approve tasks, add and remove computers | yes | no | no |
+| Send approved tasks | yes | yes | no |
+| See all progress and results, cancel | yes | yes | only its own jobs |
 
-There can be several owner devices, each with its own key and removable by itself. The host is always an owner, so one is always left.
+- A new computer only does work at first. Whether it may send work is up to you.
+- The host starts as an owner device. Once there is another one, you can take approving away from the host under **Paired devices**, and it is best to do so.
+- One owner device always stays. If all of them are lost, nobody can approve, and you have to set up and pair again.
+
+## What each computer checks for itself
+
+The host only passes things on and hands them out. Before a computer does any work it checks these signatures itself, and does nothing if one is missing:
+
+1. **Approval:** an owner device approved exactly this task, and has not taken that back.
+2. **Sender:** the computer that sent the work is still on the list and may send work.
+3. **Files:** the files are the very ones that were signed when the work was sent.
+4. **Time:** it was sent less than 7 days ago.
+5. **The step before:** its result is signed by a paired computer.
+6. **Its own settings:** you ticked this kind of work on this computer.
+
+When you fetch results or merge, your computer checks signatures too, and does not rely on the host saying that everything passed.
+
+A new computer learns from the pairing code which list to believe, so copy the code from one to the other yourself. The numbers on both have to match, and you confirm on both.
 
 ## What it does not stop
 
-- **The project's own code.** Approving “build this project” lets its build scripts and tests run on that computer. Approve only your own projects. To be safer, run masterbrain under a Windows account with few rights and put risky steps in a test VM.
-- **Anyone, or any AI, that can run commands on an owner device.** It can do what you can. The tools given to Claude cannot approve, pair or merge, but letting Claude Code run any command without asking takes that protection away.
-- **A lost owner device.** Remove it at once from the host or another owner device, and keep disks encrypted on computers you carry.
-- **What an AI is shown.** When Claude checks progress it sees error summaries and the latest line of output, which go to Anthropic. Full logs and screenshots stay on your computers unless you have it fetch and open them. Passwords are blanked where they are recognised, but do not let programs print real ones.
+- **Someone who breaks into a host that may still approve.** Its key can approve anything. Take approving away from it to avoid this.
+- **Someone who breaks into a host that may not approve.** They cannot make other computers run anything new. They can still see the code and results that pass through, delay or cancel work, run work from the last 7 days again, and be late in telling the others that a computer was removed or an approval taken back.
+- **The project's own code.** Approving “build this project” lets its build scripts and tests run on that computer. A computer that may send work can change those files, so allow only ones you trust to send.
+- **Builds on an owner device.** They run under the same account, so a bad program could approve things as you. Leave builds to computers that only work. Safer still, run masterbrain under a Windows account with few rights.
+- **Someone who breaks into a computer that does work.** It can hand back bad results, or say that a test passed when it did not.
+- **Anyone, or any AI, that can run commands on an owner device.** It can do what you can. The tools given to Claude cannot approve, pair or merge, and only reach projects that you added, but letting Claude Code run any command without asking takes that protection away.
+- **Programs that hide from cancelling.** Cancelling stops what a job started, but a program that means to get away may stay behind.
+- **What an AI is shown.** When Claude checks progress it sees error summaries and the latest line of output, which go to Anthropic. Full logs and screenshots stay on your computers unless you have it fetch and open them. Passwords are blanked where they are recognised, but do not let programs print real ones. Settings files such as `web.config` are needed for building and are sent as they are.
+
+## When a computer is lost
+
+1. Remove it on an owner device. If the host is off, do so as soon as it is on.
+2. If it was an owner device, look through **Paired devices** and **Approved tasks** and take off what you do not recognise. What it approved earlier does not end by itself.
+3. Code that it already holds cannot be called back, so keep disks encrypted on computers you carry.
+
+## Merging and git
+
+When masterbrain itself runs git, git hooks are not run, because a task's branch may have changed them. Put checks that you need into a task in `masterbrain.toml`.
 
 ## Claude Code sessions on other computers
 
 - They can read and edit the task's files only. They cannot run commands or use the network, and do not load the project's hooks or MCP settings.
-- Changes they make to `.claude`, `.mcp.json`, git hooks and `masterbrain.toml` are not taken.
+- Changes they make to files such as `.claude`, `.mcp.json`, `.vscode`, git hooks and `masterbrain.toml` are not taken. The computer that takes the result in checks this again.
 - Turns, time and the number at once are limited.
 - They use the Claude account signed in on that computer.
+
+## Relays
+
+Only the newer way of connecting is used (version 3 of iroh's relay protocol). With older ones, a dishonest relay could use your sign-in at another relay and cut you off there; it could not read anything. A relay of your own has to be `iroh-relay` 1.6 or later.
 
 ## Where keys and passwords are kept
 
 - Windows: sealed with the system's data protection (DPAPI), for the same Windows account only.
-- Mac and Linux: in files that only your account can read; not in the keychain yet.
+- Mac and Linux: in files that only your account can read, not in the keychain. Programs run by the same account can read them. On a Mac, turn on FileVault, and take approving away from the host.
 - VM passwords stay on their computer and are never sent to the host. VMware's `vmrun` takes them on its command line, where other programs on that computer may see them, so use a password made for testing.
 
 ## Log
 
-`audit.log` on the host records who paired, approved and sent what, where it ran and how it ended. See it with `masterbrain audit`.
+`audit.log` on the host records who paired, approved and sent what, where it ran and how it ended. See it with `masterbrain audit`. It lives on the host, so it proves nothing once someone has broken into the host.
+
+## From 0.1 to 0.2
+
+Pairing and approving work differently, and the two versions cannot be mixed. Every computer needs the new version, and has to be paired again; tasks have to be approved again. The steps are in the [install guide](install.en.md#updating-from-01).
 
 ## Reporting a problem
 

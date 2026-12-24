@@ -31,6 +31,15 @@ const SECRETS: &[&str] = &[
     "*.bacpac",
     "*.dacpac",
     "*.dump",
+    "*.jks",
+    "*.keystore",
+    "*.pubxml.user",
+    "secrets.json",
+    ".netrc",
+    ".pypirc",
+    ".git-credentials",
+    ".aws/",
+    ".ssh/",
 ];
 const NOT_SECRETS: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
@@ -88,6 +97,46 @@ pub fn patterns(list: &[impl AsRef<str>]) -> Result<GlobSet> {
     Ok(b.build()?)
 }
 
+/// Characters that make a text look different from what it is, such as ones that
+/// turn the direction of writing around. The person approves what they see.
+fn plain(s: &str) -> bool {
+    !s.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{ad}' | '\u{e0000}'..='\u{e007f}')
+    })
+}
+
+fn check_text(name: &str, t: &Task) -> Result<()> {
+    let steps = t.steps.iter().flat_map(|s| [&s.name, &s.dir].into_iter().chain(&s.run).chain(s.env.keys()).chain(s.env.values()));
+    let copies = t.vm.iter().flat_map(|v| v.copy_in.iter().chain(&v.copy_out).flat_map(|c| [&c.from, &c.to]).chain([&v.name]));
+    let model = t.develop.iter().map(|d| &d.model);
+    for s in steps.chain(copies).chain(model).chain(&t.outputs).chain(&t.needs.tools).chain([&t.needs.machine]) {
+        ensure!(plain(s), t!("{}：里面有看不见的字符：{:?}", "{}: there are invisible characters in {:?}", name, s));
+    }
+    for s in &t.steps {
+        for k in s.env.keys() {
+            let ok = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || "_().-".contains(c));
+            ensure!(ok, t!("{}：环境变量的名称不对：{:?}", "{}: bad name for an environment variable: {:?}", name, k));
+        }
+        if t.kind == Kind::VmTest {
+            // These become lines of a command file, where such characters would start another command.
+            let line = |s: &String| !s.contains(['\n', '\t']);
+            let ok = s.run.iter().all(line)
+                && s.env.values().all(|v| line(v) && !v.contains('"'))
+                && !s.dir.contains(['"', '%', '&', '|', '<', '>', '^', '\n', '\t']);
+            ensure!(ok, t!("{}：步骤“{}”里有虚拟机测试不能用的字符", "{}: step \"{}\" has characters that a VM test cannot use", name, s.name));
+        }
+    }
+    Ok(())
+}
+
+/// A project's name is shown next to what the person approves.
+pub fn check_name(project: &str) -> Result<()> {
+    let ok = !project.trim().is_empty() && project.chars().count() <= 100 && plain(project) && !project.contains(['\n', '\t']);
+    ensure!(ok, t!("项目名称不对：{:?}", "bad project name: {:?}", project));
+    Ok(())
+}
+
 pub fn check_task(name: &str, t: &Task) -> Result<()> {
     let ok = !name.is_empty() && name.len() <= 60 && name.chars().all(|c| c.is_alphanumeric() || "-_".contains(c));
     ensure!(ok, t!("任务名称只能用文字、数字、- 和 _：{:?}", "task names may only have letters, digits, - and _: {:?}", name));
@@ -109,7 +158,7 @@ pub fn check_task(name: &str, t: &Task) -> Result<()> {
         ensure!(t.vm.is_none(), t!("{}：只有 vmtest 能写 vm", "{}: only a vmtest may have vm", name));
     }
     patterns(&t.outputs)?;
-    Ok(())
+    check_text(name, t)
 }
 
 impl Project {
@@ -126,6 +175,7 @@ impl Project {
         })?;
         let mut p: Project = toml::from_str(&raw).with_context(|| format!("{}", path.display()))?;
         ensure!(!p.project.trim().is_empty(), t!("{} 要有 project 名称", "{} needs a project name", FILE));
+        check_name(&p.project)?;
         for f in &p.flow {
             ensure!(p.tasks.contains_key(f), t!("flow 里的“{}”不在 tasks 里", "\"{}\" in flow is not in tasks", f));
         }
@@ -328,6 +378,42 @@ mod tests {
         assert!(Project::load(d.path()).is_err());
         write(d.path(), FILE, "project = 'x'\n[tasks.build]\nkind = 'build'\nsteps = [{ name = 'a', run = ['make'] }]\n");
         assert!(format!("{:#}", Project::load(d.path()).unwrap_err()).contains("memory_mb"));
+    }
+
+    #[test]
+    fn a_task_cannot_look_different_from_what_it_does() {
+        let task = |kind: Kind, s: Step| Task {
+            kind,
+            needs: Needs { memory_mb: 1, ..Default::default() },
+            steps: vec![s],
+            outputs: vec![],
+            timeout_minutes: 0,
+            vm: None,
+            develop: None,
+        };
+        let step = |arg: &str, dir: &str, k: &str, v: &str| Step {
+            name: "s".into(),
+            run: vec!["tool".into(), arg.into()],
+            dir: dir.into(),
+            env: [(k.to_string(), v.to_string())].into(),
+        };
+        let ok = |kind, s| check_task("t", &task(kind, s)).is_ok();
+        assert!(ok(Kind::Build, step("编译 a\nb", "src", "A_B", "x y")));
+        for s in
+            [step("a\u{202e}b", "", "A", ""), step("a\u{200b}", "", "A", ""), step("a\u{1b}[2K", "", "A", ""), step("a", "", "A=B", ""), step("a", "", "", "x")]
+        {
+            assert!(!ok(Kind::Build, s.clone()), "{s:?}");
+        }
+        assert!(ok(Kind::VmTest, step("a & b", "src/x", "A", "50% & more")));
+        for s in [
+            step("a\nb", "", "A", ""),
+            step("a", "x\" & calc", "A", ""),
+            step("a", "%TEMP%", "A", ""),
+            step("a", "", "A", "x\" & calc"),
+            step("a", "", "A", "x\ny"),
+        ] {
+            assert!(!ok(Kind::VmTest, s.clone()), "{s:?}");
+        }
     }
 
     #[test]

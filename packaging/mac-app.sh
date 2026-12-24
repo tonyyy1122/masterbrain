@@ -22,5 +22,6 @@ P
 # Signed for this machine only. Without an Apple developer account, other Macs
 # ask before opening it the first time.
 codesign --force --sign - "$app"
+codesign --verify --strict --verbose=2 "$app"
 ditto -c -k --keepParent "$app" dist/masterbrain-mac.zip
 rm -rf "$app"

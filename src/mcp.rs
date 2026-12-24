@@ -40,7 +40,7 @@ pub fn tools() -> Vec<Value> {
             "start_task",
             "Start a separate task on its own git branch. Returns the folder to edit the code in. With an instruction, a Claude Code session on another computer writes the code instead and the project's builds and tests follow by themselves.",
             false,
-            json!({ "project": text("Project name from list_machines, or the project's full folder path"), "title": text("Short title of the goal"), "instruction": text("Only to have the code written on another computer: what to do, in full") }),
+            json!({ "project": text("Project name from list_machines"), "title": text("Short title of the goal"), "instruction": text("Only to have the code written on another computer: what to do, in full") }),
             json!(["project", "title"]),
         ),
         tool(
@@ -170,6 +170,7 @@ async fn tool(home: &Home, name: &str, args: &Value) -> Result<String> {
             Ok(machines_text(&o, &s["projects"]))
         }
         "start_task" => {
+            known(home, &need("project")?).await?;
             let v = ask(home, &Ask::StartTask { project: need("project")?, title: need("title")?, instruction: text("instruction") }).await?;
             let mut out = format!("task {}\nbranch {}\n", v["work"].as_str().unwrap_or(""), v["branch"].as_str().unwrap_or(""));
             if v["run"].is_null() {
@@ -182,6 +183,7 @@ async fn tool(home: &Home, name: &str, args: &Value) -> Result<String> {
             Ok(out)
         }
         "run" => {
+            known(home, &need("target")?).await?;
             let tasks = args["tasks"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let v = ask(home, &Ask::Run { target: need("target")?, tasks, keep_vm: args["keep_vm"].as_bool().unwrap_or(false) }).await?;
             Ok(sent_text(&v))
@@ -215,10 +217,20 @@ async fn tool(home: &Home, name: &str, args: &Value) -> Result<String> {
     }
 }
 
+/// An AI may only use folders that the person added. Another one, such as a
+/// download, could hold settings that its text talked the AI into using.
+async fn known(home: &Home, target: &str) -> Result<()> {
+    let s = ask(home, &Ask::State).await?;
+    let projects = s["projects"].as_object();
+    let ok = s["tasks_here"].get(target).is_some() || projects.is_some_and(|p| p.iter().any(|(name, dir)| name == target || dir == target));
+    ensure!(ok, "\"{target}\" is not a task id or a project that the user added. Ask the user to add its folder on the masterbrain page first.");
+    Ok(())
+}
+
 fn sent_text(v: &Value) -> String {
     let mut out = format!("task {}: sent {} files ({} new)", v["work"].as_str().unwrap_or(""), v["files"], v["files_sent"]);
     if v["needs_approval"].as_bool() == Some(true) {
-        out += "\nWAITING FOR THE USER: these tasks are new or have changed. Ask the user to look at them and approve them on the masterbrain page on the host or an owner device.";
+        out += "\nWAITING FOR THE USER: these tasks are new or have changed. Ask the user to look at them and approve them on the masterbrain page of an owner device.";
     }
     if let Some(h) = v["held_back"].as_array().filter(|h| !h.is_empty()) {
         out += &format!(
@@ -326,6 +338,29 @@ mod tests {
         for t in tools() {
             let props = t["inputSchema"]["properties"].to_string();
             assert!(!props.contains("\"command\"") && !props.contains("\"approve"), "{props}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ai_can_only_use_projects_that_the_person_added() {
+        let d = crate::testutil::temp();
+        let home = Home::at(d.path().join("home")).unwrap();
+        let daemon = daemon::Daemon::new(home.clone()).unwrap();
+        let (_, server) = daemon::serve(daemon).await.unwrap();
+        tokio::spawn(server);
+        crate::testutil::write(d.path(), "download/masterbrain.toml", "project = 'x'\n");
+        let path = d.path().join("download").to_string_lossy().into_owned();
+        for (name, args) in [("run", json!({ "target": path })), ("start_task", json!({ "project": path, "title": "x" }))] {
+            assert!(tool(&home, name, &args).await.unwrap_err().to_string().contains("not a task id or a project"));
+        }
+        let p = path.clone();
+        home.update(|c| {
+            c.projects.insert("x".into(), p);
+            Ok(())
+        })
+        .unwrap();
+        for t in ["x", path.as_str()] {
+            assert!(!tool(&home, "run", &json!({ "target": t })).await.unwrap_err().to_string().contains("not a task id"));
         }
     }
 
