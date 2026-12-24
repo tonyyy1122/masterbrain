@@ -22,6 +22,7 @@ mod sys;
 mod tests;
 #[cfg(test)]
 mod testutil;
+mod trust;
 mod vmware;
 mod worker;
 
@@ -99,13 +100,19 @@ enum Command {
     Merge {
         id: String,
     },
-    /// Make a one-time code for a new machine and confirm it (host or owner device)
+    /// Make a one-time code for a new machine and confirm it (owner device)
     Pair,
     /// Join a host with a pairing code
     Join {
         code: String,
     },
-    /// Look at tasks waiting for approval and decide (host or owner device)
+    /// Show paired computers
+    Devices,
+    /// Remove a computer by its name (owner device)
+    Remove {
+        name: String,
+    },
+    /// Look at tasks waiting for approval and decide (owner device)
     Approve,
     /// Cancel everything and stop handing out work
     StopAll,
@@ -133,10 +140,9 @@ async fn run(command: Command) -> Result<()> {
     match command {
         Command::Open => {
             start(&home).await?;
-            if let Some(d) = Door::read(&home)? {
-                println!("{}", t!("masterbrain 正在执行。页面：{}", "masterbrain is running. Page: {}", d.url()));
-                claude::open(&d.url());
-            }
+            let url = page(&home).await?;
+            println!("{}", t!("masterbrain 正在执行。页面（只能打开一次）：{}", "masterbrain is running. Page (opens once): {}", url));
+            claude::open_page(&home, &url)?;
         }
         Command::Start => start(&home).await?,
         Command::Up => up(home).await?,
@@ -149,7 +155,7 @@ async fn run(command: Command) -> Result<()> {
         Command::Status { id } => {
             let o = overview(&home).await?;
             for w in o.works.iter().filter(|w| id.as_ref().is_none_or(|i| *i == w.id)).take(30) {
-                println!("{}\n", mcp::work_text(&o, w, id.is_some()));
+                println!("{}\n", shown(&mcp::work_text(&o, w, id.is_some())));
             }
         }
         Command::Task { project, title, instruction } => {
@@ -167,8 +173,8 @@ async fn run(command: Command) -> Result<()> {
                 println!(
                     "{}",
                     t!(
-                        "等你核准：在主机或管理装置的页面上核准，或执行 masterbrain approve",
-                        "waiting for your approval: on the page of the host or an owner device, or with masterbrain approve"
+                        "等你核准：在管理装置的页面上核准，或执行 masterbrain approve",
+                        "waiting for your approval: on the page of an owner device, or with masterbrain approve"
                     )
                 );
             }
@@ -219,30 +225,62 @@ async fn run(command: Command) -> Result<()> {
         Command::Pair => pair(&home).await?,
         Command::Join { code } => {
             start(&home).await?;
-            let v = daemon::call(&home, &Ask::JoinCheck { code: code.clone() }).await?;
-            println!(
-                "{}",
-                t!(
-                    "核对码 {}。请在主机或管理装置上确认同一个数字。",
-                    "check number {}. Confirm the same number on the host or an owner device.",
-                    text(&v["check"])
-                )
-            );
-            let v = daemon::call(&home, &Ask::Join { code, name: String::new(), relay: String::new() }).await?;
+            let ask = Ask::Join { code, name: String::new(), relay: String::new() };
+            let join = daemon::call(&home, &ask);
+            let confirm = async {
+                let check = loop {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if let Some(c) = daemon::call(&home, &Ask::State).await?["joining"]["check"].as_str() {
+                        break c.to_string();
+                    }
+                };
+                println!("{}", t!("核对码 {}", "check number {}", check));
+                // Reading the terminal must not hold up the rest.
+                let same = tokio::task::spawn_blocking(|| {
+                    yes(&t!("产生配对码的那台电脑上，显示的是同一个数字吗？", "Does the computer that made the code show the same number?"))
+                });
+                let same = same.await?;
+                daemon::call(&home, &Ask::JoinConfirm { yes: *same.as_ref().unwrap_or(&false) }).await?;
+                same.map(drop)?;
+                std::future::pending::<Result<Value>>().await
+            };
+            let v = tokio::select! {
+                r = join => r?,
+                r = confirm => r?,
+            };
             println!("{}", t!("已加入 {}。打开页面选这台电脑可以做什么。", "joined {}. Open the page to choose what this machine may do.", text(&v["host"])));
         }
-        Command::Approve => {
-            let Reply::Approvals { approvals } = serde_json::from_value(daemon::call(&home, &host(Request::Approvals)).await?)? else {
-                bail!("unexpected reply")
+        Command::Devices => {
+            for d in daemon::call(&home, &Ask::State).await?["devices"].as_array().into_iter().flatten() {
+                let may = [("owner", "owner"), ("submit", "send"), ("work", "work")]
+                    .iter()
+                    .filter(|(k, _)| d[*k] == true)
+                    .map(|(_, n)| *n)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("{} ({}) {}: {may}", text(&d["name"]), text(&d["os"]), text(&d["id"]).get(..10).unwrap_or(""));
+            }
+        }
+        Command::Remove { name } => {
+            let s = daemon::call(&home, &Ask::State).await?;
+            let Some(d) = s["devices"].as_array().into_iter().flatten().find(|d| d["name"] == name.as_str()) else {
+                bail!(t!("没有叫“{}”的电脑", "there is no computer \"{}\"", name))
             };
-            let waiting: Vec<_> = approvals.into_iter().filter(|a| a.approved == 0).collect();
+            if yes(&t!("移除 {}？", "Remove {}?", name))? {
+                daemon::call(&home, &Ask::RemoveDevice { id: text(&d["id"]) }).await?;
+            }
+        }
+        Command::Approve => {
+            let v = daemon::call(&home, &Ask::Approvals).await?;
+            let waiting: Vec<proto::Approval> =
+                v["approvals"].as_array().into_iter().flatten().filter(|a| a["approved"] == 0).filter_map(|a| serde_json::from_value(a.clone()).ok()).collect();
             if waiting.is_empty() {
                 println!("{}", t!("没有等核准的任务", "nothing is waiting for approval"));
             }
             for a in waiting {
                 println!("\n{} / {}\n{}", a.project, a.name, serde_json::to_string_pretty(&a.task)?);
                 let ok = yes(&t!("核准这个任务？", "Approve this task?"))?;
-                daemon::call(&home, &host(if ok { Request::Approve { key: a.key } } else { Request::Unapprove { key: a.key } })).await?;
+                daemon::call(&home, &if ok { Ask::Approve { key: a.key } } else { Ask::Unapprove { key: a.key } }).await?;
             }
         }
         Command::StopAll => drop(daemon::call(&home, &host(Request::StopAll)).await?),
@@ -252,11 +290,23 @@ async fn run(command: Command) -> Result<()> {
                 bail!("unexpected reply")
             };
             for e in entries {
-                println!("{} {} {} {}", e.at, e.who, e.action, e.detail);
+                println!("{}", shown(&format!("{} {} {} {}", e.at, e.who, e.action, e.detail)));
             }
         }
     }
     Ok(())
+}
+
+/// An address that lets one browser page in.
+async fn page(home: &Home) -> Result<String> {
+    let ticket = text(&daemon::call(home, &Ask::Ticket).await?["ticket"]);
+    Ok(Door::read(home)?.map(|d| d.url(&ticket)).unwrap_or_default())
+}
+
+/// Text from other machines, without the codes that would move a terminal's cursor
+/// or change what is already on it.
+fn shown(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
 
 async fn start(home: &Home) -> Result<()> {
@@ -295,7 +345,7 @@ async fn up(home: Home) -> Result<()> {
     }
     let daemon = Daemon::new(home)?;
     let (door, server) = daemon::serve(daemon.clone()).await?;
-    println!("{}", t!("页面：{}", "Page: {}", door.url()));
+    println!("{}", t!("页面（只能打开一次）：{}", "Page (opens once): {}", door.url(&daemon.ticket())));
     let d = daemon.clone();
     tokio::spawn(async move {
         // Without a network at first, keep trying: laptops wake up before their Wi-Fi does.
@@ -359,19 +409,19 @@ async fn follow(home: &Home, id: &str) -> Result<()> {
 }
 
 async fn pair(home: &Home) -> Result<()> {
-    let ask = |request| Ask::Host { request };
-    let Reply::PairCode { code, .. } = serde_json::from_value(daemon::call(home, &ask(Request::PairOpen)).await?)? else { bail!("unexpected reply") };
+    let code = text(&daemon::call(home, &Ask::PairOpen).await?["code"]);
     println!(
         "{}\n\n{code}\n",
         t!("在新电脑上贴上这串配对码（10 分钟内有效，只能用一次）：", "Paste this code on the new machine (works once, for 10 minutes):")
     );
     for _ in 0..600 {
-        let Reply::Pending { pending } = serde_json::from_value(daemon::call(home, &ask(Request::PairPending)).await?)? else { bail!("unexpected reply") };
-        if let Some(p) = pending.first() {
-            println!("{}", t!("{}（{}）想加入，核对码 {}", "{} ({}) wants to join, check number {}", p.name, p.os, p.check));
+        let v = daemon::call(home, &Ask::PairPending).await?;
+        let p = &v["pending"][0];
+        if p.is_object() {
+            println!("{}", t!("{}（{}）想加入，核对码 {}", "{} ({}) wants to join, check number {}", text(&p["name"]), text(&p["os"]), text(&p["check"])));
             let ok = yes(&t!("新电脑上显示的是同一个数字吗？", "Does the new machine show the same number?"))?;
             let owner = ok && yes(&t!("也让它当管理装置（可以加电脑、核准任务）？", "Make it an owner device too (may add machines and approve tasks)?"))?;
-            daemon::call(home, &ask(Request::PairAnswer { id: p.id.clone(), yes: ok, owner })).await?;
+            daemon::call(home, &Ask::PairAnswer { id: text(&p["id"]), yes: ok, owner }).await?;
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

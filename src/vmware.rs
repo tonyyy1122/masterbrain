@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::watch;
 
+/// The picture that a VM test can bring back.
+pub const SCREENSHOT: &str = "masterbrain-screen.png";
+
 /// Where everything of ours goes inside a VM.
 const GUEST_DIR: &str = r"C:\masterbrain";
 
@@ -360,7 +363,7 @@ impl Session {
             }
         }
         if opts.screenshot {
-            let to = dir.join("masterbrain-screen.png");
+            let to = dir.join(SCREENSHOT);
             if let Err(e) = self.vmrun(true, 120, &["captureScreen", &self.vmx, &to.to_string_lossy()]).await {
                 say(t!("截图失败：{:#}", "the screenshot failed: {:#}", e));
             }

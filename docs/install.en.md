@@ -22,9 +22,13 @@ On the host's page, press **Make it the host**.
 
 1. On the host's page, press **Add a computer** and copy the code.
 2. On the new computer's page, under **Join a host**, paste the code and press **Join**.
-3. Both show the same number. Compare it on the host and press **Same number, agree**.
+3. Both show the same number. Compare them, then press **Same number** on the new computer and **Same number, let it work** on the host.
 
-Add the laptop you carry first, with **Agree, as an owner device**. From then on you can add computers from the laptop, with nobody at the host.
+Add the laptop you carry first, with **Agree, as an owner device**. From then on you can add computers from the laptop, with nobody at the host. Agree on the same computer that made the code.
+
+Once the laptop is in, find the host under **Paired devices** on its page and press **Take approving from the host**. Then nobody who breaks into the host can make the others run what you have not approved.
+
+Other computers only do work. To send work from one of them, press **Let it send work too**.
 
 Computers know each other by key and not by network address, so they reconnect by themselves after moving.
 
@@ -38,7 +42,7 @@ For VMware tests, press **Mark for testing** next to a VM. Testing reverts it to
 
 On the computer that holds the code, paste the folder's path under **Add a project** and press **Look at this folder**. masterbrain recognises .NET projects and proposes settings; look them over and press **Add**.
 
-Before the first run, the host's or an owner device's page lists the exact commands and waits for your approval.
+Before the first run, an owner device's page lists everything the task does and waits for your approval. What is approved is listed under **Approved tasks**, where you can take it back.
 
 ## 6. Connect Claude
 
@@ -50,7 +54,25 @@ Before the first run, the host's or an owner device's page lists the exact comma
 
 When two networks cannot connect directly, encrypted traffic goes through a relay. iroh's free public relays are used unless you change it; they are meant for trying things out.
 
-Before relying on it for daily work, run your own: `iroh-relay`, from the iroh project, on a small server with a public address and a domain name. Enter its address as the **relay address** on each computer's page, the host first; computers added later take it over.
+Before relying on it for daily work, run your own: `iroh-relay`, from the iroh project, on a small server with a public address and a domain name. Enter its address as the **relay address** on each computer's page, the host first; computers added later take it over. It has to be `iroh-relay` 1.6 or later.
+
+## A Mac laptop as the host
+
+- **Leave the lid open.** masterbrain keeps it from sleeping when idle, but closing the lid still puts it to sleep, and the host is gone. Keep it on power with the lid open; the screen may turn off.
+- **Sign in after a restart.** With **Start when you sign in** ticked, it starts only once you have signed in. Someone has to do so after a system update, too.
+- **Turn on FileVault,** in **System Settings**, **Privacy & Security**. The host stores the code that passes through it.
+- **If it asks to find devices on local networks,** press **Allow**, so that computers on the same network can connect directly.
+
+## Updating from 0.1
+
+The two versions cannot be mixed, and pairing and approving have to be done once more.
+
+1. Put the new version on every computer and open it there.
+2. The host stays the host. The others go back to the first screen.
+3. Join them again as in step 3 above, and tick what each may do as in step 4.
+4. Approve each task again when it first runs.
+
+Project folders, branches and `masterbrain.toml` stay as they are. Work that had not finished has to be sent again.
 
 ## Removing it
 

@@ -5,7 +5,10 @@ pub struct Redactor {
     known: Vec<String>,
 }
 
-const WORDS: &[&str] = &["password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "accesskey", "accountkey"];
+const WORDS: &[&str] = &["password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "accesskey", "accountkey", "密码", "密碼"];
+
+/// How well-known services begin their keys.
+const PREFIXES: &[&str] = &["ghp_", "gho_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "xoxb-", "xoxp-", "glpat-", "npm_", "nuget_", "AKIA"];
 
 impl Redactor {
     pub fn new(known: Vec<String>) -> Redactor {
@@ -50,7 +53,43 @@ impl Redactor {
                 }
             }
         }
+        // scheme://user:password@host
+        let mut from = 0;
+        while let Some(i) = lower[from..].find("://") {
+            let start = from + i + 3;
+            let end = lower[start..].find(['/', ' ', '"', '\'']).map_or(lower.len(), |e| start + e);
+            if let Some(at) = lower[start..end].rfind('@')
+                && let Some(colon) = lower[start..start + at].find(':').filter(|c| c + 1 < at)
+            {
+                cuts.push((start + colon + 1, start + at));
+            }
+            from = start;
+        }
+        let token = |from: usize| lower[from..].find(|c: char| !(c.is_ascii_alphanumeric() || "-_.~+/=".contains(c))).map_or(lower.len(), |e| from + e);
+        for p in PREFIXES {
+            for (i, _) in out.match_indices(p) {
+                let end = token(i);
+                if end - i >= p.len() + 12 {
+                    cuts.push((i, end));
+                }
+            }
+        }
+        for (i, _) in lower.match_indices("bearer ") {
+            let start = i + "bearer ".len();
+            if token(start) - start >= 12 {
+                cuts.push((start, token(start)));
+            }
+        }
         cuts.sort();
+        // Where two overlap, blank out both as one.
+        let mut joined: Vec<(usize, usize)> = vec![];
+        for (a, b) in cuts {
+            match joined.last_mut() {
+                Some(l) if a <= l.1 => l.1 = l.1.max(b),
+                _ => joined.push((a, b)),
+            }
+        }
+        let cuts = joined;
         for (a, b) in cuts.into_iter().rev() {
             if b <= out.len() && out.is_char_boundary(a) && out.is_char_boundary(b) {
                 out.replace_range(a..b, "***");
@@ -95,6 +134,11 @@ mod tests {
             ("PWD = '密码 一'", "PWD = '***'"),
             ("CancellationToken token was cancelled", "CancellationToken token was cancelled"),
             ("token:", "token:"),
+            ("fetching https://me:s3cr3t@host.example/x and http://host:80/a@b", "fetching https://me:***@host.example/x and http://host:80/a@b"),
+            ("Authorization: Bearer abcdefghijklmnop.qrs", "Authorization: Bearer ***"),
+            ("using ghp_0123456789abcdefghij now", "using *** now"),
+            ("token=ghp_0123456789abcdefghij;x", "token=***;x"),
+            ("the bearer of news; npm_config", "the bearer of news; npm_config"),
         ] {
             assert_eq!(r.line(raw), want);
         }

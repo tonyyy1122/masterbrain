@@ -16,7 +16,18 @@ const OLDEST: (u32, u32, u32) = (2, 1, 259);
 
 /// Files that would change what an AI tool or masterbrain itself may do on the
 /// person's machine. A session's changes to them are thrown away.
-const OFF_LIMITS: &[&str] = &[".claude", ".mcp.json", ".git", ".githooks", ".husky", crate::project::FILE];
+const OFF_LIMITS: &[&str] =
+    &[".claude", ".mcp.json", ".git", ".gitmodules", ".githooks", ".husky", ".vscode", ".cursor", ".codex", ".gemini", crate::project::FILE];
+
+/// Checked where the session ran, and again on the machine that takes its work in.
+pub fn off_limits(path: &str) -> bool {
+    path.split('/').any(|part| {
+        let part = crate::blobs::seen_as(part);
+        // Windows also knows a file by a short name, such as CLAUDE~1.
+        let short = part.split('.').next().and_then(|p| p.rsplit_once('~')).is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        short || OFF_LIMITS.contains(&part.as_str())
+    })
+}
 
 pub fn command(program: &str, dir: &Path, o: &DevelopOptions, instruction: &str) -> Cmd {
     let mut args: Vec<String> = [
@@ -107,15 +118,11 @@ pub fn describe(line: &str) -> Option<(String, Option<bool>)> {
 /// What the session changed: files to bring back, files it removed, and changes
 /// that were refused.
 pub fn changes(before: &[FileRef], after: Vec<FileRef>) -> (Vec<FileRef>, Vec<String>, Vec<String>) {
-    let off = |p: &str| {
-        let p = p.to_lowercase();
-        OFF_LIMITS.iter().any(|o| p == *o || p.split('/').next_back() == Some(o) || p.split('/').any(|part| part == *o))
-    };
     let old: HashMap<&str, &str> = before.iter().map(|f| (f.path.as_str(), f.hash.as_str())).collect();
     let kept: std::collections::HashSet<String> = after.iter().map(|f| f.path.clone()).collect();
     let (refused, changed): (Vec<FileRef>, Vec<FileRef>) =
-        after.into_iter().filter(|f| old.get(f.path.as_str()) != Some(&f.hash.as_str())).partition(|f| off(&f.path));
-    let deleted: Vec<String> = before.iter().map(|f| f.path.clone()).filter(|p| !kept.contains(p) && !off(p)).collect();
+        after.into_iter().filter(|f| old.get(f.path.as_str()) != Some(&f.hash.as_str())).partition(|f| off_limits(&f.path));
+    let deleted: Vec<String> = before.iter().map(|f| f.path.clone()).filter(|p| !kept.contains(p) && !off_limits(p)).collect();
     (changed, deleted, refused.into_iter().map(|f| f.path).collect())
 }
 
@@ -148,6 +155,16 @@ mod tests {
         assert_eq!(describe(r#"{"type":"result","subtype":"success","is_error":false,"result":"Fixed it"}"#), Some(("Fixed it".into(), Some(true))));
         assert_eq!(describe(r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#), Some(("error_max_turns".into(), Some(false))));
         assert_eq!(describe("not json"), None);
+    }
+
+    #[test]
+    fn other_spellings_of_such_files_are_refused_too() {
+        for bad in ["CLAUDE~1/settings.json", "MCP~1.JSO", ".cla\u{200c}ude/settings.json", ".VSCode/tasks.json", "a/.Git/x"] {
+            assert!(off_limits(bad), "{bad}");
+        }
+        for good in ["src/a~b.cs", "claude/a.cs", "a~.txt", "backup~/x", "主程式.cs"] {
+            assert!(!off_limits(good), "{good}");
+        }
     }
 
     #[test]

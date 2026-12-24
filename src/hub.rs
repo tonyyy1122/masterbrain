@@ -3,14 +3,14 @@
 use crate::blobs::{Store, tree_hash};
 use crate::config::{Home, read_json, write_json};
 use crate::ledger::{self, Load};
-use crate::net::{self, Code, Rx, Tx, read_msg, write_msg};
+use crate::net::{self, Rx, Tx, read_msg, write_msg};
 use crate::proto::*;
 use crate::t;
+use crate::trust::{Rules, approval_key, overlay};
 use anyhow::{Context, Result, bail, ensure};
-use iroh::Endpoint;
 use iroh::endpoint::{Connection, Incoming};
+use iroh::{Endpoint, SecretKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -31,7 +31,9 @@ const KEEP_JOBS: u64 = 30 * 24 * 3600;
 #[serde(default)]
 struct Saved {
     stopped: bool,
-    devices: BTreeMap<String, Device>,
+    /// Every rule from the first on. Who is paired and what is approved comes from here.
+    rules: Vec<Signed>,
+    /// Tasks that have been asked for, whether approved or not.
     approvals: BTreeMap<String, Approval>,
     works: BTreeMap<String, Work>,
     jobs: BTreeMap<String, Job>,
@@ -46,13 +48,27 @@ struct Seen {
 
 #[derive(Default)]
 struct Pairing {
-    /// Hash of the secret, and when it stops working.
-    codes: Vec<([u8; 32], u64)>,
-    pending: HashMap<String, (PendingPair, oneshot::Sender<Option<bool>>)>,
+    /// What names each open code, and when it stops working.
+    codes: Vec<(String, u64)>,
+    pending: HashMap<String, Joining>,
+}
+
+/// A machine that waits to be let in. Each sender is used once.
+struct Joining {
+    info: PendingPair,
+    nonce: Option<oneshot::Sender<String>>,
+    answer: Option<oneshot::Sender<bool>>,
 }
 
 struct Inner {
     saved: Saved,
+    /// What `saved.rules` add up to.
+    rules: Rules,
+    /// The minute of the last note about a stranger, and how many came in it.
+    strangers: (u64, u32),
+    heard: HashMap<String, Signed>,
+    /// When this run began. Before that, nobody could be heard.
+    since: u64,
     seen: HashMap<String, Seen>,
     conns: HashMap<String, Vec<Connection>>,
     pairing: Pairing,
@@ -65,12 +81,6 @@ pub struct Hub {
     pub store: Store,
     ep: OnceLock<Endpoint>,
     inner: Mutex<Inner>,
-}
-
-/// Identifies exactly what the person agreed to. Any change makes a new key.
-pub fn approval_key(project: &str, name: &str, task: &Task) -> String {
-    let raw = serde_json::to_vec(&(project, name, task)).unwrap_or_default();
-    data_encoding::HEXLOWER.encode(&Sha256::digest(raw))
 }
 
 fn new_id() -> String {
@@ -116,29 +126,71 @@ pub fn stage(w: &Work, jobs: &BTreeMap<String, Job>) -> Stage {
 }
 
 impl Hub {
-    pub fn open(home: &Home, id: String, name: String) -> Result<Arc<Hub>> {
+    pub fn open(home: &Home, key: &SecretKey, name: String) -> Result<Arc<Hub>> {
         let mut saved: Saved = read_json(&home.path("host.json"))?.unwrap_or_default();
-        saved.devices.entry(id.clone()).or_insert_with(|| Device {
-            id: id.clone(),
-            name: name.clone(),
-            os: std::env::consts::OS.into(),
-            owner: true,
-            submit: true,
-            paired: now(),
-        });
+        let id = key.public().to_string();
+        if saved.rules.is_empty() {
+            saved.rules.push(Rules::found(key, &clean_name(&name), std::env::consts::OS)?);
+        }
+        let rules = Rules::read(&saved.rules).context("host.json")?;
+        ensure!(rules.host == id, "host.json belongs to another machine's key");
         std::fs::create_dir_all(home.path("jobs"))?;
-        Ok(Arc::new(Hub {
+        let hub = Hub {
             id,
             name,
             store: Store::at(home.path("files"))?,
             home: home.clone(),
             ep: OnceLock::new(),
-            inner: Mutex::new(Inner { saved, seen: HashMap::new(), conns: HashMap::new(), pairing: Pairing::default() }),
-        }))
+            inner: Mutex::new(Inner {
+                saved,
+                rules,
+                strangers: (0, 0),
+                heard: HashMap::new(),
+                since: now(),
+                seen: HashMap::new(),
+                conns: HashMap::new(),
+                pairing: Pairing::default(),
+            }),
+        };
+        {
+            let mut inner = hub.lock();
+            // Jobs from before orders were signed cannot be run by anyone.
+            for j in inner.saved.jobs.values_mut().filter(|j| !j.state.done() && !hub.job_file(&j.id, "order").exists()) {
+                (j.state, j.finished) = (State::Cancelled, now());
+                j.error = t!("更新之后要重新送一次", "send it again after the update");
+            }
+            hub.save(&inner);
+        }
+        Ok(Arc::new(hub))
+    }
+
+    /// For the host's own use, which need not ask over the network.
+    pub fn rules(&self) -> Rules {
+        self.lock().rules.clone()
     }
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    // ---- What someone who has broken into the host could do, for the tests ----
+
+    #[cfg(test)]
+    pub fn hand_out(&self, like: &str, id: &str) {
+        let mut inner = self.lock();
+        let j = Job { id: id.into(), state: State::Running, delivered: false, ..inner.saved.jobs[like].clone() };
+        inner.saved.jobs.insert(id.into(), j);
+    }
+    #[cfg(test)]
+    pub fn hand_out_to(&self, like: &str, id: &str, machine: &str) {
+        self.hand_out(like, id);
+        self.lock().saved.jobs.get_mut(id).unwrap().machine = machine.into();
+    }
+    #[cfg(test)]
+    pub fn forget_last_rule(&self) {
+        let mut inner = self.lock();
+        inner.saved.rules.pop();
+        inner.rules = Rules::read(&inner.saved.rules).unwrap();
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -167,6 +219,21 @@ impl Hub {
         }
     }
 
+    /// Strangers can knock as often as they like, but not fill the disk.
+    fn audit_stranger(&self, id: &str, action: &str, detail: String) {
+        let minute = now() / 60;
+        let mut inner = self.lock();
+        if inner.strangers.0 != minute {
+            inner.strangers = (minute, 0);
+        }
+        inner.strangers.1 += 1;
+        let n = inner.strangers.1;
+        drop(inner);
+        if n <= 5 {
+            self.audit(&short(id), action, detail);
+        }
+    }
+
     // ---- Network side ----
 
     /// Accepts machines until the endpoint closes.
@@ -189,15 +256,15 @@ impl Hub {
         if conn.alpn() == ALPN_PAIR {
             // Keeps its slot, so waiting strangers are limited too.
             if let Err(e) = self.pair(&id, &conn).await {
-                self.audit(&short(&id), "pair_refused", e.to_string());
+                self.audit_stranger(&id, "pair_refused", e.to_string());
                 conn.close(403u32.into(), b"refused");
             }
             return;
         }
         // The key was proven in the handshake. If it is not on the list, not a
         // single request is read.
-        if !self.lock().saved.devices.contains_key(&id) {
-            self.audit(&short(&id), "refused", t!("没配对的电脑想连线", "an unpaired machine tried to connect"));
+        if !self.lock().rules.members.contains_key(&id) {
+            self.audit_stranger(&id, "refused", t!("没配对的电脑想连线", "an unpaired machine tried to connect"));
             conn.close(403u32.into(), b"not paired");
             return;
         }
@@ -215,35 +282,59 @@ impl Hub {
     }
 
     async fn pair(&self, id: &str, conn: &Connection) -> Result<()> {
-        let (mut tx, mut rx) = tokio::time::timeout(Duration::from_secs(20), conn.accept_bi()).await??;
-        let req: PairRequest = tokio::time::timeout(Duration::from_secs(20), read_msg(&mut rx)).await??;
-        let (answer, waiting) = oneshot::channel();
+        // With no code open, a stranger is not even listened to.
         {
             let mut inner = self.lock();
-            let hash: [u8; 32] = Sha256::digest(req.secret.as_bytes()).into();
-            let time = now();
-            inner.pairing.codes.retain(|(_, until)| *until > time);
-            // Comparing hashes leaks nothing useful about the secret's own bytes.
-            let Some(at) = inner.pairing.codes.iter().position(|(h, _)| *h == hash) else {
-                bail!("unknown or expired code");
-            };
+            inner.pairing.codes.retain(|(_, until)| *until > now());
+            ensure!(!inner.pairing.codes.is_empty(), "no code is open");
+        }
+        let (mut tx, mut rx) = tokio::time::timeout(Duration::from_secs(20), conn.accept_bi()).await??;
+        let req: PairRequest = tokio::time::timeout(Duration::from_secs(20), read_msg(&mut rx)).await??;
+        let commit: String = req.commit.chars().take(64).collect();
+        let (send_nonce, nonce) = oneshot::channel();
+        let (send_answer, answer) = oneshot::channel();
+        {
+            let mut inner = self.lock();
+            let at = inner.pairing.codes.iter().position(|(g, until)| *g == req.gate && *until > now()).context("unknown or expired code")?;
             // Works once, whatever the person answers.
             inner.pairing.codes.remove(at);
-            let pending =
-                PendingPair { id: id.into(), name: clean_name(&req.name), os: clean_name(&req.os), check: net::check_number(&req.secret, &self.id, id) };
-            inner.pairing.pending.insert(id.into(), (pending, answer));
+            let info = PendingPair {
+                id: id.into(),
+                name: clean_name(&req.name),
+                os: clean_name(&req.os),
+                gate: req.gate,
+                commit: commit.clone(),
+                reveal: String::new(),
+            };
+            // A second try by the same machine takes the place of its first one.
+            inner.pairing.pending.insert(id.into(), Joining { info, nonce: Some(send_nonce), answer: Some(send_answer) });
         }
+        let talk = async {
+            let nonce = tokio::time::timeout(Duration::from_secs(50), nonce).await??;
+            write_msg(&mut tx, &Reply::PairNonce { nonce }).await?;
+            let reveal: String = tokio::time::timeout(Duration::from_secs(20), read_msg(&mut rx)).await??;
+            ensure!(reveal.len() == 64, "bad reveal");
+            if let Some(j) = self.lock().pairing.pending.get_mut(id).filter(|j| j.info.commit == commit) {
+                j.info.reveal = reveal;
+            }
+            anyhow::Ok(tokio::time::timeout(Duration::from_secs(CODE_LIFETIME), answer).await??)
+        };
         let yes = tokio::select! {
-            r = tokio::time::timeout(Duration::from_secs(CODE_LIFETIME), waiting) => r.ok().and_then(|r| r.ok()).flatten(),
-            _ = conn.closed() => None,
+            r = talk => r.unwrap_or(false),
+            _ = conn.closed() => false,
         };
-        let taken = self.lock().pairing.pending.remove(id);
-        let info = taken.map(|(p, _)| p);
-        let reply = match yes {
-            Some(_) => Reply::Paired { host_name: self.name.clone() },
-            None => Reply::Error { message: t!("主机没有同意这台电脑加入", "the host did not let this machine join") },
+        let rules = {
+            let mut inner = self.lock();
+            if inner.pairing.pending.get(id).is_some_and(|j| j.info.commit == commit) {
+                inner.pairing.pending.remove(id);
+            }
+            inner.saved.rules.clone()
         };
-        drop(info);
+        let reply = if yes {
+            Reply::Paired { host_name: self.name.clone(), rules }
+        } else {
+            Reply::Error { message: t!("主机没有同意这台电脑加入", "the host did not let this machine join") }
+        };
         write_msg(&mut tx, &reply).await?;
         tx.finish()?;
         let _ = tokio::time::timeout(Duration::from_secs(10), conn.closed()).await;
@@ -286,38 +377,131 @@ impl Hub {
     }
 
     /// Who may ask for what. Everything not named here is open to any paired machine.
+    ///
+    /// This keeps honest machines in order. What a machine runs does not rest on
+    /// it: each checks the signatures itself.
     fn may(&self, who: &str, req: &Request) -> Result<()> {
         let inner = self.lock();
-        let device = inner.saved.devices.get(who).with_context(net::not_paired)?;
+        let device = inner.rules.members.get(who).with_context(net::not_paired)?;
+        let sends = inner.rules.may_send(who);
+        let jobs = &inner.saved.jobs;
+        let own = |id: &str| jobs.get(id).is_some_and(|j| j.machine == who || j.submitter == who);
+        let only_works = || t!("这台电脑只干活，不能派工作，也看不到别台的工作", "this machine only does work; it may not send any or see that of others");
         match req {
-            Request::PairOpen
+            Request::Change { .. }
+            | Request::PairOpen { .. }
             | Request::PairPending
-            | Request::PairAnswer { .. }
-            | Request::Devices
-            | Request::RemoveDevice { .. }
-            | Request::SetDevice { .. }
+            | Request::PairNonce { .. }
+            | Request::PairRefuse { .. }
             | Request::Approvals
-            | Request::Approve { .. }
-            | Request::Unapprove { .. }
+            | Request::Dismiss { .. }
             | Request::StopAll
             | Request::Resume
             | Request::Audit { .. } => {
-                ensure!(device.owner, t!("只有主机或管理装置能做这件事", "only the host or an owner device may do this"));
+                ensure!(device.owner, t!("只有管理装置能做这件事", "only an owner device may do this"));
             }
             Request::Submit(_) | Request::StartWork { .. } | Request::Retry { .. } | Request::Keep { .. } => {
-                ensure!(device.submit, t!("这台电脑只干活，不能派工作", "this machine only does work; it may not send any"));
+                ensure!(sends, only_works());
+            }
+            Request::Log { id, .. } | Request::Outputs { id } | Request::GetOutputs { id, .. } => ensure!(sends || own(id), only_works()),
+            Request::Cancel { id } => {
+                ensure!(sends || own(id) || inner.saved.works.get(id).is_some_and(|w| w.jobs.iter().any(|j| own(j))), only_works());
+            }
+            Request::PutBlobs | Request::MissingBlobs { .. } => {
+                // A machine that only works has files to hand in for jobs of its own.
+                let recent = |j: &&Job| j.machine == who && (!j.state.done() || now() - j.finished < GIVE_UP_AFTER * 2);
+                ensure!(sends || jobs.values().any(|j| recent(&j)), only_works());
             }
             Request::Source { id } | Request::GetSource { id, .. } | Request::Progress { id, .. } | Request::Finish { id, .. } => {
-                let job = inner.saved.jobs.get(id).context("no such job")?;
+                let job = jobs.get(id).context("no such job")?;
                 ensure!(job.machine == who, "that job belongs to another machine");
             }
             Request::Merged { id, .. } | Request::Note { id, .. } => {
                 let work = inner.saved.works.get(id).context("no such work")?;
                 ensure!(work.submitter == who, "that work was started on another machine");
             }
-            _ => {}
+            Request::Hello | Request::Overview | Request::Sync { .. } | Request::Rules { .. } => {}
         }
         Ok(())
+    }
+
+    /// The signed order of a job, and which step it is.
+    fn order(&self, inner: &Inner, id: &str) -> Result<(Signed, usize)> {
+        let index = inner.saved.jobs.get(id).context("no such job")?.index;
+        Ok((read_json(&self.job_file(id, "order"))?.context("this job has no order")?, index))
+    }
+
+    fn result(&self, id: &str) -> Result<Signed> {
+        read_json(&self.job_file(id, "result"))?.context("this job has no result")
+    }
+
+    /// A rule that an owner device has signed takes effect.
+    fn change(&self, inner: &mut Inner, who: &str, who_name: &str, rule: Signed) -> Result<Reply> {
+        ensure!(rule.by == who, "that rule is signed by another machine");
+        let r: Rule = rule.open()?;
+        if r.seq != inner.rules.seq + 1 || r.prev != inner.rules.head {
+            return Ok(Reply::Behind);
+        }
+        let before = inner.rules.clone();
+        let change = inner.rules.add(&rule)?;
+        inner.saved.rules.push(rule);
+        // Others never go back to an older list, so it must not be lost here.
+        if let Err(e) = write_json(&self.home.path("host.json"), &inner.saved) {
+            inner.saved.rules.pop();
+            inner.rules = before;
+            return Err(e);
+        }
+        match change {
+            Change::Start { .. } => {}
+            Change::Device { device: d } => {
+                let what = format!("{} {} owner={} submit={}", d.name, short(&d.id), d.owner, d.submit);
+                self.audit(who_name, if before.members.contains_key(&d.id) { "set_device" } else { "paired" }, what);
+                if let Some(tell) = inner.pairing.pending.get_mut(&d.id).and_then(|j| j.answer.take()) {
+                    let _ = tell.send(true);
+                }
+            }
+            Change::Remove { id } => {
+                self.audit(who_name, "removed", format!("{} {}", before.members.get(&id).map_or("", |d| &d.name), short(&id)));
+                for c in inner.conns.remove(&id).unwrap_or_default() {
+                    c.close(403u32.into(), b"removed");
+                }
+                inner.seen.remove(&id);
+                inner.heard.remove(&id);
+                for j in inner.saved.jobs.values_mut().filter(|j| j.machine == id && j.state.active()) {
+                    interrupt(j, t!("那台电脑已被移除", "that machine was removed"));
+                }
+                self.fail_followers(inner);
+            }
+            Change::Approve { key, project, name } => {
+                self.audit(who_name, "approve", format!("{project}/{name} {}", short(&key)));
+                for j in inner.saved.jobs.values_mut().filter(|j| j.approval == key && j.state == State::NeedsApproval) {
+                    j.state = State::Queued;
+                    j.reason.clear();
+                }
+            }
+            Change::Unapprove { key } => {
+                self.audit(who_name, "unapprove", short(&key));
+                inner.saved.approvals.remove(&key);
+                self.refuse(inner, &key);
+                // What is running stops, too.
+                let running: Vec<String> = inner.saved.jobs.values().filter(|j| j.approval == key && j.state.active()).map(|j| j.id.clone()).collect();
+                for id in running {
+                    self.cancel(inner, &id);
+                }
+            }
+        }
+        self.schedule(inner);
+        self.save(inner);
+        Ok(Reply::Ok)
+    }
+
+    /// Jobs of a task that the person does not want do not run.
+    fn refuse(&self, inner: &mut Inner, key: &str) {
+        for j in inner.saved.jobs.values_mut().filter(|j| j.approval == key && matches!(j.state, State::Queued | State::NeedsApproval)) {
+            (j.state, j.finished) = (State::Cancelled, now());
+            j.error = t!("这个任务没有获得核准", "this task was not approved");
+        }
+        self.fail_followers(inner);
     }
 
     fn files(&self, id: &str, what: &str) -> Result<(Vec<FileRef>, Vec<String>)> {
@@ -325,7 +509,7 @@ impl Hub {
     }
 
     fn check_wanted(&self, id: &str, what: &str, hashes: &[String]) -> Result<()> {
-        ensure!(!id.contains(['/', '\\', '.']), "bad id");
+        ensure!(valid_id(id), "bad id");
         let (files, _) = self.files(id, what)?;
         let have: HashSet<&str> = files.iter().map(|f| f.hash.as_str()).collect();
         ensure!(hashes.iter().all(|h| have.contains(h.as_str())), "that file is not part of the job");
@@ -334,7 +518,7 @@ impl Hub {
 
     fn answer(&self, who: &str, req: Request) -> Result<Reply> {
         let mut inner = self.lock();
-        let who_name = inner.saved.devices.get(who).map(|d| d.name.clone()).unwrap_or_default();
+        let who_name = inner.rules.members.get(who).map(|d| d.name.clone()).unwrap_or_default();
         let reply = match req {
             Request::Hello => Reply::Hello {
                 host_name: self.name.clone(),
@@ -347,6 +531,7 @@ impl Hub {
             }
 
             Request::StartWork { title, project, branch } => {
+                ensure!(title.len() + project.len() + branch.len() <= 4000, "too much at once");
                 let id = new_id();
                 self.audit(&who_name, "start_work", format!("{id} {project}: {title}"));
                 let work = Work { branch, ..blank_work(&id, title, project, who, &who_name) };
@@ -378,6 +563,11 @@ impl Hub {
             }
             Request::Retry { id } => {
                 let work = inner.saved.works.get(&id).with_context(|| t!("找不到 {}", "cannot find {}", id))?.clone();
+                if let Some(j) = work.jobs.first() {
+                    // Say so here rather than let every machine turn it down.
+                    let (order, _) = self.order(&inner, j)?;
+                    inner.rules.check_order(&order, Some(now()))?;
+                }
                 let mut first = true;
                 for j in &work.jobs {
                     let Some(job) = inner.saved.jobs.get_mut(j) else { continue };
@@ -386,11 +576,15 @@ impl Hub {
                         continue;
                     }
                     reset(job);
-                    let _ = std::fs::remove_file(self.job_file(j, "log"));
-                    let _ = std::fs::remove_file(self.job_file(j, "outputs"));
+                    for what in ["log", "outputs", "result"] {
+                        let _ = std::fs::remove_file(self.job_file(j, what));
+                    }
                     if std::mem::take(&mut first) {
                         self.make_ready(&mut inner, j)?;
                     }
+                }
+                if let Some(w) = inner.saved.works.get_mut(&id) {
+                    w.dropped = false;
                 }
                 self.audit(&who_name, "retry", id);
                 self.schedule(&mut inner);
@@ -422,9 +616,8 @@ impl Hub {
                 return Ok(Reply::Log { next: offset + text.len() as u64, text: String::from_utf8_lossy(&text).into_owned() });
             }
             Request::Outputs { id } => {
-                ensure!(inner.saved.jobs.contains_key(&id), "no such job");
-                let (files, deleted) = self.files(&id, "outputs")?;
-                Reply::Files { files, deleted }
+                let (order, index) = self.order(&inner, &id)?;
+                Reply::Outcome { order, index, outcome: self.result(&id)? }
             }
             Request::Merged { id, commit } => {
                 self.audit(&who_name, "merged", format!("{id} {commit}"));
@@ -436,6 +629,7 @@ impl Hub {
                 Reply::Ok
             }
             Request::Note { id, note } => {
+                let note: String = note.chars().take(4000).collect();
                 if let Some(w) = inner.saved.works.get_mut(&id) {
                     w.note = note;
                 }
@@ -443,91 +637,73 @@ impl Hub {
                 Reply::Ok
             }
 
-            Request::Sync { resources, active } => Reply::Sync(self.sync(&mut inner, who, *resources, active)),
+            Request::Sync { resources, active, heard } => {
+                // Everyone is shown this, so one machine must not make it too long to send.
+                ensure!(serde_json::to_vec(&resources)?.len() <= 256 * 1024 && active.len() <= 1000, "too much at once");
+                if heard.by == who && heard.body.len() < 1000 {
+                    inner.heard.insert(who.into(), heard);
+                }
+                Reply::Sync(self.sync(&mut inner, who, *resources, active))
+            }
             Request::Source { id } => {
-                let (files, deleted) = self.files(&id, "source")?;
-                Reply::Files { files, deleted }
+                // The steps before it, from the first on.
+                let mut before: Vec<String> = vec![];
+                let mut at = inner.saved.jobs.get(&id).and_then(|j| j.after.clone());
+                while let Some(a) = at.filter(|_| before.len() < 20) {
+                    at = inner.saved.jobs.get(&a).and_then(|j| j.after.clone());
+                    before.insert(0, a);
+                }
+                let (files, _) = self.files(before.first().unwrap_or(&id), "source")?;
+                Reply::Source { files, results: before.iter().map(|b| self.result(b)).collect::<Result<_>>()? }
             }
             Request::Progress { id, progress } => {
                 self.progress(&mut inner, &id, progress)?;
                 Reply::Ok
             }
-            Request::Finish { id, finish } => {
-                self.finish(&mut inner, &id, finish)?;
+            Request::Finish { id, finish, outcome } => {
+                self.finish(&mut inner, who, &id, finish, outcome)?;
                 self.schedule(&mut inner);
                 self.save(&inner);
                 Reply::Ok
             }
 
-            Request::PairOpen => {
-                let secret = data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>());
-                let host = self.ep.get().map(net::addr_of).context(t!("网络还没准备好", "the network is not ready yet"))?;
-                let expires = now() + CODE_LIFETIME;
-                inner.pairing.codes.push((Sha256::digest(secret.as_bytes()).into(), expires));
+            Request::Rules { after } => {
+                let from = usize::try_from(after)?.saturating_add(1).min(inner.saved.rules.len());
+                Reply::Rules { rules: inner.saved.rules[from..].iter().take(2000).cloned().collect(), seq: inner.rules.seq }
+            }
+            Request::Change { rule } => self.change(&mut inner, who, &who_name, rule)?,
+            Request::PairOpen { gate } => {
+                ensure!(gate.len() == 64, "bad gate");
+                inner.pairing.codes.retain(|(_, until)| *until > now());
+                ensure!(inner.pairing.codes.len() < 20, "too many codes are open");
+                inner.pairing.codes.push((gate, now() + CODE_LIFETIME));
                 self.audit(&who_name, "pair_code", "");
-                Reply::PairCode { code: Code { host, secret }.encode()?, expires }
-            }
-            Request::PairPending => Reply::Pending { pending: inner.pairing.pending.values().map(|(p, _)| p.clone()).collect() },
-            Request::PairAnswer { id, yes, owner } => {
-                let (p, tell) = inner.pairing.pending.remove(&id).context(t!("它已经没有在等了", "it is no longer waiting"))?;
-                self.audit(&who_name, if yes { "paired" } else { "pair_declined" }, format!("{} {}", p.name, short(&id)));
-                if yes {
-                    let taken: HashSet<String> = inner.saved.devices.values().filter(|d| d.id != id).map(|d| d.name.clone()).collect();
-                    let name = (1..).map(|n| if n == 1 { p.name.clone() } else { format!("{}-{n}", p.name) }).find(|n| !taken.contains(n)).unwrap_or_default();
-                    inner.saved.devices.insert(id.clone(), Device { id, name, os: p.os, owner, submit: true, paired: now() });
-                    self.save(&inner);
-                }
-                let _ = tell.send(yes.then_some(owner));
                 Reply::Ok
             }
-            Request::Devices => Reply::Devices { devices: inner.saved.devices.values().cloned().collect() },
-            Request::RemoveDevice { id } => {
-                // The host is always an owner and cannot be removed, so one owner is always left.
-                ensure!(id != self.id, t!("主机不能移除自己", "the host cannot remove itself"));
-                let d = inner.saved.devices.remove(&id).context("no such device")?;
-                self.audit(&who_name, "removed", format!("{} {}", d.name, short(&id)));
-                for c in inner.conns.remove(&id).unwrap_or_default() {
-                    c.close(403u32.into(), b"removed");
-                }
-                inner.seen.remove(&id);
-                for j in inner.saved.jobs.values_mut().filter(|j| j.machine == id && j.state.active()) {
-                    interrupt(j, t!("那台电脑已被移除", "that machine was removed"));
-                }
-                self.fail_followers(&mut inner);
-                self.schedule(&mut inner);
-                self.save(&inner);
+            Request::PairPending => Reply::Pending { pending: inner.pairing.pending.values().map(|j| j.info.clone()).collect() },
+            Request::PairNonce { id, nonce } => {
+                let j = inner.pairing.pending.get_mut(&id).with_context(gone)?;
+                let _ = j.nonce.take().context("already answered")?.send(nonce);
                 Reply::Ok
             }
-            Request::SetDevice { id, owner, submit } => {
-                ensure!(id != self.id, t!("主机一定是管理装置", "the host is always an owner device"));
-                let d = inner.saved.devices.get_mut(&id).context("no such device")?;
-                (d.owner, d.submit) = (owner, submit);
-                self.audit(&who_name, "set_device", format!("{} owner={owner} submit={submit}", short(&id)));
-                self.save(&inner);
-                Reply::Ok
-            }
-            Request::Approvals => Reply::Approvals { approvals: inner.saved.approvals.values().cloned().collect() },
-            Request::Approve { key } => {
-                let a = inner.saved.approvals.get_mut(&key).context("no such task")?;
-                a.approved = now();
-                self.audit(&who_name, "approve", format!("{}/{} {}", a.project, a.name, &key[..12]));
-                for j in inner.saved.jobs.values_mut().filter(|j| j.approval == key && j.state == State::NeedsApproval) {
-                    j.state = State::Queued;
-                    j.reason.clear();
+            Request::PairRefuse { id } => {
+                let mut j = inner.pairing.pending.remove(&id).with_context(gone)?;
+                self.audit(&who_name, "pair_declined", format!("{} {}", j.info.name, short(&id)));
+                // Dropping what is left ends the wait on the other side.
+                if let Some(tell) = j.answer.take() {
+                    let _ = tell.send(false);
                 }
-                self.schedule(&mut inner);
-                self.save(&inner);
                 Reply::Ok
             }
-            Request::Unapprove { key } => {
+            Request::Approvals => {
+                let when = |a: &Approval| inner.rules.approved.get(&a.key).map_or(0, |d| d.at.max(1));
+                Reply::Approvals { approvals: inner.saved.approvals.values().map(|a| Approval { approved: when(a), ..a.clone() }).collect() }
+            }
+            Request::Dismiss { key } => {
+                ensure!(!inner.rules.approved.contains_key(&key), "that task is approved");
                 let a = inner.saved.approvals.remove(&key).context("no such task")?;
-                self.audit(&who_name, "unapprove", format!("{}/{}", a.project, a.name));
-                for j in inner.saved.jobs.values_mut().filter(|j| j.approval == key && matches!(j.state, State::Queued | State::NeedsApproval)) {
-                    j.state = State::Cancelled;
-                    j.finished = now();
-                    j.error = t!("这个任务没有获得核准", "this task was not approved");
-                }
-                self.fail_followers(&mut inner);
+                self.audit(&who_name, "not_approved", format!("{}/{}", a.project, a.name));
+                self.refuse(&mut inner, &key);
                 self.save(&inner);
                 Reply::Ok
             }
@@ -561,14 +737,18 @@ impl Hub {
 
     fn submit(&self, inner: &mut Inner, who: &str, who_name: &str, s: Submit) -> Result<Reply> {
         ensure!(!inner.saved.stopped, t!("现在是“全部停止”，先按恢复", "everything is stopped; resume first"));
-        ensure!(!s.chain.is_empty() && s.chain.len() <= 20, "nothing to run");
+        ensure!(s.order.by == who, "that order is signed by another machine");
+        ensure!(s.order.body.len() <= 256 * 1024 && s.title.len() <= 1000, "too much at once");
+        let order = inner.rules.check_order(&s.order, Some(now()))?;
+        inner.rules.files_for(&s.order, &order, 0, s.files.clone(), &[])?;
         let missing = self.store.missing(s.files.iter().map(|f| f.hash.clone()));
         ensure!(missing.is_empty(), "{} files were not sent", missing.len());
         let probe = std::path::Path::new("/x");
         for f in &s.files {
             crate::blobs::safe_join(probe, &f.path)?;
         }
-        for c in &s.chain {
+        crate::project::check_name(&order.project)?;
+        for c in &order.chain {
             crate::project::check_task(&c.name, &c.task)?;
         }
 
@@ -582,30 +762,32 @@ impl Hub {
             }
             None => {
                 ensure!(s.work.is_empty(), "no such work");
-                Work { branch: s.branch.clone(), ..blank_work(&work_id, s.title.clone(), s.project.clone(), who, who_name) }
+                blank_work(&work_id, s.title.clone(), order.project.clone(), who, who_name)
             }
         };
 
         let mut ids: Vec<String> = vec![];
         let mut needs_approval = false;
-        for c in s.chain {
+        for (index, c) in order.chain.into_iter().enumerate() {
             let id = new_id();
-            let key = approval_key(&s.project, &c.name, &c.task);
-            let a = inner.saved.approvals.entry(key.clone()).or_insert_with(|| Approval {
+            let key = approval_key(&order.project, &c.name, &c.task);
+            inner.saved.approvals.entry(key.clone()).or_insert_with(|| Approval {
                 key: key.clone(),
-                project: s.project.clone(),
+                project: order.project.clone(),
                 name: c.name.clone(),
                 task: c.task.clone(),
                 approved: 0,
             });
-            needs_approval |= a.approved == 0;
-            let mut job = blank_job(&id, &work_id, &s.project, c.name, c.task, key, who);
+            needs_approval |= !inner.rules.approved.contains_key(&key);
+            let mut job = blank_job(&id, &work_id, &order.project, c.name, c.task, key, who);
+            job.index = index;
             job.after = ids.last().cloned();
             job.keep = s.keep && job.task.kind == Kind::VmTest;
             if job.task.kind == Kind::Develop {
-                job.instruction = s.instruction.clone();
+                job.instruction = order.instruction.clone();
             }
-            self.audit(who_name, "submit", format!("{id} {}/{}", s.project, job.name));
+            self.audit(who_name, "submit", format!("{id} {}/{}", order.project, job.name));
+            write_json(&self.job_file(&id, "order"), &s.order)?;
             inner.saved.jobs.insert(id.clone(), job);
             ids.push(id);
         }
@@ -613,7 +795,7 @@ impl Hub {
         inner
             .saved
             .works
-            .insert(work_id.clone(), Work { jobs: ids.clone(), dropped: false, tree: tree_hash(&s.files), full: s.full, note: String::new(), ..work });
+            .insert(work_id.clone(), Work { jobs: ids.clone(), dropped: false, tree: tree_hash(&s.files), full: order.full, note: String::new(), ..work });
         self.make_ready(inner, &ids[0])?;
         self.schedule(inner);
         self.save(inner);
@@ -624,11 +806,9 @@ impl Hub {
     fn make_ready(&self, inner: &mut Inner, id: &str) -> Result<()> {
         let job = inner.saved.jobs.get(id).context("no such job")?;
         if let Some(prev) = &job.after {
-            let (mut files, _) = self.files(prev, "source")?;
-            let (made, deleted) = self.files(prev, "outputs")?;
-            let gone: HashSet<&str> = deleted.iter().map(String::as_str).chain(made.iter().map(|f| f.path.as_str())).collect();
-            files.retain(|f| !gone.contains(f.path.as_str()));
-            files.extend(made);
+            let (files, _) = self.files(prev, "source")?;
+            let task = inner.saved.jobs.get(prev).context("no such job")?.task.clone();
+            let files = overlay(files, &self.result(prev)?.open()?, &task)?;
             if inner.saved.jobs.get(prev).is_some_and(|p| p.task.kind == Kind::Develop)
                 && let Some(w) = inner.saved.works.get_mut(&job.work)
             {
@@ -636,11 +816,10 @@ impl Hub {
             }
             write_json(&self.job_file(id, "source"), &(files, Vec::<String>::new()))?;
         }
-        let ok = inner.saved.approvals.get(&job.approval).is_some_and(|a| a.approved > 0);
+        let ok = inner.rules.approved.contains_key(&job.approval);
         if let Some(job) = inner.saved.jobs.get_mut(id) {
             job.state = if ok { State::Queued } else { State::NeedsApproval };
-            job.reason =
-                if ok { String::new() } else { t!("等你在主机或管理装置上核准", "waiting for your approval on the host or an owner device") };
+            job.reason = if ok { String::new() } else { t!("等你在管理装置上核准", "waiting for your approval on an owner device") };
         }
         Ok(())
     }
@@ -699,7 +878,7 @@ impl Hub {
         }
         self.fail_followers(inner);
         self.schedule(inner);
-        let mut out = SyncReply::default();
+        let mut out = SyncReply { rules: inner.rules.seq, ..Default::default() };
         for id in &active {
             match inner.saved.jobs.get(id) {
                 Some(j) if j.machine == who && j.state.active() => {
@@ -713,21 +892,14 @@ impl Hub {
             }
         }
         for j in inner.saved.jobs.values_mut().filter(|j| j.machine == who && j.state == State::Running && !j.delivered) {
+            let Ok(Some(order)) = read_json(&self.job_file(&j.id, "order")) else { continue };
             if j.cancelling {
                 j.state = State::Cancelled;
                 j.finished = now();
                 changed = true;
                 continue;
             }
-            out.start.push(Assignment {
-                id: j.id.clone(),
-                project: j.project.clone(),
-                name: j.name.clone(),
-                task: j.task.clone(),
-                vm: j.vm.clone(),
-                instruction: j.instruction.clone(),
-                keep: j.keep,
-            });
+            out.start.push(Assignment { id: j.id.clone(), order, index: j.index, vm: j.vm.clone(), keep: j.keep });
         }
         if changed || !out.start.is_empty() {
             self.save(inner);
@@ -736,6 +908,7 @@ impl Hub {
     }
 
     fn progress(&self, inner: &mut Inner, id: &str, p: Progress) -> Result<()> {
+        ensure!(p.log.len() <= 1024 * 1024 && p.step.len() <= 2000, "too much at once");
         let job = inner.saved.jobs.get_mut(id).context("no such job")?;
         if !job.state.active() {
             return Ok(());
@@ -761,18 +934,22 @@ impl Hub {
         Ok(())
     }
 
-    fn finish(&self, inner: &mut Inner, id: &str, f: Finish) -> Result<()> {
-        let missing = self.store.missing(f.outputs.iter().map(|o| o.hash.clone()));
+    fn finish(&self, inner: &mut Inner, who: &str, id: &str, f: Finish, signed: Signed) -> Result<()> {
+        ensure!(signed.by == who, "that result is signed by another machine");
+        let (order, index) = self.order(inner, id)?;
+        let done = inner.rules.check_result(&order, &order.open()?, index, &signed)?;
+        ensure!(done.ok == f.ok, "the result contradicts itself");
+        let cut = |s: String| s.chars().take(2000).collect::<String>();
+        let f = Finish { error: cut(f.error), summary: f.summary.into_iter().take(40).map(cut).collect(), ..f };
+        let missing = self.store.missing(done.outputs.iter().map(|o| o.hash.clone()));
         ensure!(missing.is_empty(), "{} output files were not sent", missing.len());
-        for o in &f.outputs {
-            crate::blobs::safe_join(std::path::Path::new("/x"), &o.path)?;
-        }
         let job = inner.saved.jobs.get_mut(id).context("no such job")?;
         // A result that comes after the job was given up is still a result.
         if !(job.state.active() || job.state == State::Interrupted) {
             return Ok(());
         }
-        write_json(&self.job_file(id, "outputs"), &(&f.outputs, &f.deleted))?;
+        write_json(&self.job_file(id, "outputs"), &(&done.outputs, &done.deleted))?;
+        write_json(&self.job_file(id, "result"), &signed)?;
         job.state = match (f.cancelled || job.cancelling, f.ok) {
             (true, _) => State::Cancelled,
             (_, true) => State::Succeeded,
@@ -782,7 +959,7 @@ impl Hub {
         (job.lost, job.cancelling, job.mem_mb) = (false, false, 0);
         (job.exit_code, job.error, job.summary) = (f.exit_code, f.error, f.summary);
         job.peak_mb = job.peak_mb.max(f.peak_mb);
-        job.outputs = f.outputs.len();
+        job.outputs = done.outputs.len();
         let (state, name) = (job.state, format!("{}/{}", job.project, job.name));
         if state == State::Succeeded && matches!(job.task.kind, Kind::Build | Kind::Test) && job.peak_mb > 0 {
             let list = inner.saved.peaks.entry(name).or_default();
@@ -827,10 +1004,10 @@ impl Hub {
             let loads = loads(&inner.saved);
             let empty = Vec::new();
             let machines: Vec<ledger::Machine> = inner
-                .saved
-                .devices
+                .rules
+                .members
                 .values()
-                .filter(|d| !set_aside.contains(&d.id))
+                .filter(|d| d.work && !set_aside.contains(&d.id))
                 .filter_map(|d| {
                     let seen = inner.seen.get(&d.id)?;
                     Some(ledger::Machine {
@@ -855,7 +1032,7 @@ impl Hub {
                     set_aside.insert(m.id.to_string());
                 }
             }
-            let name = |id: &str| inner.saved.devices.get(id).map(|d| d.name.clone()).unwrap_or_default();
+            let name = |id: &str| inner.rules.members.get(id).map(|d| d.name.clone()).unwrap_or_default();
             let placed = choice.map(|p| (name(&p.machine), p));
             let Some(job) = inner.saved.jobs.get_mut(&id) else { continue };
             match placed {
@@ -887,9 +1064,11 @@ impl Hub {
         let mut inner = self.lock();
         let time = now();
         let mut changed = false;
+        let since = inner.since;
         let last: HashMap<String, u64> = inner.seen.iter().map(|(k, s)| (k.clone(), s.at)).collect();
         for j in inner.saved.jobs.values_mut().filter(|j| j.state.active()) {
-            let quiet = time.saturating_sub(last.get(&j.machine).copied().unwrap_or(j.started));
+            // After a restart of the host, give each machine the time to come back.
+            let quiet = time.saturating_sub(last.get(&j.machine).copied().unwrap_or(j.started).max(since));
             if quiet > OFFLINE_AFTER {
                 j.lost = true;
             }
@@ -917,7 +1096,7 @@ impl Hub {
             inner.saved.jobs.values().filter(|j| j.state.done() && time.saturating_sub(j.finished) > KEEP_JOBS).map(|j| j.id.clone()).collect();
         for id in &old {
             inner.saved.jobs.remove(id);
-            for what in ["source", "outputs", "log"] {
+            for what in ["source", "outputs", "log", "order", "result"] {
                 let _ = std::fs::remove_file(self.job_file(id, what));
             }
         }
@@ -935,8 +1114,8 @@ impl Hub {
         let loads = loads(&inner.saved);
         let empty = Vec::new();
         let machines = inner
-            .saved
-            .devices
+            .rules
+            .members
             .values()
             .map(|d| {
                 let seen = inner.seen.get(&d.id);
@@ -956,16 +1135,32 @@ impl Hub {
                 }
             })
             .collect();
-        let mut works: Vec<Work> = inner.saved.works.values().cloned().collect();
+        // A machine that only works sees its own jobs and nothing of the others.
+        let sees = |j: &Job| inner.rules.may_send(who) || j.machine == who || j.submitter == who;
+        let mut works: Vec<Work> = inner
+            .saved
+            .works
+            .values()
+            .filter(|w| inner.rules.may_send(who) || w.submitter == who || w.jobs.iter().filter_map(|j| inner.saved.jobs.get(j)).any(sees))
+            .cloned()
+            .collect();
         for w in &mut works {
             w.stage = Some(stage(w, &inner.saved.jobs));
         }
         works.sort_by_key(|w| std::cmp::Reverse(w.created));
         works.truncate(200);
         let shown: HashSet<&String> = works.iter().flat_map(|w| &w.jobs).collect();
-        let jobs = inner.saved.jobs.values().filter(|j| shown.contains(&j.id)).cloned().collect();
-        let owner = inner.saved.devices.get(who).is_some_and(|d| d.owner);
-        Overview { host_name: self.name.clone(), stopped: inner.saved.stopped, machines, works, jobs, owner }
+        let jobs = inner.saved.jobs.values().filter(|j| shown.contains(&j.id) && sees(j)).map(|j| Job { instruction: String::new(), ..j.clone() }).collect();
+        Overview {
+            host_name: self.name.clone(),
+            stopped: inner.saved.stopped,
+            machines,
+            works,
+            jobs,
+            owner: inner.rules.owner(who),
+            rules: inner.rules.seq,
+            heard: inner.heard.values().cloned().collect(),
+        }
     }
 }
 
@@ -1012,6 +1207,7 @@ fn reset(j: &mut Job) {
         after: j.after.take(),
         instruction: std::mem::take(&mut j.instruction),
         keep: j.keep,
+        index: j.index,
         ..blank_job(&j.id, &j.work, &j.project, j.name.clone(), j.task.clone(), j.approval.clone(), &j.submitter)
     };
 }
@@ -1044,6 +1240,7 @@ fn blank_job(id: &str, work: &str, project: &str, name: String, task: Task, appr
         task,
         approval,
         submitter: submitter.into(),
+        index: 0,
         after: None,
         instruction: String::new(),
         state: State::Waiting,
@@ -1075,12 +1272,16 @@ fn blank_job(id: &str, work: &str, project: &str, name: String, task: Task, appr
     }
 }
 
+fn gone() -> String {
+    t!("它已经没有在等了", "it is no longer waiting")
+}
+
 fn short(id: &str) -> String {
     id.chars().take(10).collect()
 }
 
 /// Names come from the other machine and are shown to the person, so keep them short and plain.
-fn clean_name(s: &str) -> String {
+pub fn clean_name(s: &str) -> String {
     let s: String = s.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).take(40).collect();
     if s.trim().is_empty() { "computer".into() } else { s.trim().into() }
 }

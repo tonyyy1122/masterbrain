@@ -52,6 +52,24 @@ fn same_content(a: &Path, b: &Path) -> bool {
     size(a).is_some() && size(a) == size(b) && std::fs::read(a).ok() == std::fs::read(b).ok()
 }
 
+/// Opens the page. Its address holds a key, and on a Mac or Linux everyone signed
+/// in to the computer can read command lines, so it is not put on one.
+pub fn open_page(home: &Home, url: &str) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("osascript").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn()?;
+        // The address is our own: digits, letters and a few signs, none of them a quote.
+        c.stdin.take().context("no input")?.write_all(format!("open location \"{url}\"\n").as_bytes())?;
+        ensure!(c.wait()?.success(), "osascript could not open the page");
+    } else if cfg!(windows) {
+        open(url);
+    } else {
+        let file = home.path("open.html");
+        crate::config::write_private(&file, format!("<!doctype html><meta http-equiv=\"refresh\" content=\"0;url={url}\">").as_bytes())?;
+        open(&file.to_string_lossy());
+    }
+    Ok(())
+}
+
 /// Opens a web address or a file the way a double-click would.
 pub fn open(what: &str) {
     let _ = if cfg!(windows) {

@@ -4,7 +4,7 @@
 
 Your laptop is out of memory. Your other computers aren't. masterbrain sends builds and VMware tests to your own other computers, choosing one by free memory and CPU, and shows you how each is going. Ask for it in Claude Desktop or Claude Code.
 
-> This is the first trial version (0.1). Its automatic tests have run on Linux. It has not yet been used from end to end on real Windows, Mac and VMware machines, so try it on something unimportant first.
+> This is a trial version (0.2). Its automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware, so try it on something unimportant first. After 0.1, computers have to be paired again; see the [installation guide](docs/install.en.md#updating-from-01).
 
 ## What it does
 
@@ -22,9 +22,10 @@ See the [installation guide](docs/install.en.md).
 ## Security
 
 - Every computer has its own key. One that was never paired does not get a single request read.
-- A pairing code works once, for 10 minutes, and someone has to compare a number and agree on the host or an owner device.
+- A pairing code works once, for 10 minutes, and you compare a number and agree on both computers.
 - Traffic is encrypted from end to end. A relay learns which two computers talk and how much, not what.
 - Nothing runs arbitrary commands. You approve each task's exact commands before its first run, and again after any change.
+- Approvals are signed by your owner devices, and each computer checks that itself before it does anything.
 - What a computer may do is ticked on that computer, and everything starts off.
 - `.env` files, keys, certificates and database backups are not sent, and passwords in output are blanked.
 - The page opens on the computer itself only; other web pages and people on the network cannot reach it.

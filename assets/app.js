@@ -1,10 +1,15 @@
 "use strict";
 // Text from machines and build tools is only ever put in as text, never as HTML.
 
-let key = location.hash.slice(1) || sessionStorage.getItem("key") || "";
-if (location.hash) {
-  sessionStorage.setItem("key", key);
-  history.replaceState(null, "", "/");
+let key = sessionStorage.getItem("key") || "";
+// The address holds a ticket that works once. The key itself is never in it.
+let ticket = location.hash.slice(1);
+if (ticket) history.replaceState(null, "", "/");
+async function enter() {
+  const body = JSON.stringify({ ticket });
+  ticket = "";
+  const r = await fetch("/enter", { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch(() => null);
+  if (r?.ok) sessionStorage.setItem("key", (key = (await r.json()).key));
 }
 let S = null;
 let zh = true;
@@ -124,7 +129,7 @@ function setup() {
   if (S.role !== "new") return null;
   const name = el("input", { type: "text", value: S.name });
   const name2 = el("input", { type: "text", value: S.name });
-  const code = el("textarea", { placeholder: "MB1-..." });
+  const code = el("textarea", { placeholder: "MB2-..." });
   const wait = el("div");
   return [
     el("h2", {}, T("这台电脑要当什么？", "What is this computer for?")),
@@ -136,15 +141,30 @@ function setup() {
         button(T("设为主机", "Make it the host"), () => ask("setup_host", { name: name.value, relay: "" }), "main")),
       el("div", { class: "card" },
         el("h3", {}, T("加入主机", "Join a host")),
-        p(T("在主机或管理装置的页面按“加一台电脑”，把配对码贴到这里。不同网络也可以。", "Press “Add a computer” on the host’s or an owner device’s page and paste the code here. It also works from another network.")),
+        p(T("在管理装置（一开始就是主机）的页面按“加一台电脑”，把配对码贴到这里。不同网络也可以。", "Press “Add a computer” on the page of an owner device (at first, the host) and paste the code here. It also works from another network.")),
         el("label", {}, T("电脑名称", "Computer name"), name2),
         el("label", {}, T("配对码", "Pairing code"), code),
         button(T("加入", "Join"), async () => {
-          const { check } = await ask("join_check", { code: code.value });
           $("setup").dataset.busy = "1";
-          wait.replaceChildren(p(T("核对码", "Check number")), el("div", { class: "number" }, check), p(T("到主机或管理装置上，确认显示的是同一个数字，再按同意。", "On the host or an owner device, see that the same number is shown, then agree there.")));
+          wait.replaceChildren(p(T("正在连主机…", "Reaching the host…")));
+          const joined = ask("join", { code: code.value, name: name2.value, relay: "" });
+          let over = false;
+          joined.catch(() => {}).then(() => (over = true));
+          (async () => {
+            let j;
+            while (!over && !(j = (await ask("state").catch(() => null))?.joining)) await new Promise((r) => setTimeout(r, 500));
+            if (over || !j) return;
+            const same = button(T("数字一样", "Same number"), async () => {
+              await ask("join_confirm", { yes: true });
+              wait.replaceChildren(el("div", { class: "number" }, j.check), p(T("好，等产生配对码的那台电脑也按同意。", "Good. Now agree on the computer that made the code, too.")));
+            }, "main");
+            const differs = button(T("不一样，停止", "Different, stop"), () => ask("join_confirm", { yes: false }), "danger");
+            wait.replaceChildren(p(T("核对码", "Check number")), el("div", { class: "number" }, j.check),
+              p(T("看产生配对码的那台电脑，显示的要是同一个数字。两边都要按。", "Look at the computer that made the code. It has to show the same number. Confirm on both.")),
+              el("div", { class: "row" }, same, differs));
+          })();
           try {
-            const r = await ask("join", { code: code.value, name: name2.value, relay: "" });
+            const r = await joined;
             return T(`已加入 ${r.host}。接着在下面选这台电脑可以做什么。`, `Joined ${r.host}. Next, choose below what this computer may do.`);
           } finally {
             delete $("setup").dataset.busy;
@@ -176,10 +196,10 @@ function pending() {
       el("div", { class: "number" }, d.check),
       p(T("新电脑上显示的是同一个数字才按同意。不是你自己在加电脑，就按拒绝。", "Agree only if the new computer shows the same number. If you are not adding a computer yourself, refuse.")),
       el("div", { class: "row" },
-        button(T("数字一样，同意", "Same number, agree"), () => host("pair_answer", { id: d.id, yes: true, owner: false }), "main"),
-        button(T("同意，并当管理装置", "Agree, as an owner device"), () => host("pair_answer", { id: d.id, yes: true, owner: true })),
-        button(T("拒绝", "Refuse"), () => host("pair_answer", { id: d.id, yes: false, owner: false }), "danger")),
-      dim(T("管理装置可以加电脑、移除电脑和核准任务，适合你随身的笔电。", "An owner device may add and remove computers and approve tasks; it suits the laptop you carry."))));
+        button(T("数字一样，让它干活", "Same number, let it work"), () => ask("pair_answer", { id: d.id, yes: true, owner: false }), "main"),
+        button(T("同意，并当管理装置", "Agree, as an owner device"), () => ask("pair_answer", { id: d.id, yes: true, owner: true })),
+        button(T("拒绝", "Refuse"), () => ask("pair_answer", { id: d.id, yes: false, owner: false }), "danger")),
+      dim(T("管理装置可以加电脑、移除电脑、派工作和核准任务，适合你随身的笔电。其他电脑一开始只干活。", "An owner device may add and remove computers, send work and approve tasks; it suits the laptop you carry. Other computers only do work at first."))));
 }
 
 function taskText(t) {
@@ -189,11 +209,26 @@ function taskText(t) {
   if (t.needs.memory_mb) need.push(gb(t.needs.memory_mb));
   if (t.needs.cpus) need.push(T(`${t.needs.cpus} 核`, `${t.needs.cpus} cores`));
   if (t.needs.machine) need.push(t.needs.machine);
+  if (t.needs.disk_mb) need.push(T(`硬盘 ${gb(t.needs.disk_mb)}`, `${gb(t.needs.disk_mb)} of disk`));
+  if (t.needs.tools?.length) need.push(...t.needs.tools);
   if (need.length) out.push(dim(T("需要：", "Needs: ") + list(need)));
   if (t.kind === "develop") {
     out.push(p(T(`开一个 Claude Code session 改代码。它只能读和改这个任务的文件，不能跑命令，最多 ${t.develop?.max_turns || 50} 轮。会用到那台电脑上登录的 Claude 账号的用量。`, `Opens a Claude Code session to edit the code. It can only read and change this task’s files, cannot run commands, and stops after ${t.develop?.max_turns || 50} turns. It uses the plan of the Claude account signed in on that computer.`)));
   }
-  for (const s of t.steps || []) out.push(el("pre", {}, (s.dir ? s.dir + "> " : "") + s.run.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ")));
+  const word = (a) => (/^[^\s"']+$/.test(a) ? a : JSON.stringify(a));
+  for (const s of t.steps || []) {
+    const env = Object.entries(s.env || {}).map(([k, v]) => `${k}=${word(v)}\n`).join("");
+    out.push(dim(s.name), el("pre", {}, env + (s.dir ? s.dir + "> " : "") + s.run.map(word).join(" ")));
+  }
+  // Everything that is approved is shown, not only the commands.
+  const copies = (l) => l.map((c) => `${c.from} → ${c.to}`);
+  if (t.outputs?.length) out.push(dim(T("带回：", "Brings back: ") + list(t.outputs)));
+  if (t.vm?.copy_in?.length) out.push(dim(T("放进虚拟机：", "Into the VM: ") + list(copies(t.vm.copy_in))));
+  if (t.vm?.copy_out?.length) out.push(dim(T("从虚拟机取出：", "Out of the VM: ") + list(copies(t.vm.copy_out))));
+  if (t.vm?.screenshot) out.push(dim(T("结束时截图", "Takes a picture at the end")));
+  if (t.vm?.interactive) out.push(dim(T("在虚拟机的桌面上执行", "Runs on the VM’s desktop")));
+  out.push(dim(T(`最多 ${t.timeout_minutes || 60} 分钟`, `At most ${t.timeout_minutes || 60} minutes`) + (t.develop?.max_budget_usd ? `, $${t.develop.max_budget_usd}` : "")));
+  if (t.develop?.model) out.push(dim(T("模型：", "Model: ") + t.develop.model));
   if (t.vm) out.push(dim(T(`先还原测试虚拟机${t.vm.name ? "“" + t.vm.name + "”" : ""}的快照，再在里面跑。`, `Reverts the test VM${t.vm.name ? " “" + t.vm.name + "”" : ""} to its snapshot, then runs inside it.`)));
   return out;
 }
@@ -208,8 +243,23 @@ function approvals() {
       ...taskText(a.task),
       dim(T("核准后，以后跑同样的任务不会再问；内容一改就要重新核准。命令会执行项目里的程式，所以只核准你自己的项目。", "Once approved, the same task is not asked about again; any change asks again. These commands run code from the project, so approve only projects of your own.")),
       el("div", { class: "row" },
-        button(T("核准", "Approve"), () => host("approve", { key: a.key }), "main"),
-        button(T("不核准", "Do not approve"), () => host("unapprove", { key: a.key }), "danger")))),
+        button(T("核准", "Approve"), () => ask("approve", { key: a.key }), "main"),
+        button(T("不核准", "Do not approve"), () => ask("unapprove", { key: a.key }), "danger")))),
+  ];
+}
+
+/** What is approved already, with a way to take it back. */
+function approved() {
+  const list = (S.approvals || []).filter((a) => a.approved).sort((a, b) => b.approved - a.approved);
+  if (!list.length) return null;
+  return [
+    el("h2", {}, T("已核准的任务", "Approved tasks")),
+    el("details", { class: "card" },
+      el("summary", {}, T(`${list.length} 个。有不认得的就取消核准。`, `${list.length}. Take back any that you do not recognise.`)),
+      list.map((a) => el("div", { class: "vm" },
+        el("div", { class: "row" }, el("b", {}, `${a.project} / ${a.name}`), dim(`${new Date(a.approved * 1000).toLocaleDateString()} · ${a.by}`), el("span", { class: "grow" }),
+          careful(T("取消核准", "Take back"), T("之后要重新核准才能跑。", "It has to be approved again to run."), () => ask("unapprove", { key: a.key }))),
+        a.task && taskText(a.task)))),
   ];
 }
 
@@ -407,6 +457,7 @@ function here() {
       el("div", { class: "card" },
         el("h3", {}, T("它可以做什么", "What it may do")),
         dim(T("没勾的都不会派给它。", "Whatever is not ticked is never sent to it.")),
+        S.host_id && dim(T("这台是管理装置。在这里跑的编译和测试，程式里若有坏东西，就能拿到你的核准权。能让别台跑，就别勾。", "This is an owner device. A bad program in a build or test that runs here could approve things as you. Leave these off if another computer can do it.")),
         box("build", T("编译", "Builds")), box("test", T("测试", "Tests")),
         box("vmtest", T("在 VMware 里测试", "Tests in VMware"), !v ? T("没有 VMware", "no VMware") : !tests.length ? T("先在下面标记测试虚拟机", "mark a test VM below first") : ""),
         box("develop", T("开 Claude Code 改代码", "Claude Code sessions that edit code"), tools.includes("claude") ? "" : T("没有装 Claude Code", "Claude Code is not installed")),
@@ -476,20 +527,32 @@ function devices() {
   return [
     el("h2", {}, T("配对过的装置", "Paired devices")),
     ...S.devices.map((d) => {
-      const self = S.overview && d.name === S.overview.host_name && d.id === (S.is_host ? S.me : d.id) && d.owner;
-      const isHost = S.is_host ? d.id === S.me : self;
-      return el("div", { class: "card row" }, el("b", {}, d.name), dim(`${osName(d.os)} · ${d.id.slice(0, 10)}`), d.owner && el("span", { class: "badge blue" }, T("管理装置", "Owner")), isHost && el("span", { class: "badge" }, T("主机", "Host")), el("span", { class: "grow" }),
-        !isHost && button(d.owner ? T("改为一般电脑", "Make it a plain computer") : T("设为管理装置", "Make it an owner device"), () => host("set_device", { id: d.id, owner: !d.owner, submit: d.submit })),
-        !isHost && button(d.submit ? T("改为只干活", "Let it only do work") : T("让它也能派工作", "Let it send work too"), () => host("set_device", { id: d.id, owner: d.owner, submit: !d.submit })),
-        !isHost && careful(T("移除", "Remove"), T("会马上断线，它上面的工作会中断。", "It is cut off at once and its jobs are interrupted."), () => host("remove_device", { id: d.id })));
+      const isHost = d.id === S.host_id;
+      const others = S.devices.some((o) => o.owner && o.id !== d.id);
+      const set = (owner, submit) => ask("device", { id: d.id, owner, submit });
+      return el("div", { class: "card" }, el("div", { class: "row" },
+        el("b", {}, d.name), dim(`${osName(d.os)} · ${d.id.slice(0, 10)}`), d.owner && el("span", { class: "badge blue" }, T("管理装置", "Owner")), isHost && el("span", { class: "badge" }, T("主机", "Host")),
+        !d.owner && dim(d.submit ? T("能派工作", "may send work") : d.work ? T("只干活", "only works") : T("只传话", "only passes things on")), el("span", { class: "grow" }),
+        d.owner
+          ? others && careful(isHost ? T("让主机不能核准", "Take approving from the host") : T("改为一般电脑", "Make it a plain computer"),
+              isHost ? T("之后主机只传话和分配，自己不干活、也不派工作。其他管理装置全部遗失的话，要重新设定。", "The host then only passes things on: it does no work and sends none. If all other owner devices are lost, you have to set up again.") : T("它就不能再核准。", "It can no longer approve."), () => set(false, false))
+          : careful(T("设为管理装置", "Make it an owner device"), T("它就能核准任何任务。", "It can then approve anything."), () => set(true, true)),
+        !d.owner && !isHost && button(d.submit ? T("改为只干活", "Let it only do work") : T("让它也能派工作", "Let it send work too"), () => set(false, !d.submit)),
+        !isHost && (!d.owner || others) && careful(T("移除", "Remove"), T("会马上断线，它上面的工作会中断。", "It is cut off at once and its jobs are interrupted."), () => ask("remove_device", { id: d.id }))),
+        isHost && d.owner && others && dim(T("主机整天开着，不常有人看着。拿掉它的核准权，就算它被入侵，也不能叫其他电脑执行没核准过的东西。", "The host is on all day with nobody watching. Without the right to approve, it cannot make the others run anything new even if someone breaks into it.")));
     }),
     el("div", { class: "card" },
-      button(T("加一台电脑", "Add a computer"), async () => { const r = await host("pair_open"); code = r; }, "main"),
+      button(T("加一台电脑", "Add a computer"), async () => { code = await ask("pair_open"); }, "main"),
       code && el("div", {},
-        p(T("在新电脑打开 masterbrain，选“加入主机”，贴上这串配对码。10 分钟内有效，只能用一次。", "Open masterbrain on the new computer, choose “Join a host” and paste this code. It works once, for 10 minutes.")),
+        p(T("在新电脑打开 masterbrain，选“加入主机”，贴上这串配对码。10 分钟内有效，只能用一次。请在这一页等它出现。", "Open masterbrain on the new computer, choose “Join a host” and paste this code. It works once, for 10 minutes. Wait for it on this page.")),
         el("pre", { class: "code" }, code.code),
         button(T("复制", "Copy"), () => navigator.clipboard.writeText(code.code).then(() => T("已复制", "Copied"))))),
   ];
+}
+
+function behind() {
+  if (!S.devices || !S.behind?.length) return null;
+  return el("div", { class: "card amber" }, T(`还没收到最新名单：${list(S.behind)}。在它们连上之前，刚移除的电脑和刚收回的核准在那里还算数。`, `Have not received the latest list yet: ${list(S.behind)}. Until they connect, a computer just removed or an approval just taken back still counts there.`));
 }
 
 // ---- Loop ----
@@ -504,13 +567,16 @@ function draw() {
   part("setup", [S.role, S.name], setup);
   part("pending", S.pending, pending);
   part("approvals", S.approvals, approvals);
+  part("approved", (S.approvals || []).filter((a) => a.approved), approved);
   const going = o?.jobs.some((j) => j.state === "running" || j.state === "kept");
   part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
   part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.jobs_mb]), Math.floor(tick / 12)], machines);
   const c = S.check;
-  part("here", [S.role, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.disk_free_mb >> 10, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.disk_free_mb >> 10, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay], here);
   part("projects", [S.role, S.projects], projects);
-  part("devices", [S.devices, code?.code, o?.host_name], devices);
+  part("devices", [S.devices, S.host_id, code?.code], devices);
+  // On its own, so that it does not redraw a question that is being answered.
+  part("behind", S.behind, behind);
 }
 
 let loading = false;
@@ -530,5 +596,5 @@ async function refresh(force) {
   }
   loading = false;
 }
-refresh();
+(ticket ? enter() : Promise.resolve()).then(() => refresh());
 setInterval(refresh, 2000);

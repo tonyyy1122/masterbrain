@@ -8,12 +8,13 @@ use crate::hub::Hub;
 use crate::net::{self, Code, Link, Setup};
 use crate::project::{self, FILE, Project};
 use crate::proto::*;
+use crate::trust::{Rules, Trust, approval_key, files_hash};
 use crate::worker::Worker;
 use crate::{claude, secret, sys, t, vmware};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,13 +29,15 @@ pub enum Ask {
         name: String,
         relay: String,
     },
-    JoinCheck {
-        code: String,
-    },
+    /// Shows a check number in `State` while it waits, and needs a yes on both sides.
     Join {
         code: String,
         name: String,
         relay: String,
+    },
+    /// Whether the other side shows the same number.
+    JoinConfirm {
+        yes: bool,
     },
     Leave,
     Settings {
@@ -103,6 +106,31 @@ pub enum Ask {
     Merge {
         work: String,
     },
+    // What an owner device decides. It is signed here, with this machine's key.
+    PairOpen,
+    PairPending,
+    PairAnswer {
+        id: String,
+        yes: bool,
+        owner: bool,
+    },
+    Device {
+        id: String,
+        owner: bool,
+        submit: bool,
+    },
+    RemoveDevice {
+        id: String,
+    },
+    Approvals,
+    Approve {
+        key: String,
+    },
+    Unapprove {
+        key: String,
+    },
+    /// A key for opening the page, which works once.
+    Ticket,
     /// Passed on to the host, which checks who may do what.
     Host {
         request: Request,
@@ -117,7 +145,53 @@ struct Live {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+/// A pairing code that this owner device made. Its secret is not known to the host.
+struct OpenCode {
+    code: Code,
+    until: u64,
+    /// The one machine that has used it. A second one is not listened to, or a
+    /// dishonest host could try until the numbers happen to match.
+    used: Option<String>,
+}
+
+/// Clears `joining` however joining ends, also when the page that asked goes away.
+struct Done<'a>(&'a Mutex<Option<Joining>>);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// A machine that used one of those codes.
+struct Candidate {
+    info: PendingPair,
+    nonce: String,
+    /// Known once the other side has shown its random value.
+    check: Option<String>,
+}
+
+#[derive(Default)]
+struct Pairing {
+    codes: HashMap<String, OpenCode>,
+    candidates: BTreeMap<String, Candidate>,
+    watching: bool,
+}
+
+/// This machine on its way into a group.
+struct Joining {
+    /// Empty until the other side has answered.
+    check: String,
+    answer: Option<tokio::sync::oneshot::Sender<bool>>,
+}
+
+const CODE_LIFETIME: u64 = 10 * 60;
+
 pub struct Daemon {
+    pub trust: Arc<Trust>,
+    pairing: Mutex<Pairing>,
+    joining: Mutex<Option<Joining>>,
+    tickets: Mutex<Vec<(String, u64)>>,
     pub home: Home,
     store: Store,
     live: tokio::sync::RwLock<Option<Live>>,
@@ -132,6 +206,10 @@ impl Daemon {
     pub fn new(home: Home) -> Result<Arc<Daemon>> {
         Ok(Arc::new(Daemon {
             store: Store::at(home.path("cache"))?,
+            trust: Arc::new(Trust::open(&home)?),
+            pairing: Default::default(),
+            joining: Default::default(),
+            tickets: Default::default(),
             home,
             live: Default::default(),
             awake: Default::default(),
@@ -158,7 +236,15 @@ impl Daemon {
     /// Goes on the network in whatever role this machine has.
     pub async fn start(&self) -> Result<()> {
         self.stop().await;
-        let config = self.home.load()?;
+        let mut config = self.home.load()?;
+        if config.role == Role::Member && self.trust.get().is_err() {
+            // Paired by a version that took the host's word for everything.
+            config.role = Role::New;
+            self.home.update(|c| {
+                (c.role, c.host, c.grants) = (Role::New, HostAddr::default(), Grants::default());
+                Ok(())
+            })?;
+        }
         if config.role == Role::New {
             return Ok(());
         }
@@ -174,12 +260,12 @@ impl Daemon {
 
     async fn go_live(&self, config: &Config) -> Result<()> {
         let key = secret::machine_key(&self.home)?;
-        let id = key.public().to_string();
         let is_host = config.role == Role::Host;
-        let ep = net::endpoint(key, &self.setup(&config.relay), is_host).await?;
+        let ep = net::endpoint(key.clone(), &self.setup(&config.relay), is_host).await?;
         let mut tasks = vec![];
         let (link, hub) = if is_host {
-            let hub = Hub::open(&self.home, id, config.name.clone())?;
+            let hub = Hub::open(&self.home, &key, config.name.clone())?;
+            self.trust.set(Some(hub.rules()))?;
             tasks.push(tokio::spawn(hub.clone().listen(ep.clone())));
             let h = hub.clone();
             tasks.push(tokio::spawn(async move {
@@ -198,7 +284,7 @@ impl Daemon {
             tasks.push(tokio::spawn(remember_host(self.home.clone(), link.clone())));
             (link, None)
         };
-        let worker = Worker::new(self.home.clone(), link.clone())?;
+        let worker = Worker::new(self.home.clone(), link.clone(), key, self.trust.clone())?;
         tasks.push(tokio::spawn(worker.clone().run()));
         *self.live.write().await = Some(Live { link, worker, hub, ep, tasks });
         Ok(())
@@ -233,10 +319,228 @@ impl Daemon {
         }
     }
 
+    #[cfg(test)]
+    pub async fn live_link(&self) -> Link {
+        self.link().await.unwrap()
+    }
+    #[cfg(test)]
+    pub async fn live_worker(&self) -> Arc<Worker> {
+        self.live.read().await.as_ref().unwrap().worker.clone()
+    }
+    #[cfg(test)]
+    pub async fn live_hub(&self) -> Arc<Hub> {
+        self.live.read().await.as_ref().unwrap().hub.clone().unwrap()
+    }
+
     async fn link(&self) -> Result<Link> {
         let live = self.live.read().await;
         let l = live.as_ref().context(t!("masterbrain 还没设定好，请先打开它的页面", "masterbrain is not set up yet; open its page first"))?;
         Ok(l.link.clone())
+    }
+
+    fn key(&self) -> Result<iroh::SecretKey> {
+        secret::machine_key(&self.home)
+    }
+
+    /// Signs a change and hands it to the host, on top of the latest rules.
+    async fn change(&self, make: impl Fn(&Rules) -> Result<Change>) -> Result<()> {
+        let (link, key) = (self.link().await?, self.key()?);
+        for _ in 0..10 {
+            let rules = self.trust.catch_up(&link).await?;
+            let rule = rules.write(&key, make(&rules)?)?;
+            // Try it here first, for a plain reason if it cannot be.
+            rules.clone().add(&rule)?;
+            // Once it is sent, it is signed. If the answer gets lost, it may still count.
+            let sent = link.call(&Request::Change { rule }).await;
+            match sent.with_context(|| t!("不确定有没有生效，请重新看一次名单", "it is not certain whether this took effect; look at the list again"))?
+            {
+                Reply::Ok => return self.trust.catch_up(&link).await.map(drop),
+                Reply::Behind => continue,
+                _ => bail!("unexpected reply"),
+            }
+        }
+        bail!(t!("别的管理装置正在改，请再试一次", "another owner device is making changes; try again"))
+    }
+
+    /// Tasks that have been asked for. The host lists them, but which are approved
+    /// comes from the signed rules, and one whose key does not match what it shows
+    /// is not shown at all: the person would approve something they did not see.
+    async fn approvals(&self, link: &Link) -> Result<Vec<Value>> {
+        let rules = self.trust.catch_up(link).await?;
+        let Reply::Approvals { approvals } = link.call(&Request::Approvals).await? else { bail!("unexpected reply") };
+        let mut out: Vec<Value> = vec![];
+        let mut known = std::collections::HashSet::new();
+        for a in approvals {
+            if approval_key(&a.project, &a.name, &a.task) != a.key || project::check_name(&a.project).is_err() || project::check_task(&a.name, &a.task).is_err()
+            {
+                continue;
+            }
+            let done = rules.approved.get(&a.key);
+            known.insert(a.key.clone());
+            out.push(json!({ "key": a.key, "project": a.project, "name": a.name, "task": a.task, "approved": done.map_or(0, |d| d.at.max(1)), "by": done.map(|d| rules.members.get(&d.by).map_or("?", |m| &m.name)) }));
+        }
+        // Approved, though the host does not list it: it still counts, so show it.
+        for (key, d) in rules.approved.iter().filter(|(k, _)| !known.contains(*k)) {
+            out.push(
+                json!({ "key": key, "project": d.project, "name": d.name, "approved": d.at.max(1), "by": rules.members.get(&d.by).map_or("?", |m| &m.name) }),
+            );
+        }
+        Ok(out)
+    }
+
+    async fn pair_open(self: &Arc<Self>) -> Result<Value> {
+        let link = self.link().await?;
+        let rules = self.trust.catch_up(&link).await?;
+        let Reply::Hello { addr, .. } = link.call(&Request::Hello).await? else { bail!("unexpected reply") };
+        // The host may say where it is, but not that it is another machine.
+        ensure!(addr.id == rules.host, "the host's key does not match");
+        let secret = data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>());
+        let code = Code { host: addr, secret, rule: rules.head };
+        // As the other side will read it, so both work out the same number.
+        let text = code.encode()?;
+        let code = Code::decode(&text)?;
+        link.call(&Request::PairOpen { gate: code.gate() }).await?;
+        let until = now() + CODE_LIFETIME;
+        let start = {
+            let mut p = self.pairing.lock().unwrap();
+            p.codes.insert(code.gate(), OpenCode { code, until, used: None });
+            !std::mem::replace(&mut p.watching, true)
+        };
+        if start {
+            let me = Arc::downgrade(self);
+            tokio::spawn(async move {
+                while let Some(d) = me.upgrade() {
+                    let _ = d.pair_step().await;
+                    let over = {
+                        let mut p = d.pairing.lock().unwrap();
+                        p.codes.retain(|_, c| c.until + CODE_LIFETIME > now());
+                        p.watching = !p.codes.is_empty();
+                        !p.watching
+                    };
+                    drop(d);
+                    if over {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            });
+        }
+        Ok(json!({ "code": text, "expires": until }))
+    }
+
+    /// Moves pairings on that use a code made here. See `net::check_number`.
+    async fn pair_step(&self) -> Result<()> {
+        let link = self.link().await?;
+        let Reply::Pending { pending } = link.call(&Request::PairPending).await? else { bail!("unexpected reply") };
+        let mut send = vec![];
+        {
+            let mut p = self.pairing.lock().unwrap();
+            p.candidates.retain(|id, c| pending.iter().any(|n| n.id == *id && n.commit == c.info.commit));
+            let Pairing { codes, candidates, .. } = &mut *p;
+            for n in pending {
+                let Some(open) = codes.get_mut(&n.gate) else { continue };
+                match candidates.get_mut(&n.id) {
+                    None if open.used.is_some() => send.push(Request::PairRefuse { id: n.id }),
+                    None => {
+                        open.used = Some(n.id.clone());
+                        let nonce = net::nonce();
+                        send.push(Request::PairNonce { id: n.id.clone(), nonce: nonce.clone() });
+                        // Names are shown to the person and signed, so keep them plain whoever sent them.
+                        let info = PendingPair { name: crate::hub::clean_name(&n.name), os: crate::hub::clean_name(&n.os), ..n };
+                        candidates.insert(info.id.clone(), Candidate { info, nonce, check: None });
+                    }
+                    Some(c) if c.check.is_none() && !n.reveal.is_empty() => {
+                        if crate::trust::sha(&n.reveal) == c.info.commit {
+                            c.check = Some(net::check_number(&open.code, &n.id, &c.nonce, &n.reveal)?);
+                        } else {
+                            send.push(Request::PairRefuse { id: n.id });
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        for r in send {
+            link.call(&r).await?;
+        }
+        Ok(())
+    }
+
+    fn pair_pending(&self) -> Vec<Value> {
+        let p = self.pairing.lock().unwrap();
+        p.candidates.values().filter_map(|c| Some(json!({ "id": c.info.id, "name": c.info.name, "os": c.info.os, "check": c.check.as_ref()? }))).collect()
+    }
+
+    async fn join(&self, code: &str, name: &str, relay: &str) -> Result<Value> {
+        let code = Code::decode(code)?;
+        let mut config = self.home.load()?;
+        ensure!(config.role != Role::Host, t!("这台电脑是主机，不能加入别的主机", "this machine is a host and cannot join another"));
+        let (answer, sure) = tokio::sync::oneshot::channel();
+        {
+            let mut joining = self.joining.lock().unwrap();
+            ensure!(joining.is_none(), t!("已经在加入了", "already joining"));
+            *joining = Some(Joining { check: String::new(), answer: Some(answer) });
+        }
+        let _done = Done(&self.joining);
+        set_name(&mut config, name);
+        // A host with its own relay hands that on in the code.
+        let own = code.host.relay.clone().filter(|r| !r.contains("iroh.link") && !r.contains("iroh.network"));
+        let relay = if relay.is_empty() { own.unwrap_or_default() } else { check_relay(relay)? };
+        let ep = net::endpoint(self.key()?, &self.setup(&relay), false).await?;
+        let show = |check| {
+            if let Some(j) = self.joining.lock().unwrap().as_mut() {
+                j.check = check;
+            }
+        };
+        // Without a yes here too, someone who had swapped the code could take this
+        // machine in while the real host knows nothing of it.
+        let sure = async {
+            match tokio::time::timeout(Duration::from_secs(11 * 60), sure).await {
+                Ok(Ok(true)) => Ok(()),
+                _ => bail!(t!("没有加入：你没有确认数字一样", "did not join: you did not confirm that the numbers match")),
+            }
+        };
+        let joined = tokio::try_join!(net::join(&ep, &code, &config.name, show), sure);
+        ep.close().await;
+        let ((host, rules), ()) = joined?;
+        self.stop().await;
+        let me = self.key()?.public().to_string();
+        let name = rules.members.get(&me).map_or(config.name, |m| m.name.clone());
+        self.trust.set(Some(rules))?;
+        self.home.update(|c| {
+            (c.role, c.name, c.relay, c.host) = (Role::Member, name, relay, code.host.clone());
+            // What another host was allowed to have done here is not passed on.
+            c.grants = Grants::default();
+            Ok(())
+        })?;
+        self.start().await?;
+        Ok(json!({ "host": host }))
+    }
+
+    /// Lets a page in once, so the real key is never on a command line.
+    pub fn ticket(&self) -> String {
+        let t = net::nonce();
+        let mut all = self.tickets.lock().unwrap();
+        all.retain(|(_, until)| *until > now());
+        all.push((t.clone(), now() + 10 * 60));
+        t
+    }
+
+    fn use_ticket(&self, t: &str) -> bool {
+        let mut all = self.tickets.lock().unwrap();
+        all.retain(|(_, until)| *until > now());
+        let at = all.iter().position(|(x, _)| same_text(x, t));
+        at.map(|i| all.remove(i)).is_some()
+    }
+
+    /// The result of a job with its proof: the order it belongs to and the word of
+    /// the machine that did it, both checked here.
+    async fn proved(&self, link: &Link, rules: &Rules, job: &str) -> Result<(Signed, Order, usize, Outcome)> {
+        ensure!(valid_id(job), "bad id");
+        let Reply::Outcome { order, index, outcome } = link.call(&Request::Outputs { id: job.into() }).await? else { bail!("unexpected reply") };
+        let o = rules.check_order(&order, None)?;
+        let done = rules.check_result(&order, &o, index, &outcome)?;
+        Ok((order, o, index, done))
     }
 
     fn places(&self) -> Result<BTreeMap<String, Place>> {
@@ -269,32 +573,11 @@ impl Daemon {
                 self.start().await?;
                 Ok(json!({}))
             }
-            Ask::JoinCheck { code } => {
-                let code = Code::decode(&code)?;
-                let me = secret::machine_key(&self.home)?.public().to_string();
-                Ok(json!({ "check": net::check_number(&code.secret, &code.host.id, &me) }))
-            }
-            Ask::Join { code, name, relay } => {
-                let code = Code::decode(&code)?;
-                let mut config = self.home.load()?;
-                ensure!(config.role != Role::Host, t!("这台电脑是主机，不能加入别的主机", "this machine is a host and cannot join another"));
-                set_name(&mut config, &name);
-                // A host with its own relay hands that on in the code.
-                let own = code.host.relay.clone().filter(|r| !r.contains("iroh.link") && !r.contains("iroh.network"));
-                let relay = if relay.is_empty() { own.unwrap_or_default() } else { check_relay(&relay)? };
-                let ep = net::endpoint(secret::machine_key(&self.home)?, &self.setup(&relay), false).await?;
-                let joined = net::join(&ep, &code, &config.name).await;
-                ep.close().await;
-                let host = joined?;
-                self.home.update(|c| {
-                    c.role = Role::Member;
-                    c.name = config.name.clone();
-                    c.relay = relay;
-                    c.host = code.host.clone();
-                    Ok(())
-                })?;
-                self.start().await?;
-                Ok(json!({ "host": host }))
+            Ask::Join { code, name, relay } => self.join(&code, &name, &relay).await,
+            Ask::JoinConfirm { yes } => {
+                let tell = self.joining.lock().unwrap().as_mut().filter(|j| !j.check.is_empty()).and_then(|j| j.answer.take());
+                let _ = tell.context(t!("现在没有在加入", "nothing is being joined"))?.send(yes);
+                Ok(json!({}))
             }
             Ask::Leave => {
                 self.stop().await;
@@ -305,6 +588,7 @@ impl Daemon {
                     c.grants = Grants::default();
                     Ok(())
                 })?;
+                self.trust.set(None)?;
                 Ok(json!({}))
             }
             Ask::Settings { lang, relay, keep_awake, work_dir } => {
@@ -443,17 +727,76 @@ impl Daemon {
                 Ok(serde_json::to_value(git::preview(&place)?)?)
             }
             Ask::Merge { work } => self.merge(&work).await,
+            Ask::PairOpen => self.pair_open().await,
+            Ask::PairPending => Ok(json!({ "pending": self.pair_pending() })),
+            Ask::PairAnswer { id, yes, owner } => {
+                let info = {
+                    let p = self.pairing.lock().unwrap();
+                    let c = p.candidates.get(&id).filter(|c| c.check.is_some());
+                    c.map(|c| c.info.clone()).context(t!("它已经没有在等了", "it is no longer waiting"))?
+                };
+                if yes {
+                    let me = self.key()?.public().to_string();
+                    ensure!(id != me, "that is this machine");
+                    self.change(|rules| {
+                        let taken = |n: &str| rules.members.values().any(|m| m.id != id && m.name == n);
+                        let name = (1..).map(|n| if n == 1 { info.name.clone() } else { format!("{}-{n}", info.name) }).find(|n| !taken(n)).unwrap_or_default();
+                        // A new machine does work. That it may send work too is a choice of its own.
+                        Ok(Change::Device { device: Device { id: id.clone(), name, os: info.os.clone(), owner, submit: owner, work: true, paired: now() } })
+                    })
+                    .await?;
+                } else {
+                    self.link().await?.call(&Request::PairRefuse { id: id.clone() }).await?;
+                }
+                self.pairing.lock().unwrap().candidates.remove(&id);
+                Ok(json!({}))
+            }
+            Ask::Device { id, owner, submit } => {
+                self.change(|rules| {
+                    let d = rules.members.get(&id).context("no such device")?;
+                    // A host without a say only passes things on. If its results were
+                    // believed, it could still slip programs into the next step.
+                    let work = id != rules.host || owner;
+                    Ok(Change::Device { device: Device { owner, submit: submit && work, work, ..d.clone() } })
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            Ask::RemoveDevice { id } => {
+                self.change(|_| Ok(Change::Remove { id: id.clone() })).await?;
+                Ok(json!({}))
+            }
+            Ask::Approvals => Ok(json!({ "approvals": self.approvals(&self.link().await?).await? })),
+            Ask::Approve { key } => {
+                let all = self.approvals(&self.link().await?).await?;
+                let a = all.iter().find(|a| a["key"] == key.as_str() && !a["task"].is_null()).context("no such task")?;
+                let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+                let (project, name) = (text("project"), text("name"));
+                self.change(|_| Ok(Change::Approve { key: key.clone(), project: project.clone(), name: name.clone() })).await?;
+                Ok(json!({}))
+            }
+            Ask::Unapprove { key } => {
+                let link = self.link().await?;
+                if self.trust.catch_up(&link).await?.approved.contains_key(&key) {
+                    self.change(|_| Ok(Change::Unapprove { key: key.clone() })).await?;
+                } else {
+                    link.call(&Request::Dismiss { key }).await?;
+                }
+                Ok(json!({}))
+            }
+            Ask::Ticket => Ok(json!({ "ticket": self.ticket() })),
             Ask::Host { request } => {
                 ensure!(
-                    !matches!(
+                    matches!(
                         request,
-                        Request::PutBlobs
-                            | Request::GetSource { .. }
-                            | Request::GetOutputs { .. }
-                            | Request::Sync { .. }
-                            | Request::Progress { .. }
-                            | Request::Finish { .. }
-                            | Request::Merged { .. }
+                        Request::Overview
+                            | Request::Cancel { .. }
+                            | Request::Retry { .. }
+                            | Request::Keep { .. }
+                            | Request::Log { .. }
+                            | Request::StopAll
+                            | Request::Resume
+                            | Request::Audit { .. }
                     ),
                     "not from here"
                 );
@@ -478,26 +821,40 @@ impl Daemon {
             "tasks_here": self.places()?,
             "autostart": claude::autostart_on(&self.home),
             "trouble": *self.trouble.lock().unwrap(),
+            "joining": self.joining.lock().unwrap().as_ref().filter(|j| !j.check.is_empty()).map(|j| json!({ "check": j.check })),
         });
         let live = self.live.read().await;
         let Some(l) = live.as_ref() else { return Ok(out) };
         out["me"] = json!(l.ep.id().to_string());
         out["is_host"] = json!(l.hub.is_some());
         out["check"] = serde_json::to_value(l.worker.latest())?;
+        if let Some(trouble) = net::relay_trouble(&l.ep) {
+            out["trouble"] = json!(trouble);
+        }
         out["vm_files"] = serde_json::to_value(l.worker.vm_paths())?;
         let link = l.link.clone();
         drop(live);
         // Do not make the page wait on a host that is asleep.
         let view = tokio::time::timeout(Duration::from_secs(6), link.call(&Request::Overview)).await;
         if let Ok(Ok(Reply::Overview(o))) = view {
-            if o.owner {
-                for (key, req) in [("approvals", Request::Approvals), ("devices", Request::Devices), ("pending", Request::PairPending)] {
-                    if let Ok(r) = link.call(&req).await {
-                        out[key] = serde_json::to_value(r)?[key].clone();
-                    }
-                }
+            if o.rules != self.trust.get()?.seq
+                && let Err(e) = self.trust.catch_up(&link).await
+            {
+                out["trouble"] = json!(format!("{e:#}"));
             }
+            out["behind"] = json!(self.trust.get()?.behind(&o.heard));
             out["overview"] = serde_json::to_value(o)?;
+        }
+        // Not only when the host answers with an overview: a machine that spoils that
+        // still has to be removable.
+        let rules = self.trust.get()?;
+        if rules.owner(&self.key()?.public().to_string()) {
+            if let Ok(Ok(a)) = tokio::time::timeout(Duration::from_secs(6), self.approvals(&link)).await {
+                out["approvals"] = json!(a);
+            }
+            out["devices"] = json!(rules.members.values().collect::<Vec<_>>());
+            out["host_id"] = json!(rules.host);
+            out["pending"] = json!(self.pair_pending());
         }
         out["host"] = serde_json::to_value(link.status())?;
         Ok(out)
@@ -563,21 +920,23 @@ impl Daemon {
         let full = !p.flow.is_empty() && p.flow.iter().all(|f| names.contains(&f.as_str()));
         let sent = link.upload(&self.store, scan.files.iter().map(|f| f.hash.clone()).collect()).await?;
         let title = place.as_ref().map(|p| p.title.clone()).unwrap_or_else(|| format!("{}: {}", p.project, names.join(" + ")));
-        let submit = Submit {
-            work: if place.is_some() { target.into() } else { String::new() },
-            title,
+        let order = Order {
+            group: self.trust.get()?.group,
+            at: now(),
+            nonce: net::nonce(),
             project: p.project,
-            branch: String::new(),
             chain,
-            files: scan.files,
+            files: files_hash(&scan.files)?,
             instruction: instruction.into(),
-            keep,
             full,
         };
+        let order = Signed::new(&self.key()?, &order)?;
+        let work = if place.is_some() { target.into() } else { String::new() };
+        let submit = Submit { work, title, order: order.clone(), files: scan.files, keep };
         let (tree, total) = (crate::blobs::tree_hash(&submit.files), submit.files.len());
         let Reply::Submitted { work, jobs, needs_approval } = link.call(&Request::Submit(submit)).await? else { bail!("unexpected reply") };
         if let Some(mut p) = place {
-            (p.sent, p.applied) = (tree, String::new());
+            (p.sent, p.applied, p.order) = (tree, String::new(), Some(order));
             self.set_place(target, Some(p))?;
         }
         Ok(json!({ "work": work, "jobs": jobs, "needs_approval": needs_approval, "files": total, "files_sent": sent, "held_back": scan.held_back }))
@@ -598,10 +957,15 @@ impl Daemon {
                 place.folder.display()
             )
         );
-        let Reply::Files { files, deleted } = link.call(&Request::Outputs { id: job.id.clone() }).await? else { bail!("unexpected reply") };
-        link.download(&self.store, files.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
-        git::apply(place, &files, &deleted, &self.store)?;
+        // These files go into the person's own folder, so the host's word is not enough.
+        let rules = self.trust.catch_up(&link).await?;
+        let (order, o, index, done) = self.proved(&link, &rules, &job.id).await?;
+        let mine = place.order.as_ref() == Some(&order) && done.ok && o.chain.get(index).is_some_and(|c| c.task.kind == Kind::Develop);
+        ensure!(mine, t!("拿到的结果不是这一轮的，没有采用", "the result is not from this round and was not taken"));
+        link.download(&self.store, done.outputs.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
+        git::apply(place, &done.outputs, &done.deleted, &self.store)?;
         place.applied = job.id.clone();
+        place.sent = git::tree(place, &self.store)?;
         self.set_place(id, Some(place.clone()))
     }
 
@@ -614,7 +978,33 @@ impl Daemon {
         let work = o.works.iter().find(|w| w.id == id).context("no such work")?;
         ensure!(work.stage == Some(Stage::ReadyToMerge), t!("编译和测试都通过后才能合并", "it can be merged once its builds and tests have passed"));
         self.take_in(id, &mut place).await?;
-        ensure!(git::tree(&place, &self.store)? == work.tree, t!("代码在测试之后又改过，请再跑一次", "the code has changed since it was tested; run it again"));
+        // Whether everything passed is read from what the machines signed.
+        let link = self.link().await?;
+        let rules = self.trust.catch_up(&link).await?;
+        let mut passed = std::collections::BTreeSet::new();
+        let mut steps = None;
+        for job in &work.jobs {
+            let (order, o, index, done) = self.proved(&link, &rules, job).await?;
+            if place.order.as_ref() == Some(&order) && done.ok && o.full {
+                passed.insert(index);
+                steps = Some(o.chain.len());
+            }
+        }
+        ensure!(
+            steps.is_some_and(|n| passed.len() == n),
+            t!("找不到每一步都通过的证明，没有合并。请再跑一次。", "there is no proof that every step passed, so it was not merged. Run it again.")
+        );
+        let secrets = git::secrets_changed(&place, &self.store)?;
+        ensure!(
+            secrets.is_empty(),
+            t!(
+                "这些文件像是密码或数据库，没有测过，也不该合并进去：{}。请移走或写进 .gitignore。",
+                "these files look like secrets or databases; they were not tested and should not be merged: {}. Move them away or add them to .gitignore.",
+                secrets.join(", ")
+            )
+        );
+        let tree = git::tree(&place, &self.store)?;
+        ensure!(tree == work.tree && tree == place.sent, t!("代码在测试之后又改过，请再跑一次", "the code has changed since it was tested; run it again"));
         Ok(place)
     }
 
@@ -654,6 +1044,8 @@ impl Daemon {
             None => o.jobs.iter().find(|j| j.id == id),
         }
         .with_context(|| t!("{} 没有可以取回的文件", "{} has no files to fetch", id))?;
+        // It becomes the name of a folder.
+        ensure!(valid_id(&job.id), "bad id");
         let base = if to.is_empty() {
             let dir = self.places()?.get(&job.work).map(|p| p.folder.clone()).or_else(|| self.home.load().ok()?.projects.get(&job.project).map(PathBuf::from));
             dir.map(|d| d.join("masterbrain-out")).unwrap_or_else(|| self.home.path("out")).join(&job.id)
@@ -661,7 +1053,11 @@ impl Daemon {
             ensure!(Path::new(to).is_absolute(), t!("请写完整路径", "give a full path"));
             to.into()
         };
-        let Reply::Files { files, .. } = link.call(&Request::Outputs { id: job.id.clone() }).await? else { bail!("unexpected reply") };
+        let rules = self.trust.catch_up(&link).await?;
+        let (order, _, _, done) = self.proved(&link, &rules, &job.id).await?;
+        let here = self.places()?.get(&job.work).and_then(|p| p.order.clone());
+        ensure!(here.is_none_or(|o| o == order), t!("拿到的结果不是这一轮的，没有采用", "the result is not from this round and was not taken"));
+        let files = done.outputs;
         ensure!(!files.is_empty(), t!("{} 没有可以取回的文件", "{} has no files to fetch", id));
         link.download(&self.store, files.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
         std::fs::create_dir_all(&base)?;
@@ -679,7 +1075,9 @@ impl Daemon {
 async fn remember_host(home: Home, link: Link) {
     loop {
         if let Ok(Reply::Hello { addr, .. }) = link.call(&Request::Hello).await {
-            link.set_host(addr.clone());
+            if home.load().is_ok_and(|c| c.host.id == addr.id) {
+                link.set_host(addr.clone());
+            }
             let _ = home.update(|c| {
                 if c.host != addr && c.host.id == addr.id {
                     c.host = addr;
@@ -728,24 +1126,24 @@ impl Door {
         read_json(&home.path("door.json"))
     }
 
-    pub fn url(&self) -> String {
+    /// Where to open the page. The ticket works once: other people signed in to the
+    /// same computer can see a browser's command line.
+    pub fn url(&self, ticket: &str) -> String {
         // After the #, a browser keeps it to itself and never sends it anywhere.
-        format!("http://127.0.0.1:{}/#{}", self.port, self.token)
+        format!("http://127.0.0.1:{}/#{ticket}", self.port)
     }
 }
 
 pub async fn serve(daemon: Arc<Daemon>) -> Result<(Door, impl Future<Output = Result<()>>)> {
     let old = Door::read(&daemon.home).ok().flatten();
-    // The same port and token as last time, so an open page or a bookmark still works.
+    // The same port as last time, but a new key: while this was not running, another
+    // program may have taken the port and been shown the old one.
     let want = old.as_ref().map_or(47_100, |d| d.port);
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", want)).await {
         Ok(l) => l,
         Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?,
     };
-    let door = Door {
-        port: listener.local_addr()?.port(),
-        token: old.map(|d| d.token).filter(|t| t.len() == 64).unwrap_or_else(|| data_encoding::HEXLOWER.encode(&rand::random::<[u8; 32]>())),
-    };
+    let door = Door { port: listener.local_addr()?.port(), token: net::nonce() };
     write_private(&daemon.home.path("door.json"), &serde_json::to_vec(&door)?)?;
     let app = web(daemon, door.clone());
     Ok((door, async move { Ok(axum::serve(listener, app).await?) }))
@@ -759,17 +1157,21 @@ fn web(daemon: Arc<Daemon>, door: Door) -> axum::Router {
     use axum::routing::{get, post};
 
     let file = |kind: &'static str, body: &'static str| get(move || async move { ([(header::CONTENT_TYPE, kind)], body) });
+    let (token, giver) = (door.token.clone(), daemon.clone());
+    let enter = move |body: axum::Json<Value>| async move {
+        if giver.use_ticket(body.0["ticket"].as_str().unwrap_or("")) {
+            axum::Json(json!({ "key": token })).into_response()
+        } else {
+            (StatusCode::FORBIDDEN, axum::Json(json!({ "error": wrong_key() }))).into_response()
+        }
+    };
     let token = door.token.clone();
     let api = move |headers: HeaderMap, body: axum::Json<Ask>| async move {
         // A page from elsewhere cannot read the token and cannot add this header
         // without the browser asking us first, which we never allow.
         let given = headers.get("x-masterbrain").and_then(|v| v.to_str().ok()).unwrap_or("");
         if !same_text(given, &token) {
-            return (
-                StatusCode::FORBIDDEN,
-                axum::Json(json!({ "error": t!("这个页面的钥匙不对，请从 masterbrain 重新打开", "this page's key is wrong; open it again from masterbrain") })),
-            )
-                .into_response();
+            return (StatusCode::FORBIDDEN, axum::Json(json!({ "error": wrong_key() }))).into_response();
         }
         match daemon.ask(body.0).await {
             Ok(v) => axum::Json(v).into_response(),
@@ -805,8 +1207,13 @@ fn web(daemon: Arc<Daemon>, door: Door) -> axum::Router {
         .route("/", file("text/html; charset=utf-8", include_str!("../assets/index.html")))
         .route("/app.js", file("text/javascript; charset=utf-8", include_str!("../assets/app.js")))
         .route("/app.css", file("text/css; charset=utf-8", include_str!("../assets/app.css")))
+        .route("/enter", post(enter))
         .route("/api", post(api))
         .layer(axum::middleware::from_fn(guard))
+}
+
+fn wrong_key() -> String {
+    t!("这个页面已经失效，请再点一次 masterbrain 重新打开", "this page is no longer valid; open masterbrain again")
 }
 
 /// Compares without stopping at the first difference.
@@ -855,6 +1262,10 @@ mod tests {
         out
     }
 
+    async fn raw_enter(p: u16, ticket: String) -> String {
+        raw(p, &format!("POST /enter HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Type: application/json\r\n"), &json!({ "ticket": ticket }).to_string()).await
+    }
+
     #[tokio::test]
     async fn other_web_pages_and_other_users_cannot_call_in() {
         let d = temp();
@@ -876,5 +1287,17 @@ mod tests {
             assert!(r.starts_with("HTTP/1.1 403"), "{why}: {r}");
         }
         assert_eq!(call(&daemon.home, &Ask::State).await.unwrap()["role"], "new");
+
+        // A ticket is good for one page.
+        let ticket = call(&daemon.home, &Ask::Ticket).await.unwrap()["ticket"].as_str().unwrap().to_string();
+        assert_ne!(ticket, *t);
+        let enter = |t: &str| raw_enter(p, t.to_string());
+        assert!(enter("x").await.starts_with("HTTP/1.1 403") && enter("").await.starts_with("HTTP/1.1 403"));
+        assert!(enter(&ticket).await.contains(t.as_str()));
+        assert!(enter(&ticket).await.starts_with("HTTP/1.1 403"));
+
+        // The next run has another key.
+        let (again, _server) = serve(daemon.clone()).await.unwrap();
+        assert_ne!(again.token, *t);
     }
 }

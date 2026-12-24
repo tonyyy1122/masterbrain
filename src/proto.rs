@@ -4,11 +4,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Normal traffic. Only paired machines are served.
-pub const ALPN_MAIN: &[u8] = b"masterbrain/1";
+pub const ALPN_MAIN: &[u8] = b"masterbrain/2";
 /// Joining. Refused unless a pairing code is open.
-pub const ALPN_PAIR: &[u8] = b"masterbrain-pair/1";
+pub const ALPN_PAIR: &[u8] = b"masterbrain-pair/2";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Names that the host gives to jobs and tasks. They become file names here, so
+/// nothing else is taken for one.
+pub fn valid_id(id: &str) -> bool {
+    (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
 
 /// Seconds since 1970.
 pub fn now() -> u64 {
@@ -164,6 +170,9 @@ pub struct Job {
     pub task: Task,
     pub approval: String,
     pub submitter: String,
+    /// Which step of its order it is.
+    #[serde(default)]
+    pub index: usize,
     #[serde(default)]
     pub after: Option<String>,
     #[serde(default)]
@@ -349,19 +358,108 @@ pub struct Resources {
     pub version: String,
 }
 
+/// A note and who signed it. See `trust`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Signed {
+    pub by: String,
+    /// The exact text that was signed.
+    pub body: String,
+    pub sig: String,
+}
+
+/// One change to who belongs and what is approved.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Rule {
+    pub seq: u64,
+    /// The hash of the rule before.
+    pub prev: String,
+    pub at: u64,
+    pub change: Change,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Change {
+    /// The first rule: this machine is the host.
+    Start {
+        name: String,
+        os: String,
+    },
+    /// A machine joins, or what it may do changes.
+    Device {
+        device: Device,
+    },
+    Remove {
+        id: String,
+    },
+    Approve {
+        key: String,
+        project: String,
+        name: String,
+    },
+    Unapprove {
+        key: String,
+    },
+}
+
+/// Work to do, as signed by the machine that sends it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Order {
+    /// The group of machines it is meant for.
+    pub group: String,
+    pub at: u64,
+    pub nonce: String,
+    pub project: String,
+    /// Run one after another. Files made by one are there for the next.
+    pub chain: Vec<ChainItem>,
+    /// Identifies the files that it starts from.
+    pub files: String,
+    pub instruction: String,
+    /// Whether it covers everything the project wants before a merge.
+    pub full: bool,
+}
+
+/// What came out of one step, as signed by the machine that did it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Outcome {
+    pub order: String,
+    pub index: usize,
+    pub ok: bool,
+    pub outputs: Vec<FileRef>,
+    /// Files that a develop session removed.
+    pub deleted: Vec<String>,
+}
+
+/// The latest rule that a machine knows, as signed by it. Until an owner device
+/// has seen this, an old rule may still count there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Heard {
+    pub group: String,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Approved {
+    pub at: u64,
+    pub by: String,
+    pub project: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Assignment {
     pub id: String,
-    pub project: String,
-    pub name: String,
-    pub task: Task,
+    pub order: Signed,
+    /// Which step of the order.
+    pub index: usize,
     pub vm: String,
-    pub instruction: String,
     pub keep: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncReply {
+    /// The number of the latest rule.
+    pub rules: u64,
     pub start: Vec<Assignment>,
     pub cancel: Vec<String>,
     pub keep: Vec<String>,
@@ -387,8 +485,10 @@ pub struct Finish {
     pub error: String,
     pub summary: Vec<String>,
     pub peak_mb: u64,
+    /// These two travel in the signed `Outcome` instead.
+    #[serde(skip)]
     pub outputs: Vec<FileRef>,
-    /// Files that a develop session removed.
+    #[serde(skip)]
     pub deleted: Vec<String>,
 }
 
@@ -398,19 +498,14 @@ pub struct ChainItem {
     pub task: Task,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Submit {
     /// An existing work to run another round for; empty to make a new one.
     pub work: String,
     pub title: String,
-    pub project: String,
-    pub branch: String,
-    /// Run one after another. Files made by one are there for the next.
-    pub chain: Vec<ChainItem>,
+    pub order: Signed,
     pub files: Vec<FileRef>,
-    pub instruction: String,
     pub keep: bool,
-    pub full: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,9 +531,13 @@ pub struct Overview {
     pub jobs: Vec<Job>,
     /// The asking machine may pair others and approve tasks.
     pub owner: bool,
+    /// The number of the latest rule.
+    pub rules: u64,
+    /// What each machine last said that it knows.
+    pub heard: Vec<Signed>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
     pub name: String,
@@ -447,6 +546,9 @@ pub struct Device {
     pub owner: bool,
     /// May send work, not only do it.
     pub submit: bool,
+    /// May do work, so its results are believed. Taken from a host that is only
+    /// to pass things on.
+    pub work: bool,
     pub paired: u64,
 }
 
@@ -457,23 +559,33 @@ pub struct Approval {
     pub name: String,
     pub task: Task,
     /// Zero while it waits for the person.
+    #[serde(default)]
     pub approved: u64,
 }
 
+/// The new machine's first message. It does not hold the code's secret, so the
+/// host cannot take the code over.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairRequest {
-    pub secret: String,
+    /// Says which code this is about.
+    pub gate: String,
     pub name: String,
     pub os: String,
+    /// The hash of a random value that is shown later. See `net::check_number`.
+    pub commit: String,
 }
 
+/// A machine that wants to join, as the host passes it on to the owner device
+/// that made the code.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingPair {
     pub id: String,
     pub name: String,
     pub os: String,
-    /// Both screens show this number.
-    pub check: String,
+    pub gate: String,
+    pub commit: String,
+    #[serde(default)]
+    pub reveal: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,37 +603,96 @@ pub enum Request {
     Hello,
     Overview,
     // Sending work.
-    MissingBlobs { hashes: Vec<String> },
+    MissingBlobs {
+        hashes: Vec<String>,
+    },
     PutBlobs,
-    StartWork { title: String, project: String, branch: String },
+    StartWork {
+        title: String,
+        project: String,
+        branch: String,
+    },
     Submit(Submit),
-    Cancel { id: String },
-    Retry { id: String },
-    Keep { id: String },
-    Log { id: String, offset: u64 },
-    Outputs { id: String },
-    GetOutputs { id: String, hashes: Vec<String> },
-    Merged { id: String, commit: String },
-    Note { id: String, note: String },
+    Cancel {
+        id: String,
+    },
+    Retry {
+        id: String,
+    },
+    Keep {
+        id: String,
+    },
+    Log {
+        id: String,
+        offset: u64,
+    },
+    /// The signed result of a job, with the order it belongs to.
+    Outputs {
+        id: String,
+    },
+    GetOutputs {
+        id: String,
+        hashes: Vec<String>,
+    },
+    Merged {
+        id: String,
+        commit: String,
+    },
+    Note {
+        id: String,
+        note: String,
+    },
     // Doing work.
-    Sync { resources: Box<Resources>, active: Vec<String> },
-    Source { id: String },
-    GetSource { id: String, hashes: Vec<String> },
-    Progress { id: String, progress: Progress },
-    Finish { id: String, finish: Finish },
-    // Only the host itself and owner devices.
-    PairOpen,
+    Sync {
+        resources: Box<Resources>,
+        active: Vec<String>,
+        heard: Signed,
+    },
+    Source {
+        id: String,
+    },
+    GetSource {
+        id: String,
+        hashes: Vec<String>,
+    },
+    Progress {
+        id: String,
+        progress: Progress,
+    },
+    Finish {
+        id: String,
+        finish: Finish,
+        outcome: Signed,
+    },
+    /// Rules newer than this one.
+    Rules {
+        after: u64,
+    },
+    // Only owner devices.
+    Change {
+        rule: Signed,
+    },
+    PairOpen {
+        gate: String,
+    },
     PairPending,
-    PairAnswer { id: String, yes: bool, owner: bool },
-    Devices,
-    RemoveDevice { id: String },
-    SetDevice { id: String, owner: bool, submit: bool },
+    PairNonce {
+        id: String,
+        nonce: String,
+    },
+    PairRefuse {
+        id: String,
+    },
     Approvals,
-    Approve { key: String },
-    Unapprove { key: String },
+    /// Takes a task that was never approved off the list.
+    Dismiss {
+        key: String,
+    },
     StopAll,
     Resume,
-    Audit { last: usize },
+    Audit {
+        last: usize,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -549,23 +720,33 @@ pub enum Reply {
         text: String,
         next: u64,
     },
-    Files {
+    /// The files that the order starts from, and the results of the steps before.
+    Source {
         files: Vec<FileRef>,
-        deleted: Vec<String>,
+        results: Vec<Signed>,
+    },
+    Outcome {
+        order: Signed,
+        index: usize,
+        outcome: Signed,
     },
     Sync(SyncReply),
-    PairCode {
-        code: String,
-        expires: u64,
+    Rules {
+        rules: Vec<Signed>,
+        /// The number of the latest one.
+        seq: u64,
     },
+    /// Someone else changed the rules first; look again.
+    Behind,
     Pending {
         pending: Vec<PendingPair>,
     },
+    PairNonce {
+        nonce: String,
+    },
     Paired {
         host_name: String,
-    },
-    Devices {
-        devices: Vec<Device>,
+        rules: Vec<Signed>,
     },
     Approvals {
         approvals: Vec<Approval>,
