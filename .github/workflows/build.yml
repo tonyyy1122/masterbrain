@@ -40,6 +40,28 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: cargo test --locked over_the_public_relays -- --ignored
+      # A VM without a disk, and a user of this machine in place of one inside a VM.
+      # No Windows is installed in a VM here, so the way in is tried on this machine.
+      - name: Hyper-V (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:MB_USER = 'mbdrill'
+          $env:MB_PASSWORD = 'Aa1!' + [guid]::NewGuid()
+          Write-Host "::add-mask::$env:MB_PASSWORD"
+          New-LocalUser $env:MB_USER -Password (ConvertTo-SecureString $env:MB_PASSWORD -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-544 -Member $env:MB_USER
+          Enable-PSRemoting -SkipNetworkProfileCheck -Force | Out-Null
+          cargo test --locked works_inside_a_session -- --ignored --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Service vmms -ErrorAction SilentlyContinue | Format-List Name, Status
+          if (-not (Get-Command New-VM -ErrorAction SilentlyContinue)) { Write-Host '::notice::No Hyper-V on this runner.'; exit 0 }
+          New-VM -Name mb-drill -Generation 1 -MemoryStartupBytes 64MB -NoVHD | Out-Null
+          Checkpoint-VM -Name mb-drill -SnapshotName clean
+          cargo test --locked drives_a_real_vm -- --ignored --nocapture
+          exit $LASTEXITCODE
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Add the Apple chip half (Mac)
         if: runner.os == 'macOS'

@@ -124,6 +124,7 @@ impl Worker {
     pub fn recheck(&self) {
         self.sampler.lock().unwrap().recheck_tools();
         self.survey.lock().unwrap().0 = None;
+        crate::hyperv::recheck();
     }
 
     pub fn check(&self) -> Result<Resources> {
@@ -137,9 +138,12 @@ impl Worker {
         let mut s = self.survey.lock().unwrap();
         // Starting vmrun takes a moment, so not on every round.
         if s.0.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
-            *s = (Some(Instant::now()), vmware::survey(&config));
+            let mut all = vmware::survey(&config);
+            crate::hyperv::add(&mut all, &config);
+            *s = (Some(Instant::now()), all);
         }
         r.vmware = s.1.info.clone();
+        r.hyperv = s.1.hyperv.clone();
         r.vms = s.1.vms.clone();
         r.update = self.updates.view();
         r.remote = crate::remote::view(&self.home, &config);
@@ -448,10 +452,10 @@ impl Worker {
         cancel: watch::Receiver<bool>,
         keep: watch::Receiver<bool>,
     ) -> Result<Finish> {
-        let vm = vmware::Session::open(config, &a.vm, cancel.clone())?;
+        let vm = crate::guest::Session::open(config, &a.vm, cancel.clone())?;
         log.hide(vm.secrets());
         let (l1, l2) = (log.clone(), log.clone());
-        let report = vmware::Report { log: &move |s| l1.say(s), step: &move |s, i, n| l2.step(s, i, n) };
+        let report = crate::guest::Report { log: &move |s| l1.say(s), step: &move |s, i, n| l2.step(s, i, n) };
         let ran = vm.test(&a.task, dir, &report).await;
         if ran.is_ok() && *keep.borrow() && !*cancel.borrow() {
             log.say(t!("虛擬機留著沒關，用完按取消", "the VM is left on; cancel when you are done with it"));
@@ -474,7 +478,7 @@ impl Worker {
 
     fn vm_result(&self, a: &Checked, dir: &Path, log: &JobLog, code: i32) -> Result<Finish> {
         let mut globs = a.task.outputs.clone();
-        globs.push(vmware::SCREENSHOT.into());
+        globs.push(crate::guest::SCREENSHOT.into());
         globs.extend(a.task.vm.iter().flat_map(|v| &v.copy_out).map(|c| c.to.clone()));
         let error = if code == 0 { String::new() } else { t!("虛擬機裡的測試失敗，代碼 {}", "the test in the VM failed with code {}", code) };
         Ok(Finish { ok: code == 0, exit_code: code, error, outputs: self.gather(dir, &globs, log)?, ..Default::default() })

@@ -121,7 +121,7 @@ pub fn check_outcome(done: &Outcome, task: &Task) -> Result<()> {
     let kind = task.kind;
     let mut may = task.outputs.clone();
     if kind == Kind::VmTest {
-        may.push(crate::vmware::SCREENSHOT.into());
+        may.push(crate::guest::SCREENSHOT.into());
         may.extend(task.vm.iter().flat_map(|v| &v.copy_out).map(|c| c.to.clone()));
     }
     let may = crate::project::patterns(&may)?;
@@ -579,7 +579,7 @@ mod tests {
             assert!(check_outcome(&done(bad), &t).is_err(), "{bad}");
         }
         (t.kind, t.outputs) = (Kind::VmTest, vec![]);
-        assert!(check_outcome(&done(crate::vmware::SCREENSHOT), &t).is_ok() && check_outcome(&done("a"), &t).is_err());
+        assert!(check_outcome(&done(crate::guest::SCREENSHOT), &t).is_ok() && check_outcome(&done("a"), &t).is_err());
     }
 
     #[test]

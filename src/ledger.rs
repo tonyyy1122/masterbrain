@@ -4,7 +4,7 @@
 //! machine may be in use in total (70% unless changed), and a job is only sent
 //! where it fits under that line.
 
-use crate::proto::{Kind, Resources, Task, Vm};
+use crate::proto::{Kind, Resources, Task, Vm, VmwareInfo};
 use crate::t;
 use std::collections::HashSet;
 
@@ -202,15 +202,19 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
 }
 
 fn pick_vm<'a>(m: &'a Machine, task: &Task) -> Result<&'a Vm, Fit> {
-    if let Some(v) = &m.res.vmware
-        && !v.ready
-    {
-        return Err(Fit::No(t!("VMware 不能用：{}", "VMware cannot be used: {}", v.problem)));
-    }
+    let broken = |v: &Option<VmwareInfo>| v.as_ref().filter(|v| !v.ready).map(|v| v.problem.clone());
     let wanted = task.vm.as_ref().map(|v| v.name.as_str()).unwrap_or("");
     let os = if task.needs.os.is_empty() { "windows" } else { &task.needs.os };
-    let fits: Vec<&Vm> = m.res.vms.iter().filter(|v| v.test && (wanted.is_empty() || v.name == wanted) && v.guest_os == os).collect();
+    let fits = m.res.vms.iter().filter(|v| v.test && (wanted.is_empty() || v.name == wanted) && v.guest_os == os);
+    // Which of its VMs are on is not known while a program cannot be asked.
+    let fits: Vec<&Vm> = fits.filter(|v| broken(if v.hyperv { &m.res.hyperv } else { &m.res.vmware }).is_none()).collect();
     if fits.is_empty() {
+        if let Some(why) = broken(&m.res.vmware) {
+            return Err(Fit::No(t!("VMware 不能用：{}", "VMware cannot be used: {}", why)));
+        }
+        if let Some(why) = broken(&m.res.hyperv) {
+            return Err(Fit::No(t!("Hyper-V 不能用：{}", "Hyper-V cannot be used: {}", why)));
+        }
         return Err(Fit::No(t!("沒有符合的測試虛擬機", "no matching test VM")));
     }
     let taken: HashSet<&str> = m.loads.iter().map(|l| l.vm.as_str()).collect();
@@ -249,7 +253,7 @@ pub fn choose(machines: &[Machine], task: &Task) -> Result<Place, (Vec<String>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{Grants, Needs, VmwareInfo};
+    use crate::proto::{Grants, Needs};
 
     fn machine(total_gb: u64, used_gb: u64) -> Resources {
         Resources {
@@ -265,7 +269,7 @@ mod tests {
         }
     }
     fn vm(name: &str, gb: u64, running: bool, test: bool) -> Vm {
-        Vm { name: name.into(), memory_mb: gb * 1024, cpus: 2, guest_os: "windows".into(), running, test }
+        Vm { name: name.into(), memory_mb: gb * 1024, cpus: 2, guest_os: "windows".into(), running, test, hyperv: false }
     }
     fn task(kind: Kind, gb: u64) -> Task {
         Task {
@@ -361,6 +365,17 @@ mod tests {
         res.vms = vec![vm("test", 8, false, true)];
         let Fit::Yes(p) = fit(&on(&res, &[]), &t) else { panic!() };
         assert_eq!((p.vm.as_str(), p.reserve_mb), ("test", 8 * 1024));
+    }
+
+    #[test]
+    fn a_vm_of_one_program_does_not_wait_for_the_other() {
+        let mut res = machine(32, 4);
+        res.vms = vec![Vm { hyperv: true, ..vm("test", 4, false, true) }];
+        res.vmware = Some(VmwareInfo { ready: false, problem: "XYZ".into(), ..Default::default() });
+        assert!(matches!(fit(&on(&res, &[]), &task(Kind::VmTest, 0)), Fit::Yes(p) if p.vm == "test"));
+        res.hyperv = Some(VmwareInfo { ready: false, problem: "ABC".into(), ..Default::default() });
+        res.vmware = None;
+        assert!(matches!(fit(&on(&res, &[]), &task(Kind::VmTest, 0)), Fit::No(r) if r.contains("ABC")));
     }
 
     #[test]

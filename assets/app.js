@@ -593,7 +593,7 @@ function mayDo(g, r, send, said) {
   const memory = T("總記憶體最多用到", "Total memory in use, at most"), cpu = T("處理器最多用到", "Processor in use, at most");
   return [
     box("build", T("編譯", "Builds")), box("test", T("測試", "Tests")),
-    box("vmtest", T("在 VMware 虛擬機裡測試", "Tests in a VMware VM"), !r.vmware ? T("這台沒有 VMware。目前還不支援 Hyper-V。", "There is no VMware here. Hyper-V is not supported yet.") : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
+    box("vmtest", T("在虛擬機裡測試", "Tests in a VM"), !r.vmware && !r.hyperv ? (r.os === "windows" ? T("這台沒有 VMware，也沒有打開 Hyper-V", "There is no VMware here, and Hyper-V is not turned on") : T("這台沒有 VMware", "There is no VMware here")) : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
     box("develop", T("用這台的 Claude Code 改程式碼", "Editing code with the Claude Code on this computer"), said.develop || (tools.includes("claude") ? "" : T("這台沒找到 Claude Code", "Claude Code was not found here"))),
     said.claude,
     el("div", { class: "row" }, memory, num("memory_percent", memory), "%"),
@@ -637,12 +637,12 @@ function setMachine(m) {
 }
 
 function vmForm(file) {
-  const [name, vmx] = file;
+  const [name, vmx] = file, hyper = vmx.startsWith("hyperv:");
   const box = el("div", { class: "vm" });
   const f = { name: el("input", { type: "text", value: name }), snap: el("select"), user: el("input", { type: "text", autocomplete: "off" }), pass: el("input", { type: "password", autocomplete: "new-password" }), vp: el("input", { type: "password", autocomplete: "new-password" }) };
   const start = button(T("標記為測試用", "Mark for testing"), async () => {
     const { snapshots } = await ask("snapshots", { vmx });
-    if (!snapshots.length) throw new Error(T("這個虛擬機還沒有快照。先在 VMware 裡建一個乾淨的快照。", "This VM has no snapshot yet. Make a clean one in VMware first."));
+    if (!snapshots.length) throw new Error(hyper ? T("這個虛擬機還沒有檢查點。先在 Hyper-V 管理員裡建一個乾淨的檢查點。", "This VM has no checkpoint yet. Make a clean one in Hyper-V Manager first.") : T("這個虛擬機還沒有快照。先在 VMware 裡建一個乾淨的快照。", "This VM has no snapshot yet. Make a clean one in VMware first."));
     f.snap.replaceChildren(...snapshots.map((s) => el("option", { value: s }, s)));
     $("here").dataset.busy = "1";
     const close = () => { delete $("here").dataset.busy; shown.here = ""; };
@@ -650,16 +650,27 @@ function vmForm(file) {
     no.addEventListener("click", () => { close(); refresh(true); });
     box.replaceChildren(
       el("div", { class: "amber" }, T("測試時會還原快照，快照之後的改動都會不見。請用專門複製出來測試的虛擬機，不要選平常在用的。", "Testing reverts it to the snapshot, and everything since is lost. Use a copy made for testing, not a VM you work in.")),
-      el("label", {}, T("名稱", "Name"), f.name), el("label", {}, T("要還原到的快照", "Snapshot to revert to"), f.snap),
+      el("label", {}, T("名稱", "Name"), f.name), el("label", {}, hyper ? T("要還原到的檢查點", "Checkpoint to go back to") : T("要還原到的快照", "Snapshot to revert to"), f.snap),
       el("label", {}, T("虛擬機裡的 Windows 帳號", "Windows user in the VM"), f.user), el("label", {}, T("它的密碼（用測試專用的密碼）", "Its password (use one made for testing)"), f.pass),
-      el("label", {}, T("虛擬機的加密密碼（沒有就留空）", "The VM’s encryption password (if any)"), f.vp),
+      !hyper && el("label", {}, T("虛擬機的加密密碼（沒有就留空）", "The VM’s encryption password (if any)"), f.vp),
+      hyper && dim(T("虛擬機裡要是 Windows 10 或 Server 2016 以上。要在桌面上跑有視窗的程式的話，先在裡面登入這個帳號，再拍檢查點。", "It takes Windows 10 or Server 2016 or later in the VM. To run programs with windows on its desktop, sign in there as this user before you make the checkpoint.")),
       el("div", { class: "row" }, button(T("確定，可以還原它", "Yes, it may be reverted"), async () => {
         await ask("vm_add", { name: f.name.value, vmx, snapshot: f.snap.value, user: f.user.value, password: f.pass.value, vm_password: f.vp.value });
         close();
       }, "main"), no));
   });
-  box.append(el("div", { class: "row" }, name, start), dim(vmx));
+  box.append(el("div", { class: "row" }, name, start), dim(hyper ? "Hyper-V" : vmx));
   return box;
+}
+
+/** How the person lets their account use Hyper-V. This is for them to do, as it takes an administrator. */
+function hyperVRight() {
+  const who = (S.check.hyperv.account || "").replaceAll("'", "''");
+  if (!who) return null;
+  return el("li", {}, el("details", { class: "small" }, el("summary", {}, T("怎麼讓這個帳號用 Hyper-V？", "How do I let this account use Hyper-V?")),
+    p(T("在開始功能表找 PowerShell，按右鍵選「以系統管理員身分執行」，貼上這一行。做完登出 Windows 再登入一次。", "Find PowerShell in the Start menu, right-click it and choose “Run as administrator”, then paste this line. Afterwards sign out of Windows and in again.")),
+    command(`Add-LocalGroupMember -SID S-1-5-32-578 -Member '${who}'`),
+    dim(T("這會讓這個帳號管理這台所有的虛擬機，權限很大，在這裡編譯的程式也用同一個帳號。只在你信得過的專案上用。", "This lets the account manage every VM on this computer, which is a lot, and builds here run under the same account. Do this only for projects you trust."))));
 }
 
 /** A command to paste into a terminal. */
@@ -738,7 +749,7 @@ function ai() {
 
 function here() {
   if (S.role === "new" || !S.check) return null;
-  const c = S.check, v = c.vmware;
+  const c = S.check, v = c.vmware, h = c.hyperv;
   if (!c.total_mb) return [el("h2", {}, T("這台電腦", "This computer")), dim(T("正在檢查…", "Having a look…"))];
   const tools = Object.keys(c.tools || {});
   const line = (ok, text) => el("li", {}, el("span", { class: ok ? "green" : "amber" }, ok ? "✓ " : "– "), text);
@@ -759,15 +770,17 @@ function here() {
           line(true, T(`處理器 ${c.cpus} 核心`, `${c.cpus} processor cores`)),
           line(tools.length > 0, T("編譯工具：", "Build tools: ") + (list(tools) || T("沒找到", "none found"))),
           c.os === "windows" && !tools.includes("msbuild") && line(false, T("沒找到 MSBuild。舊版 .NET Framework 專案需要 Visual Studio 或 Build Tools。", "MSBuild was not found. Old .NET Framework projects need Visual Studio or its Build Tools.")),
-          v && line(v.ready, `${v.product} ${v.version}` + (v.ready ? T(`，找到 ${c.vms.length} 個虛擬機`, `, ${c.vms.length} VMs found`) : "")),
-          v && !v.ready && el("li", { class: "red" }, T("VMware 說：", "VMware says: ") + v.problem))),
+          v && line(v.ready, `${v.product} ${v.version}` + (v.ready ? T(`，找到 ${c.vms.filter((x) => !x.hyperv).length} 個虛擬機`, `, ${c.vms.filter((x) => !x.hyperv).length} VMs found`) : "")),
+          v && !v.ready && el("li", { class: "red" }, T("VMware 說：", "VMware says: ") + v.problem),
+          h && line(h.ready, "Hyper-V" + (h.ready ? T(`，找到 ${c.vms.filter((x) => x.hyperv).length} 個虛擬機`, `, ${c.vms.filter((x) => x.hyperv).length} VMs found`) : T("：", ": ") + h.problem)),
+          h && !h.ready && hyperVRight())),
       el("div", { class: "card" },
         el("h3", {}, T("它可以做什麼", "What it may do")),
         dim(T("沒勾的都不會派給它。", "Whatever is not ticked is never sent to it.")),
         S.host_id && dim(T("這台是指揮電腦。在這裡跑的編譯和測試，程式裡若有壞東西，就能拿到你的核准權。能讓別台跑，就別勾。", "This is a control computer. A bad program in a build or test that runs here could approve things as you. Leave these off if another computer can do it.")),
         mayDo(S.grants, c, send, { vm: T("先在下面標記測試虛擬機", "mark a test VM below first"), claude: claudeHere(c.os), develop: S.is_host && !S.host_id && NO_CODE() }),
         dim(T("包含系統、其他程式和開著的虛擬機。會超過的工作就排隊或換一台。", "Counts the system, other programs and VMs that are on. A job that would pass it waits or goes elsewhere.")))),
-    v && el("div", { class: "card" },
+    (v || h?.ready) && el("div", { class: "card" },
       el("h3", {}, T("虛擬機", "Virtual machines")),
       tests.map((t) => el("div", { class: "vm" }, el("div", { class: "row" }, el("b", {}, t.name), dim(T(`測試用，快照：${t.snapshot}`, `for testing, snapshot: ${t.snapshot}`)), careful(T("取消標記", "Unmark"), "", () => ask("vm_remove", { name: t.name }))))),
       (S.vm_files || []).filter(([, f]) => !marked.has(f)).map(vmForm),
@@ -1055,9 +1068,9 @@ function draw() {
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);
   const going = o?.jobs.some((j) => j.state === "running" || j.state === "kept");
   part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
-  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, !!m.resources.vmware]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
+  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, !!m.resources.vmware, !!m.resources.hyperv]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
   const c = S.check;
-  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
   part("devices", [S.devices, S.host_id, !!S.adding || !!S.left], devices);
   // On its own, so that it does not redraw a question that is being answered.
