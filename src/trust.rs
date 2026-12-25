@@ -79,7 +79,7 @@ impl Signed {
             // One spelling only, as names are compared as text everywhere.
             id.to_string() == self.by && id.verify(Signed::bytes::<T>(&self.by, &self.body).as_bytes(), &Signature::from_bytes(&sig)).is_ok()
         });
-        ensure!(ok, t!("签名不对，内容可能被改过", "the signature is wrong; this may have been changed on the way"));
+        ensure!(ok, t!("簽名不對，內容可能被改過", "the signature is wrong; this may have been changed on the way"));
         Ok(serde_json::from_str(&self.body)?)
     }
 
@@ -127,11 +127,11 @@ pub fn check_outcome(done: &Outcome, task: &Task) -> Result<()> {
         safe_join(Path::new("/x"), p)?;
         ensure!(
             kind != Kind::Develop || !develop::off_limits(p),
-            t!("结果里有不能改的文件，没有采用：{}", "the result was not taken: it changes a file that is off limits: {}", p)
+            t!("結果裡有不能改的檔案，沒有採用：{}", "the result was not taken: it changes a file that is off limits: {}", p)
         );
     }
     for f in done.outputs.iter().filter(|_| kind != Kind::Develop) {
-        ensure!(may.is_match(&f.path), t!("结果里有没核准要带回的文件：{}", "the result has a file that was not approved as an output: {}", f.path));
+        ensure!(may.is_match(&f.path), t!("結果裡有沒核准要帶回的檔案：{}", "the result has a file that was not approved as an output: {}", f.path));
     }
     files_hash(&done.outputs).map(drop)
 }
@@ -176,7 +176,7 @@ impl Rules {
     pub fn add(&mut self, s: &Signed) -> Result<Change> {
         let r: Rule = s.open()?;
         ensure!(r.seq == self.seq + 1 && r.prev == self.head, "this rule does not follow the last one");
-        ensure!(self.owner(&s.by), t!("只有管理装置能改", "only an owner device may change this"));
+        ensure!(self.owner(&s.by), t!("只有管理裝置能改", "only an owner device may change this"));
         let mut next = self.clone();
         match &r.change {
             Change::Start { .. } => bail!("a second start"),
@@ -186,7 +186,7 @@ impl Rules {
                 next.members.insert(device.id.clone(), device.clone());
             }
             Change::Remove { id } => {
-                ensure!(*id != self.host, t!("主机不能移除", "the host cannot be removed"));
+                ensure!(*id != self.host, t!("主機不能移除", "the host cannot be removed"));
                 next.members.remove(id).context("no such device")?;
             }
             Change::Approve { key, project, name } => {
@@ -195,7 +195,7 @@ impl Rules {
             }
             Change::Unapprove { key } => drop(next.approved.remove(key).context("no such approval")?),
         }
-        ensure!(next.members.values().any(|m| m.owner), t!("至少要留一台管理装置", "at least one owner device has to stay"));
+        ensure!(next.members.values().any(|m| m.owner), t!("至少要留一台管理裝置", "at least one owner device has to stay"));
         (next.seq, next.head) = (r.seq, s.hash::<Rule>());
         *self = next;
         Ok(r.change)
@@ -216,14 +216,14 @@ impl Rules {
     /// An order from a machine that may send work, and not too old if `time` is given.
     pub fn check_order(&self, s: &Signed, time: Option<u64>) -> Result<Order> {
         let o: Order = s.open()?;
-        ensure!(self.may_send(&s.by), t!("送出这个工作的电脑没有派工作的权限", "the machine that sent this work may not send any"));
+        ensure!(self.may_send(&s.by), t!("送出這個工作的電腦沒有派工作的權限", "the machine that sent this work may not send any"));
         ensure!(o.group == self.group, "that order is for another group of machines");
         ensure!(!o.chain.is_empty() && o.chain.len() <= 20, "nothing to run");
         if let Some(time) = time {
             ensure!(
                 o.at <= time + CLOCK_SLACK && time <= o.at + ORDER_LIFETIME,
                 t!(
-                    "这个工作送出超过 7 天了（或两台电脑的时间差太多），请重新送一次",
+                    "這個工作送出超過 7 天了（或兩台電腦的時間差太多），請重新送一次",
                     "this work was sent more than 7 days ago, or the clocks of the two machines differ too much; send it again"
                 )
             );
@@ -236,7 +236,7 @@ impl Rules {
         let item = o.chain.get(index).context("no such step")?;
         ensure!(
             self.approved.contains_key(&approval_key(&o.project, &item.name, &item.task)),
-            t!("没有管理装置核准过这个任务，这台电脑不执行", "no owner device has approved this task, so this machine will not run it")
+            t!("沒有管理裝置核准過這個任務，這台電腦不執行", "no owner device has approved this task, so this machine will not run it")
         );
         Ok(item)
     }
@@ -252,7 +252,7 @@ impl Rules {
         let r: Outcome = s.open()?;
         ensure!(
             self.members.get(&s.by).is_some_and(|m| m.work),
-            t!("结果来自不能干活或已移除的电脑", "the result is from a machine that may not do work or was removed")
+            t!("結果來自不能執行工作或已移除的電腦", "the result is from a machine that may not do work or was removed")
         );
         ensure!(r.order == order.hash::<Order>() && r.index == index, "that result belongs to other work");
         check_outcome(&r, &o.chain.get(index).context("no such step")?.task)?;
@@ -261,7 +261,7 @@ impl Rules {
 
     /// The files for a step, worked out from the order and the results before it.
     pub fn files_for(&self, order: &Signed, o: &Order, index: usize, files: Vec<FileRef>, results: &[Signed]) -> Result<Vec<FileRef>> {
-        ensure!(files_hash(&files)? == o.files, t!("文件和送出时签名的不一样", "the files are not the ones that were signed when this was sent"));
+        ensure!(files_hash(&files)? == o.files, t!("檔案和送出時簽名的不一樣", "the files are not the ones that were signed when this was sent"));
         ensure!(results.len() == index, "results are missing");
         let mut files = files;
         for (i, s) in results.iter().enumerate() {
@@ -287,7 +287,7 @@ impl Trust {
     }
 
     pub fn get(&self) -> Result<Rules> {
-        self.rules.lock().unwrap().clone().context(t!("这台电脑要重新配对", "this machine has to be paired again"))
+        self.rules.lock().unwrap().clone().context(t!("這台電腦要重新配對", "this machine has to be paired again"))
     }
 
     pub fn set(&self, new: Option<Rules>) -> Result<()> {
@@ -307,7 +307,7 @@ impl Trust {
             let Reply::Rules { rules: list, seq } = link.call(&Request::Rules { after }).await? else { bail!("unexpected reply") };
             ensure!(
                 seq >= after,
-                t!("主机的记录比这台电脑知道的还旧，先不接工作", "the host's records are older than what this machine has seen; no work is taken")
+                t!("主機的記錄比這台電腦知道的還舊，先不接工作", "the host's records are older than what this machine has seen; no work is taken")
             );
             ensure!(seq == after || !list.is_empty(), "the host holds rules back");
             let mut rules = self.rules.lock().unwrap();

@@ -109,20 +109,20 @@ pub fn template(dir: &Path) -> String {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "my-project".into());
     let q = |s: &str| toml::Value::String(s.to_string()).to_string();
     let head = t!(
-        "# masterbrain 的项目设置。改了任务以后，要在主机或管理装置上重新核准。\nproject = {}\n",
+        "# masterbrain 的專案設定。改了任務以後，要在主機或管理裝置上重新核准。\nproject = {}\n",
         "# masterbrain project settings. After a task is changed it has to be approved again.\nproject = {}\n",
         q(&name)
     );
     let Some(f) = detect(dir) else {
         let note =
-            t!("# 没认出项目类型，请把 run 换成你平常的编译命令。", "# The kind of project was not recognised; replace run with your usual build command.");
+            t!("# 沒認出專案類型，請把 run 換成你平常的編譯命令。", "# The kind of project was not recognised; replace run with your usual build command.");
         return format!(
             "{head}flow = [\"build\"]\n\n{note}\n[tasks.build]\nkind = \"build\"\nneeds = {{ memory_mb = 4096, cpus = 2 }}\noutputs = [\"dist/**\"]\nsteps = [\n  {{ name = \"build\", run = [\"make\"] }},\n]\n"
         );
     };
     let entry = q(&f.entry);
     let os = if f.old_style || f.windows_only.is_some() { ", os = \"windows\"" } else { "" };
-    let (restore, build, compile) = (t!("还原套件", "restore packages"), t!("编译", "build"), t!("测试", "test"));
+    let (restore, build, compile) = (t!("還原套件", "restore packages"), t!("編譯", "build"), t!("測試", "test"));
     let steps = if f.old_style {
         format!(
             "  {{ name = {r}, run = [\"msbuild\", {entry}, \"/t:Restore\", \"/p:RestorePackagesConfig=true\", \"/nologo\"] }},\n  {{ name = {b}, run = [\"msbuild\", {entry}, \"/p:Configuration=Release\", \"/m\", \"/nr:false\", \"/nologo\", \"/v:minimal\"] }},\n",
@@ -140,7 +140,7 @@ pub fn template(dir: &Path) -> String {
     let with_tests = f.tests && !f.old_style;
     let flow = if with_tests { "[\"build\", \"test\"]" } else { "[\"build\"]" };
     let mem = t!(
-        "# memory_mb 先填估计值，跑过几次后 masterbrain 会建议更准的数字。",
+        "# memory_mb 先填估計值，跑過幾次後 masterbrain 會建議更準的數字。",
         "# Start with a guess for memory_mb; masterbrain suggests a better number after a few runs."
     );
     let mut out = format!(

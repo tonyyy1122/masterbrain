@@ -47,7 +47,7 @@ pub fn desktop_bundle(home: &Home) -> Result<PathBuf> {
         "name": "masterbrain",
         "display_name": "masterbrain",
         "version": crate::proto::VERSION,
-        "description": t!("把编译和测试派到你自己的其他电脑", "Send builds and tests to your other computers"),
+        "description": t!("把編譯和測試派到你自己的其他電腦", "Send builds and tests to your other computers"),
         "author": { "name": "tonyyy1122", "url": "https://github.com/tonyyy1122/masterbrain" },
         "license": "Apache-2.0",
         "server": {
@@ -71,7 +71,7 @@ pub fn desktop_bundle(home: &Home) -> Result<PathBuf> {
 
 pub fn add_to_claude_code(home: &Home) -> Result<String> {
     let exe = swap::installed(home)?;
-    let claude = sys::which("claude").context(t!("这台电脑没有装 Claude Code", "Claude Code is not installed on this machine"))?;
+    let claude = sys::which("claude").context(t!("這台電腦沒有裝 Claude Code", "Claude Code is not installed on this machine"))?;
     // Adding fails if it is there already, perhaps with an old path.
     let _ = sys::quiet(&claude).args(["mcp", "remove", "--scope", "user", "masterbrain"]).output();
     let out = sys::quiet(&claude).args(["mcp", "add", "--scope", "user", "masterbrain", "--"]).arg(&exe).arg("mcp").output()?;
@@ -113,7 +113,7 @@ pub fn autostart(home: &Home, on: bool) -> Result<()> {
             std::fs::remove_file(&file)?;
         }
     } else {
-        anyhow::bail!(t!("这个系统还不支持自动启动", "starting with the computer is not supported on this system yet"));
+        anyhow::bail!(t!("這個系統還不支援自動啟動", "starting with the computer is not supported on this system yet"));
     }
     Ok(())
 }

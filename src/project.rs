@@ -111,12 +111,12 @@ fn check_text(name: &str, t: &Task) -> Result<()> {
     let copies = t.vm.iter().flat_map(|v| v.copy_in.iter().chain(&v.copy_out).flat_map(|c| [&c.from, &c.to]).chain([&v.name]));
     let model = t.develop.iter().map(|d| &d.model);
     for s in steps.chain(copies).chain(model).chain(&t.outputs).chain(&t.needs.tools).chain([&t.needs.machine]) {
-        ensure!(plain(s), t!("{}：里面有看不见的字符：{:?}", "{}: there are invisible characters in {:?}", name, s));
+        ensure!(plain(s), t!("{}：裡面有看不見的字元：{:?}", "{}: there are invisible characters in {:?}", name, s));
     }
     for s in &t.steps {
         for k in s.env.keys() {
             let ok = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || "_().-".contains(c));
-            ensure!(ok, t!("{}：环境变量的名称不对：{:?}", "{}: bad name for an environment variable: {:?}", name, k));
+            ensure!(ok, t!("{}：環境變數的名稱不對：{:?}", "{}: bad name for an environment variable: {:?}", name, k));
         }
         if t.kind == Kind::VmTest {
             // These become lines of a command file, where such characters would start another command.
@@ -124,7 +124,7 @@ fn check_text(name: &str, t: &Task) -> Result<()> {
             let ok = s.run.iter().all(line)
                 && s.env.values().all(|v| line(v) && !v.contains('"'))
                 && !s.dir.contains(['"', '%', '&', '|', '<', '>', '^', '\n', '\t']);
-            ensure!(ok, t!("{}：步骤“{}”里有虚拟机测试不能用的字符", "{}: step \"{}\" has characters that a VM test cannot use", name, s.name));
+            ensure!(ok, t!("{}：步驟「{}」裡有虛擬機測試不能用的字元", "{}: step \"{}\" has characters that a VM test cannot use", name, s.name));
         }
     }
     Ok(())
@@ -133,29 +133,29 @@ fn check_text(name: &str, t: &Task) -> Result<()> {
 /// A project's name is shown next to what the person approves.
 pub fn check_name(project: &str) -> Result<()> {
     let ok = !project.trim().is_empty() && project.chars().count() <= 100 && plain(project) && !project.contains(['\n', '\t']);
-    ensure!(ok, t!("项目名称不对：{:?}", "bad project name: {:?}", project));
+    ensure!(ok, t!("專案名稱不對：{:?}", "bad project name: {:?}", project));
     Ok(())
 }
 
 pub fn check_task(name: &str, t: &Task) -> Result<()> {
     let ok = !name.is_empty() && name.len() <= 60 && name.chars().all(|c| c.is_alphanumeric() || "-_".contains(c));
-    ensure!(ok, t!("任务名称只能用文字、数字、- 和 _：{:?}", "task names may only have letters, digits, - and _: {:?}", name));
+    ensure!(ok, t!("任務名稱只能用文字、數字、- 和 _：{:?}", "task names may only have letters, digits, - and _: {:?}", name));
     ensure!(
         ["", "windows", "macos", "linux"].contains(&t.needs.os.as_str()),
-        t!("{}：os 要写 windows、macos 或 linux", "{}: os must be windows, macos or linux", name)
+        t!("{}：os 要寫 windows、macos 或 linux", "{}: os must be windows, macos or linux", name)
     );
     if t.kind != Kind::Develop {
-        ensure!(!t.steps.is_empty(), t!("{}：至少要有一个步骤", "{}: needs at least one step", name));
+        ensure!(!t.steps.is_empty(), t!("{}：至少要有一個步驟", "{}: needs at least one step", name));
     }
     for s in &t.steps {
-        ensure!(s.run.first().is_some_and(|p| !p.is_empty()), t!("{}：步骤“{}”没有写 run", "{}: step \"{}\" has no run", name, s.name));
+        ensure!(s.run.first().is_some_and(|p| !p.is_empty()), t!("{}：步驟「{}」沒有寫 run", "{}: step \"{}\" has no run", name, s.name));
         if !s.dir.is_empty() {
             safe_join(Path::new("/x"), &s.dir)?;
         }
     }
     if matches!(t.kind, Kind::Build | Kind::Test) {
-        ensure!(t.needs.memory_mb > 0, t!("{}：要填 needs.memory_mb，才能按内存派工", "{}: set needs.memory_mb, so it can be placed by memory", name));
-        ensure!(t.vm.is_none(), t!("{}：只有 vmtest 能写 vm", "{}: only a vmtest may have vm", name));
+        ensure!(t.needs.memory_mb > 0, t!("{}：要填 needs.memory_mb，才能按記憶體派工", "{}: set needs.memory_mb, so it can be placed by memory", name));
+        ensure!(t.vm.is_none(), t!("{}：只有 vmtest 能寫 vm", "{}: only a vmtest may have vm", name));
     }
     patterns(&t.outputs)?;
     check_text(name, t)
@@ -171,13 +171,13 @@ impl Project {
     pub fn load(dir: &Path) -> Result<Project> {
         let path = dir.join(FILE);
         let raw = std::fs::read_to_string(&path).with_context(|| {
-            t!("{} 里没有 {}，请先在进度页加入这个项目", "there is no {1} in {0}; add the project on the masterbrain page first", dir.display(), FILE)
+            t!("{} 裡沒有 {}，請先在進度頁加入這個專案", "there is no {1} in {0}; add the project on the masterbrain page first", dir.display(), FILE)
         })?;
         let mut p: Project = toml::from_str(&raw).with_context(|| format!("{}", path.display()))?;
-        ensure!(!p.project.trim().is_empty(), t!("{} 要有 project 名称", "{} needs a project name", FILE));
+        ensure!(!p.project.trim().is_empty(), t!("{} 要有 project 名稱", "{} needs a project name", FILE));
         check_name(&p.project)?;
         for f in &p.flow {
-            ensure!(p.tasks.contains_key(f), t!("flow 里的“{}”不在 tasks 里", "\"{}\" in flow is not in tasks", f));
+            ensure!(p.tasks.contains_key(f), t!("flow 裡的「{}」不在 tasks 裡", "\"{}\" in flow is not in tasks", f));
         }
         // .NET Framework and Windows desktop projects only build on Windows. Say
         // so here rather than let a Mac try and fail.
@@ -189,7 +189,7 @@ impl Project {
                 ensure!(
                     task.needs.os.is_empty() || task.needs.os == "windows",
                     t!(
-                        "{}：这个项目只能在 Windows 上编译（{}）",
+                        "{}：這個專案只能在 Windows 上編譯（{}）",
                         "{}: this project only builds on Windows ({})",
                         name,
                         windows_only.as_deref().unwrap_or("MSBuild")
@@ -214,7 +214,7 @@ impl Project {
         let mut out = vec![];
         if develop {
             let d = self.develop.as_ref().context(t!(
-                "这个项目还没有允许在别的电脑上开发：先在 masterbrain.toml 加 [develop]",
+                "這個專案還沒有允許在別的電腦上開發：先在 masterbrain.toml 加 [develop]",
                 "this project does not allow development on other machines yet: add [develop] to masterbrain.toml"
             ))?;
             out.push(ChainItem {
@@ -237,7 +237,7 @@ impl Project {
         let names = if names.is_empty() { &self.flow } else { names };
         for n in names {
             let task = self.tasks.get(n).with_context(|| {
-                t!("没有叫“{}”的任务，有的是：{}", "there is no task \"{}\"; there are: {}", n, self.tasks.keys().cloned().collect::<Vec<_>>().join(", "))
+                t!("沒有叫「{}」的任務，有的是：{}", "there is no task \"{}\"; there are: {}", n, self.tasks.keys().cloned().collect::<Vec<_>>().join(", "))
             })?;
             out.push(ChainItem { name: n.clone(), task: task.clone() });
         }
@@ -287,7 +287,7 @@ pub fn scan(dir: &Path, p: &Project, store: &Store) -> Result<Scan> {
         if exclude.is_match(&rel) {
             continue;
         }
-        let name = rel.to_str().with_context(|| t!("档名不是 UTF-8：{:?}", "file name is not UTF-8: {:?}", rel))?.replace('\\', "/");
+        let name = rel.to_str().with_context(|| t!("檔名不是 UTF-8：{:?}", "file name is not UTF-8: {:?}", rel))?.replace('\\', "/");
         if secret.is_match(&rel) && !fine.is_match(&rel) && !anyway.is_match(&rel) {
             out.held_back.push(name);
             continue;
@@ -398,7 +398,7 @@ mod tests {
             env: [(k.to_string(), v.to_string())].into(),
         };
         let ok = |kind, s| check_task("t", &task(kind, s)).is_ok();
-        assert!(ok(Kind::Build, step("编译 a\nb", "src", "A_B", "x y")));
+        assert!(ok(Kind::Build, step("編譯 a\nb", "src", "A_B", "x y")));
         for s in
             [step("a\u{202e}b", "", "A", ""), step("a\u{200b}", "", "A", ""), step("a\u{1b}[2K", "", "A", ""), step("a", "", "A=B", ""), step("a", "", "", "x")]
         {

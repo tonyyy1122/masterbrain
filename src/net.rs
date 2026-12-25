@@ -130,14 +130,14 @@ async fn bind(key: SecretKey, setup: &Setup, host: bool, port: u16) -> Result<En
 }
 
 pub fn parse_relay(url: &str) -> Result<RelayUrl> {
-    url.parse().map_err(|_| anyhow!("{}", t!("中转点地址不对：{}", "not a relay address: {}", url)))
+    url.parse().map_err(|_| anyhow!("{}", t!("中繼站位址不對：{}", "not a relay address: {}", url)))
 }
 
 /// Says so if the relay is too old for this version.
 pub fn relay_trouble(ep: &Endpoint) -> Option<String> {
     ep.home_relay_status().get().iter().any(|r| r.is_protocol_incompatible()).then(|| {
         t!(
-            "中转点的版本太旧，没有使用它。自己架的话，请更新到 iroh-relay 1.6 以上。",
+            "中繼站的版本太舊，沒有使用它。自己架的話，請更新到 iroh-relay 1.6 以上。",
             "The relay is too old and is not used. If it is your own, update it to iroh-relay 1.6 or later."
         )
     })
@@ -200,7 +200,7 @@ impl Code {
     }
 
     pub fn decode(text: &str) -> Result<Code> {
-        let bad = || anyhow!("{}", t!("配对码不完整或打错了，请重新复制整串", "that pairing code is incomplete or mistyped; copy all of it again"));
+        let bad = || anyhow!("{}", t!("配對碼不完整或打錯了，請重新複製整串", "that pairing code is incomplete or mistyped; copy all of it again"));
         let clean: String = text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase();
         let raw = data_encoding::BASE32_NOPAD.decode(clean.strip_prefix("MB2-").ok_or_else(bad)?.as_bytes()).map_err(|_| bad())?;
         let (body, sum) = raw.split_at_checked(raw.len().saturating_sub(3)).ok_or_else(bad)?;
@@ -244,10 +244,10 @@ pub fn check_number(code: &Code, joiner: &str, theirs: &str, joiners: &str) -> R
 /// owner device. The rules that come back are checked against the code.
 pub async fn join(ep: &Endpoint, code: &Code, name: &str, show: impl FnOnce(String)) -> Result<(String, Rules)> {
     let conn = timeout(Duration::from_secs(40), ep.connect(addr_of_text(&code.host)?, ALPN_PAIR)).await.ok().and_then(Result::ok).context(t!(
-        "连不到主机。请确认主机开着、masterbrain 正在执行，而且两边是同一个版本。",
+        "連不到主機。請確認主機開著、masterbrain 正在執行，而且兩邊是同一個版本。",
         "could not reach the host. Check that it is on, that masterbrain is running there, and that both are the same version."
     ))?;
-    let refused = || t!("对方没有同意，或配对码已经失效。", "the other side did not agree, or the code is no longer valid.");
+    let refused = || t!("對方沒有同意，或配對碼已經失效。", "the other side did not agree, or the code is no longer valid.");
     let me = ep.id().to_string();
     let talk = async {
         let (mut tx, mut rx) = conn.open_bi().await?;
@@ -279,7 +279,7 @@ fn believe(code: &Code, me: &str, list: &[Signed]) -> Result<Rules> {
     let known = list.iter().any(|s| s.hash::<crate::proto::Rule>() == code.rule);
     ensure!(
         known && rules.host == code.host.id && rules.members.contains_key(me),
-        t!("主机给的名单和配对码对不上，没有加入", "the host's list does not match the pairing code; this machine did not join")
+        t!("主機給的名單和配對碼對不上，沒有加入", "the host's list does not match the pairing code; this machine did not join")
     );
     Ok(rules)
 }
@@ -416,7 +416,7 @@ impl Link {
 }
 
 fn unreachable() -> String {
-    t!("主机没有回应，可能在休眠、关机或没有网络", "the host is not answering; it may be asleep, off or without a network")
+    t!("主機沒有回應，可能在休眠、關機或沒有網路", "the host is not answering; it may be asleep, off or without a network")
 }
 
 impl Remote {
@@ -447,7 +447,7 @@ impl Remote {
 }
 
 pub fn not_paired() -> String {
-    t!("主机不认得这台电脑：还没配对，或已经被移除", "the host does not know this machine: it was never paired, or has been removed")
+    t!("主機不認得這台電腦：還沒配對，或已經被移除", "the host does not know this machine: it was never paired, or has been removed")
 }
 
 fn refused(c: &Connection) -> bool {

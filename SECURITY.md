@@ -14,12 +14,12 @@ If you lost a computer or a phone, or a key may be stolen, do not wait for an an
 
 ## 中文
 
-### 回报安全问题
+### 回報安全問題
 
-请[开一个 issue](https://github.com/tonyyy1122/masterbrain/issues/new)，只写你有安全问题要私下谈。issue 是公开的，所以不要写细节。接着我们再约定怎么联络。
+請[開一個 issue](https://github.com/tonyyy1122/masterbrain/issues/new)，只寫你有安全問題要私下談。issue 是公開的，所以不要寫細節。接著我們再約定怎麼聯絡。
 
-只有 `main` 上最新的版本会修正。masterbrain 还是试用版，也没有经过外部安全审查。
+只有 `main` 上最新的版本會修正。masterbrain 還是試用版，也沒有經過外部安全審查。
 
-它挡得住什么、挡不住什么，写在[安全说明](docs/security.zh.md)。
+它擋得住什麼、擋不住什麼，寫在[安全說明](docs/security.zh.md)。
 
-如果是电脑或手机不见了，或钥匙可能被偷，不用等回复，先照[安全说明](docs/security.zh.md)处理。
+如果是電腦或手機不見了，或鑰匙可能被偷，不用等回復，先照[安全說明](docs/security.zh.md)處理。

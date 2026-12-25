@@ -130,6 +130,10 @@ enum Command {
     Resume,
     /// Look for a new version and bring every computer to it (owner device)
     Update,
+    /// Open the page where a new version is signed. Only for whoever publishes
+    /// masterbrain, so the usual page and the usual help do not mention it.
+    #[command(hide = true)]
+    Publish,
     /// Write the list that is signed for a new version (for publishing)
     #[command(hide = true)]
     ReleaseList {
@@ -162,7 +166,7 @@ async fn run(command: Command) -> Result<()> {
     if let Command::ReleaseList { files, notes, oldest } = &command {
         return update::write_list(files, notes, oldest);
     }
-    let by_person = matches!(command, Command::Open | Command::Start | Command::Up { .. });
+    let by_person = matches!(command, Command::Open | Command::Publish | Command::Start | Command::Up { .. });
     let end = async || {
         if mcp::running(&home).await {
             let _ = stop(&home).await;
@@ -175,10 +179,13 @@ async fn run(command: Command) -> Result<()> {
     match command {
         Command::ReleaseList { .. } => {}
         Command::Update => update_all(&home).await?,
-        Command::Open => {
+        Command::Open | Command::Publish => {
             start(&home).await?;
-            let url = page(&home).await?;
-            println!("{}", t!("masterbrain 正在执行。页面（只能打开一次）：{}", "masterbrain is running. Page (opens once): {}", url));
+            let mut url = page(&home).await?;
+            if matches!(command, Command::Publish) {
+                url += "/publish";
+            }
+            println!("{}", t!("masterbrain 正在執行。頁面（只能打開一次）：{}", "masterbrain is running. Page (opens once): {}", url));
             claude::open_page(&home, &url)?;
         }
         Command::Start => start(&home).await?,
@@ -198,19 +205,19 @@ async fn run(command: Command) -> Result<()> {
         Command::Task { project, title, instruction } => {
             let project = target_or_here(Some(project))?;
             let v = daemon::call(&home, &Ask::StartTask { project, title, instruction: instruction.unwrap_or_default() }).await?;
-            println!("{}", t!("任务 {}\n分支 {}\n文件夹 {}", "task {}\nbranch {}\nfolder {}", text(&v["work"]), text(&v["branch"]), text(&v["folder"])));
+            println!("{}", t!("任務 {}\n分支 {}\n資料夾 {}", "task {}\nbranch {}\nfolder {}", text(&v["work"]), text(&v["branch"]), text(&v["folder"])));
         }
         Command::Run { target, tasks, keep_vm, no_wait } => {
             let v = daemon::call(&home, &Ask::Run { target: target_or_here(target)?, tasks, keep_vm }).await?;
-            println!("{}", t!("任务 {}：{} 个文件，新传 {} 个", "task {}: {} files, {} sent", text(&v["work"]), v["files"], v["files_sent"]));
+            println!("{}", t!("任務 {}：{} 個檔案，新傳 {} 個", "task {}: {} files, {} sent", text(&v["work"]), v["files"], v["files_sent"]));
             for h in v["held_back"].as_array().into_iter().flatten() {
-                println!("{}", t!("没有传（像是密码或数据库）：{}", "not sent (looks like a secret or a database): {}", text(h)));
+                println!("{}", t!("沒有傳（像是密碼或資料庫）：{}", "not sent (looks like a secret or a database): {}", text(h)));
             }
             if v["needs_approval"] == true {
                 println!(
                     "{}",
                     t!(
-                        "等你核准：在管理装置的页面上核准，或执行 masterbrain approve",
+                        "等你核准：在管理裝置的頁面上核准，或執行 masterbrain approve",
                         "waiting for your approval: on the page of an owner device, or with masterbrain approve"
                     )
                 );
@@ -234,7 +241,7 @@ async fn run(command: Command) -> Result<()> {
         }
         Command::Fetch { id } => {
             let v = daemon::call(&home, &Ask::Fetch { id, to: String::new() }).await?;
-            println!("{}", t!("{} 个文件在 {}", "{} files in {}", v["files"], text(&v["folder"])));
+            println!("{}", t!("{} 個檔案在 {}", "{} files in {}", v["files"], text(&v["folder"])));
         }
         Command::Cancel { id } => drop(daemon::call(&home, &host(Request::Cancel { id })).await?),
         Command::Retry { id } => drop(daemon::call(&home, &host(Request::Retry { id })).await?),
@@ -247,16 +254,16 @@ async fn run(command: Command) -> Result<()> {
                 println!(
                     "{}",
                     t!(
-                        "注意：{} 在这期间多了 {} 个提交，合并后的结果还没整体测过。",
+                        "注意：{} 在這期間多了 {} 個提交，合併後的結果還沒整體測過。",
                         "note: {} has {} newer commits, so the merged result has not been tested as a whole.",
                         text(&look["into"]),
                         look["behind"]
                     )
                 );
             }
-            if yes(&t!("合并到 {}？", "Merge into {}?", text(&look["into"])))? {
+            if yes(&t!("合併到 {}？", "Merge into {}?", text(&look["into"])))? {
                 let v = daemon::call(&home, &Ask::Merge { work: id }).await?;
-                println!("{}", if v["merged"].is_string() { t!("已合并：{}", "merged: {}", text(&v["merged"])) } else { text(&v["note"]) });
+                println!("{}", if v["merged"].is_string() { t!("已合併：{}", "merged: {}", text(&v["merged"])) } else { text(&v["note"]) });
             }
         }
         Command::Pair => pair(&home).await?,
@@ -270,18 +277,18 @@ async fn run(command: Command) -> Result<()> {
                     let s = daemon::call(&home, &Ask::State).await?;
                     let p = &s["joining"]["phone"];
                     if p["busy"] == false {
-                        println!("{}", t!("主机 {}，还能试 {} 次。{}", "Host {}, {} tries left. {}", text(&p["host"]), p["left"], text(&p["said"])));
-                        let digits = tokio::task::spawn_blocking(|| line(&t!("Authenticator 上的 6 位数：", "The 6 digits on the authenticator: "))).await?;
+                        println!("{}", t!("主機 {}，還能試 {} 次。{}", "Host {}, {} tries left. {}", text(&p["host"]), p["left"], text(&p["said"])));
+                        let digits = tokio::task::spawn_blocking(|| line(&t!("Authenticator 上的 6 位數：", "The 6 digits on the authenticator: "))).await?;
                         daemon::call(&home, &Ask::PhoneDigits { digits: digits.unwrap_or_default() }).await?;
                     }
                     if let Some(c) = s["joining"]["check"].as_str() {
                         break c.to_string();
                     }
                 };
-                println!("{}", t!("核对码 {}", "check number {}", check));
+                println!("{}", t!("核對碼 {}", "check number {}", check));
                 // Reading the terminal must not hold up the rest.
                 let same = tokio::task::spawn_blocking(|| {
-                    yes(&t!("产生配对码的那台电脑上，显示的是同一个数字吗？", "Does the computer that made the code show the same number?"))
+                    yes(&t!("產生配對碼的那台電腦上，顯示的是同一個數字嗎？", "Does the computer that made the code show the same number?"))
                 });
                 let same = same.await?;
                 daemon::call(&home, &Ask::JoinConfirm { yes: *same.as_ref().unwrap_or(&false) }).await?;
@@ -292,7 +299,7 @@ async fn run(command: Command) -> Result<()> {
                 r = join => r?,
                 r = confirm => r?,
             };
-            println!("{}", t!("已加入 {}。打开页面选这台电脑可以做什么。", "joined {}. Open the page to choose what this machine may do.", text(&v["host"])));
+            println!("{}", t!("已加入 {}。打開頁面選這台電腦可以做什麼。", "joined {}. Open the page to choose what this machine may do.", text(&v["host"])));
         }
         Command::Devices => {
             for d in daemon::call(&home, &Ask::State).await?["devices"].as_array().into_iter().flatten() {
@@ -308,7 +315,7 @@ async fn run(command: Command) -> Result<()> {
         Command::Remove { name } => {
             let s = daemon::call(&home, &Ask::State).await?;
             let Some(d) = s["devices"].as_array().into_iter().flatten().find(|d| d["name"] == name.as_str()) else {
-                bail!(t!("没有叫“{}”的电脑", "there is no computer \"{}\"", name))
+                bail!(t!("沒有叫「{}」的電腦", "there is no computer \"{}\"", name))
             };
             if yes(&t!("移除 {}？", "Remove {}?", name))? {
                 daemon::call(&home, &Ask::RemoveDevice { id: text(&d["id"]) }).await?;
@@ -319,11 +326,11 @@ async fn run(command: Command) -> Result<()> {
             let waiting: Vec<proto::Approval> =
                 v["approvals"].as_array().into_iter().flatten().filter(|a| a["approved"] == 0).filter_map(|a| serde_json::from_value(a.clone()).ok()).collect();
             if waiting.is_empty() {
-                println!("{}", t!("没有等核准的任务", "nothing is waiting for approval"));
+                println!("{}", t!("沒有等核准的任務", "nothing is waiting for approval"));
             }
             for a in waiting {
                 println!("\n{} / {}\n{}", a.project, a.name, serde_json::to_string_pretty(&a.task)?);
-                let ok = yes(&t!("核准这个任务？", "Approve this task?"))?;
+                let ok = yes(&t!("核准這個任務？", "Approve this task?"))?;
                 daemon::call(&home, &if ok { Ask::Approve { key: a.key } } else { Ask::Unapprove { key: a.key } }).await?;
             }
         }
@@ -369,7 +376,7 @@ async fn start(home: &Home) -> Result<()> {
             return Ok(());
         }
     }
-    bail!(t!("masterbrain 没有启动成功，详情在 {}", "masterbrain did not start; see {}", home.path("masterbrain.log").display()))
+    bail!(t!("masterbrain 沒有啟動成功，詳細資料在 {}", "masterbrain did not start; see {}", home.path("masterbrain.log").display()))
 }
 
 async fn stop(home: &Home) -> Result<()> {
@@ -380,7 +387,7 @@ async fn stop(home: &Home) -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    bail!(t!("masterbrain 没有停下来", "masterbrain did not stop"))
+    bail!(t!("masterbrain 沒有停下來", "masterbrain did not stop"))
 }
 
 async fn up(home: Home, on_trial: bool) -> Result<()> {
@@ -392,7 +399,7 @@ async fn up(home: Home, on_trial: bool) -> Result<()> {
     let not_now = || !on_trial && swap::watched(&home);
     let running = if not_now() { None } else { Some(swap::running(&home)?) };
     if running.is_none() || not_now() {
-        bail!(t!("正在换成新版，等一下再打开", "changing to a new version; open it again in a moment"));
+        bail!(t!("正在換成新版，等一下再打開", "changing to a new version; open it again in a moment"));
     }
     if !on_trial {
         swap::check_place(&home)?;
@@ -402,7 +409,7 @@ async fn up(home: Home, on_trial: bool) -> Result<()> {
         let v = daemon::call(&home, &Ask::State).await;
         ensure!(
             v.is_ok_and(|v| release::newer(proto::VERSION, &text(&v["version"]))),
-            t!("masterbrain 已经在执行", "masterbrain is already running")
+            t!("masterbrain 已經在執行", "masterbrain is already running")
         );
         stop(&home).await?;
     }
@@ -410,7 +417,7 @@ async fn up(home: Home, on_trial: bool) -> Result<()> {
     let leave = std::sync::Arc::new(tokio::sync::Notify::new());
     let left = leave.clone();
     let (door, server) = daemon::serve(daemon.clone(), async move { left.notified().await }).await?;
-    println!("{}", t!("页面（只能打开一次）：{}", "Page (opens once): {}", door.url(&daemon.ticket())));
+    println!("{}", t!("頁面（只能打開一次）：{}", "Page (opens once): {}", door.url(&daemon.ticket())));
     let d = daemon.clone();
     tokio::spawn(async move {
         #[cfg(feature = "drill")]
@@ -491,11 +498,11 @@ async fn update_all(home: &Home) -> Result<()> {
     let u = &s["updates"];
     let (offer, version) = (&u["offer"], text(&u["offer"]["version"]));
     if !offer.is_object() {
-        println!("{}", if text(&u["look_error"]).is_empty() { t!("没有新版，现在是 {}", "nothing new; this is {}", proto::VERSION) } else { text(&u["look_error"]) });
+        println!("{}", if text(&u["look_error"]).is_empty() { t!("沒有新版，現在是 {}", "nothing new; this is {}", proto::VERSION) } else { text(&u["look_error"]) });
         return Ok(());
     }
     println!("{version}\n{}", shown(&text(&offer[if lang::chinese() { "zh" } else { "en" }])));
-    if yes(&t!("所有电脑都更新到 {}？", "Bring every computer to {}?", version))? {
+    if yes(&t!("所有電腦都更新到 {}？", "Bring every computer to {}?", version))? {
         daemon::call(home, &Ask::UpdateAll { version }).await?;
     }
     Ok(())
@@ -539,7 +546,7 @@ async fn follow(home: &Home, id: &str) -> Result<()> {
         }
         if jobs.iter().all(|j| j.state.done()) {
             if jobs.iter().any(|j| j.state != proto::State::Succeeded) {
-                bail!(t!("没有全部成功", "not everything succeeded"));
+                bail!(t!("沒有全部成功", "not everything succeeded"));
             }
             return Ok(());
         }
@@ -551,27 +558,27 @@ async fn pair(home: &Home) -> Result<()> {
     let code = text(&daemon::call(home, &Ask::PairOpen).await?["code"]);
     println!(
         "{}\n\n{code}\n",
-        t!("在新电脑上贴上这串配对码（10 分钟内有效，只能用一次）：", "Paste this code on the new machine (works once, for 10 minutes):")
+        t!("在新電腦上貼上這串配對碼（10 分鐘內有效，只能用一次）：", "Paste this code on the new machine (works once, for 10 minutes):")
     );
     for _ in 0..600 {
         let v = daemon::call(home, &Ask::PairPending).await?;
         let p = &v["pending"][0];
         if p.is_object() {
-            println!("{}", t!("{}（{}）想加入，核对码 {}", "{} ({}) wants to join, check number {}", text(&p["name"]), text(&p["os"]), text(&p["check"])));
-            let ok = yes(&t!("新电脑上显示的是同一个数字吗？", "Does the new machine show the same number?"))?;
-            let owner = ok && yes(&t!("也让它当管理装置（可以加电脑、核准任务）？", "Make it an owner device too (may add machines and approve tasks)?"))?;
+            println!("{}", t!("{}（{}）想加入，核對碼 {}", "{} ({}) wants to join, check number {}", text(&p["name"]), text(&p["os"]), text(&p["check"])));
+            let ok = yes(&t!("新電腦上顯示的是同一個數字嗎？", "Does the new machine show the same number?"))?;
+            let owner = ok && yes(&t!("也讓它當管理裝置（可以加電腦、核准任務）？", "Make it an owner device too (may add machines and approve tasks)?"))?;
             daemon::call(home, &Ask::PairAnswer { id: text(&p["id"]), yes: ok, owner }).await?;
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    bail!(t!("配对码过期了", "the code has expired"))
+    bail!(t!("配對碼過期了", "the code has expired"))
 }
 
 /// Asks the person. Without a person at a terminal the answer is no.
 fn yes(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
-        bail!(t!("这一步要你本人在终端机里回答", "this step has to be answered by a person at a terminal"));
+        bail!(t!("這一步要你本人在終端機裡回答", "this step has to be answered by a person at a terminal"));
     }
     Ok(matches!(line(&format!("{question} [y/N] "))?.to_lowercase().as_str(), "y" | "yes" | "是"))
 }

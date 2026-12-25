@@ -93,7 +93,7 @@ impl Release {
     pub fn open(s: &Signed, keys: &[String]) -> Result<Release> {
         ensure!(
             keys.contains(&s.by),
-            t!("这个版本不是用发布钥匙签的，不能安装", "this version is not signed with the publisher's key and cannot be installed")
+            t!("這個版本不是用發布鑰匙簽的，不能安裝", "this version is not signed with the publisher's key and cannot be installed")
         );
         let r: Release = s.open()?;
         r.check()?;
@@ -107,13 +107,13 @@ impl Release {
         r.check()?;
         ensure!(
             serde_json::to_value(&r)? == serde_json::from_str::<serde_json::Value>(text)?,
-            t!("清单里有这个版本不认得的内容，不能签名", "the list holds something that this version does not know, so it cannot be signed")
+            t!("清單裡有這個版本不認得的內容，不能簽名", "the list holds something that this version does not know, so it cannot be signed")
         );
         Ok(r)
     }
 
     pub fn part(&self) -> Result<&Part> {
-        self.files.get(&platform()).with_context(|| t!("新版没有给这种系统用的文件", "the new version has no file for this kind of system"))
+        self.files.get(&platform()).with_context(|| t!("新版沒有給這種系統用的檔案", "the new version has no file for this kind of system"))
     }
 
     pub fn address(&self, source: &str, part: &Part) -> String {
@@ -171,7 +171,7 @@ pub fn write_secret(key: &SecretKey) -> String {
 }
 
 pub fn read_secret(text: &str) -> Result<SecretKey> {
-    let bad = || anyhow!("{}", t!("这不是完整的发布钥匙，请重新复制整串", "that is not a whole publishing key; copy all of it again"));
+    let bad = || anyhow!("{}", t!("這不是完整的發布鑰匙，請重新複製整串", "that is not a whole publishing key; copy all of it again"));
     let clean: String = text.to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let raw = data_encoding::BASE32_NOPAD.decode(clean.strip_prefix("MBKEY").ok_or_else(bad)?.as_bytes()).map_err(|_| bad())?;
     let (key, sum) = raw.split_at_checked(32).ok_or_else(bad)?;

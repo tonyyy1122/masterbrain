@@ -81,9 +81,9 @@ mod tests {
 
     #[test]
     fn a_sealed_secret_opens_again() {
-        let s = seal("密码 p@ss".as_bytes()).unwrap();
+        let s = seal("密碼 p@ss".as_bytes()).unwrap();
         assert!(!s.contains("p@ss"));
-        assert_eq!(open_text(&s).unwrap(), "密码 p@ss");
+        assert_eq!(open_text(&s).unwrap(), "密碼 p@ss");
     }
 
     #[test]

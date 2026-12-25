@@ -203,12 +203,12 @@ async fn tool(home: &Home, name: &str, args: &Value) -> Result<String> {
                 now = overview(home).await?;
             }
             let list: Vec<String> = now.works.iter().filter(|w| id.is_empty() || w.id == id).take(20).map(|w| work_text(&now, w, !id.is_empty())).collect();
-            Ok(if list.is_empty() { t!("还没有任务", "no tasks yet") } else { list.join("\n\n") })
+            Ok(if list.is_empty() { t!("還沒有任務", "no tasks yet") } else { list.join("\n\n") })
         }
         "cancel" => ask(home, &Ask::Host { request: Request::Cancel { id: need("id")? } }).await.map(|_| t!("已取消", "cancelled")),
         "keep_vm" => ask(home, &Ask::Host { request: Request::Keep { id: need("id")? } })
             .await
-            .map(|_| t!("测试完会留着虚拟机不关", "the VM will be left on after the test")),
+            .map(|_| t!("測試完會留著虛擬機不關", "the VM will be left on after the test")),
         "fetch_outputs" => {
             let v = ask(home, &Ask::Fetch { id: need("id")?, to: String::new() }).await?;
             Ok(format!("{} files in {}", v["files"], v["folder"].as_str().context("no folder")?))

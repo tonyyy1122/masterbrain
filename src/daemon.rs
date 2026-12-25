@@ -404,13 +404,13 @@ impl Daemon {
 
     async fn link(&self) -> Result<Link> {
         let live = self.live.read().await;
-        let l = live.as_ref().context(t!("masterbrain 还没设定好，请先打开它的页面", "masterbrain is not set up yet; open its page first"))?;
+        let l = live.as_ref().context(t!("masterbrain 還沒設定好，請先打開它的頁面", "masterbrain is not set up yet; open its page first"))?;
         Ok(l.link.clone())
     }
 
     async fn hub(&self) -> Result<Arc<Hub>> {
         let live = self.live.read().await;
-        live.as_ref().and_then(|l| l.hub.clone()).context(t!("这一步只能在主机上做", "this can only be done at the host"))
+        live.as_ref().and_then(|l| l.hub.clone()).context(t!("這一步只能在主機上做", "this can only be done at the host"))
     }
 
     fn key(&self) -> Result<iroh::SecretKey> {
@@ -475,10 +475,10 @@ impl Daemon {
         let (link, key) = (self.link().await?, self.key()?);
         for _ in 0..5 {
             let rules = self.trust.catch_up(&link).await?;
-            ensure!(rules.owner(&key.public().to_string()), t!("只有管理装置能决定更新", "only an owner device may decide about updates"));
+            ensure!(rules.owner(&key.public().to_string()), t!("只有管理裝置能決定更新", "only an owner device may decide about updates"));
             let known = link.call(&Request::Wanted).await;
             if known.as_ref().is_err_and(|e| e.to_string().contains("unknown variant")) {
-                bail!(t!("主机还是旧版，要先在主机上手动装一次新版", "the host is on an old version; install the new one there by hand first"));
+                bail!(t!("主機還是舊版，要先在主機上手動裝一次新版", "the host is on an old version; install the new one there by hand first"));
             }
             if let Reply::Wanted { note: Some(note) } = known? {
                 let _ = self.updates.accept(note, &rules);
@@ -490,7 +490,7 @@ impl Daemon {
                 _ => bail!("unexpected reply"),
             }
         }
-        bail!(t!("别的管理装置正在改，请再试一次", "another owner device is making changes; try again"))
+        bail!(t!("別的管理裝置正在改，請再試一次", "another owner device is making changes; try again"))
     }
 
     /// Signs a change and hands it to the host, on top of the latest rules.
@@ -503,14 +503,14 @@ impl Daemon {
             rules.clone().add(&rule)?;
             // Once it is sent, it is signed. If the answer gets lost, it may still count.
             let sent = link.call(&Request::Change { rule }).await;
-            match sent.with_context(|| t!("不确定有没有生效，请重新看一次名单", "it is not certain whether this took effect; look at the list again"))?
+            match sent.with_context(|| t!("不確定有沒有生效，請重新看一次名單", "it is not certain whether this took effect; look at the list again"))?
             {
                 Reply::Ok => return self.trust.catch_up(&link).await.map(drop),
                 Reply::Behind => continue,
                 _ => bail!("unexpected reply"),
             }
         }
-        bail!(t!("别的管理装置正在改，请再试一次", "another owner device is making changes; try again"))
+        bail!(t!("別的管理裝置正在改，請再試一次", "another owner device is making changes; try again"))
     }
 
     /// Tasks that have been asked for. The host lists them, but which are approved
@@ -625,11 +625,11 @@ impl Daemon {
     async fn join(&self, code: &str, name: &str, relay: &str) -> Result<Value> {
         let code = Code::decode(code)?;
         let mut config = self.home.load()?;
-        ensure!(config.role != Role::Host, t!("这台电脑是主机，不能加入别的主机", "this machine is a host and cannot join another"));
+        ensure!(config.role != Role::Host, t!("這台電腦是主機，不能加入別的主機", "this machine is a host and cannot join another"));
         let (answer, sure) = tokio::sync::oneshot::channel();
         {
             let mut joining = self.joining.lock().unwrap();
-            ensure!(joining.is_none(), t!("已经在加入了", "already joining"));
+            ensure!(joining.is_none(), t!("已經在加入了", "already joining"));
             *joining = Some(Joining { check: String::new(), answer: Some(answer), phone: None });
         }
         let _done = Done(&self.joining);
@@ -648,7 +648,7 @@ impl Daemon {
         let sure = async {
             match tokio::time::timeout(Duration::from_secs(11 * 60), sure).await {
                 Ok(Ok(true)) => Ok(()),
-                _ => bail!(t!("没有加入：你没有确认数字一样", "did not join: you did not confirm that the numbers match")),
+                _ => bail!(t!("沒有加入：你沒有確認數字一樣", "did not join: you did not confirm that the numbers match")),
             }
         };
         let joined = tokio::try_join!(net::join(&ep, &code, &config.name, show), sure);
@@ -661,10 +661,10 @@ impl Daemon {
     async fn join_by_phone(&self, code: &str, name: &str, relay: &str) -> Result<Value> {
         let (id, secret) = phone::read_code(code)?;
         let mut config = self.home.load()?;
-        ensure!(config.role != Role::Host, t!("这台电脑是主机，不能加入别的主机", "this machine is a host and cannot join another"));
+        ensure!(config.role != Role::Host, t!("這台電腦是主機，不能加入別的主機", "this machine is a host and cannot join another"));
         {
             let mut joining = self.joining.lock().unwrap();
-            ensure!(joining.is_none(), t!("已经在加入了", "already joining"));
+            ensure!(joining.is_none(), t!("已經在加入了", "already joining"));
             *joining = Some(Joining { check: String::new(), answer: None, phone: None });
         }
         let _done = Done(&self.joining);
@@ -707,16 +707,16 @@ impl Daemon {
         loop {
             show(&view);
             let typed = tokio::time::timeout(Duration::from_secs(14 * 60), digits.recv()).await.ok().flatten().unwrap_or_default();
-            ensure!(!typed.is_empty(), t!("没有加入：没有输入 6 位数", "did not join: no digits were typed"));
+            ensure!(!typed.is_empty(), t!("沒有加入：沒有輸入 6 位數", "did not join: no digits were typed"));
             view.said = match caller.attempt(&typed).await? {
                 Answer::In(joined) => return Ok(*joined),
                 Answer::Wrong { left, time } => {
                     (view.left, view.ahead) = (left, ahead(time));
-                    t!("数字不对或刚过期。请等下一组数字出现再输入。", "Those digits are wrong or have just run out. Wait for the next ones.")
+                    t!("數字不對或剛過期。請等下一組數字出現再輸入。", "Those digits are wrong or have just run out. Wait for the next ones.")
                 }
                 Answer::Lost { left } => {
                     view.left = left;
-                    t!("刚才断线了，请输入现在的 6 位数。", "The line was cut. Type the digits that show now.")
+                    t!("剛才斷線了，請輸入現在的 6 位數。", "The line was cut. Type the digits that show now.")
                 }
             };
         }
@@ -789,7 +789,7 @@ impl Daemon {
 
             Ask::SetupHost { name, relay } => {
                 self.home.update(|c| {
-                    ensure!(c.role != Role::Member, t!("这台电脑已经加入别的主机，要先退出", "this machine already belongs to another host; leave it first"));
+                    ensure!(c.role != Role::Member, t!("這台電腦已經加入別的主機，要先離開", "this machine already belongs to another host; leave it first"));
                     c.role = Role::Host;
                     set_name(c, &name);
                     c.relay = check_relay(&relay)?;
@@ -808,7 +808,7 @@ impl Daemon {
                 let digits = if digits.trim().is_empty() { String::new() } else { phone::six(&digits)? };
                 let mut joining = self.joining.lock().unwrap();
                 let to = joining.as_mut().and_then(|j| j.phone.as_mut()).filter(|p| !p.busy);
-                let to = to.with_context(|| t!("现在没有在等数字", "no digits are being waited for"))?;
+                let to = to.with_context(|| t!("現在沒有在等數字", "no digits are being waited for"))?;
                 // At once, so that a second press cannot use up a second try.
                 to.busy = true;
                 to.digits.try_send(digits)?;
@@ -818,7 +818,7 @@ impl Daemon {
                 let config = self.home.load()?;
                 ensure!(
                     config.relay != "off",
-                    t!("中转点关掉了，从别的网络连不到这台主机", "relays are off, so this host cannot be reached from another network")
+                    t!("中繼站關掉了，從別的網路連不到這台主機", "relays are off, so this host cannot be reached from another network")
                 );
                 let (rows, key) = self.hub().await?.with_phone(|p, _| p.draft(&config.name))?;
                 Ok(json!({ "qr": rows, "key": key }))
@@ -842,13 +842,13 @@ impl Daemon {
             }
             Ask::JoinConfirm { yes } => {
                 let tell = self.joining.lock().unwrap().as_mut().filter(|j| !j.check.is_empty()).and_then(|j| j.answer.take());
-                let _ = tell.context(t!("现在没有在加入", "nothing is being joined"))?.send(yes);
+                let _ = tell.context(t!("現在沒有在加入", "nothing is being joined"))?.send(yes);
                 Ok(json!({}))
             }
             Ask::Leave => {
                 self.stop().await;
                 self.home.update(|c| {
-                    ensure!(c.role == Role::Member, t!("主机不能退出自己", "the host cannot leave itself"));
+                    ensure!(c.role == Role::Member, t!("主機不能離開自己", "the host cannot leave itself"));
                     c.role = Role::New;
                     c.host = HostAddr::default();
                     c.grants = Grants::default();
@@ -874,7 +874,7 @@ impl Daemon {
                         c.updates = u;
                     }
                     if let Some(w) = work_dir {
-                        ensure!(w.is_empty() || Path::new(&w).is_absolute(), t!("请写完整路径", "give a full path"));
+                        ensure!(w.is_empty() || Path::new(&w).is_absolute(), t!("請寫完整路徑", "give a full path"));
                         c.work_dir = w;
                     }
                     Ok(())
@@ -907,7 +907,7 @@ impl Daemon {
             Ask::Grants { grants } => {
                 ensure!(
                     (10..=95).contains(&grants.memory_percent) && (10..=100).contains(&grants.cpu_percent),
-                    t!("上限要在 10% 到 95% 之间", "the limit must be between 10% and 95%")
+                    t!("上限要在 10% 到 95% 之間", "the limit must be between 10% and 95%")
                 );
                 self.home.update(|c| {
                     c.grants = grants;
@@ -928,10 +928,10 @@ impl Daemon {
                 Ok(json!({ "snapshots": tokio::task::spawn_blocking(move || v.snapshots(&vmx)).await?? }))
             }
             Ask::VmAdd { name, vmx, snapshot, user, password, vm_password } => {
-                ensure!(Path::new(&vmx).is_file(), t!("找不到这个虚拟机档案", "that VM file was not found"));
+                ensure!(Path::new(&vmx).is_file(), t!("找不到這個虛擬機檔案", "that VM file was not found"));
                 ensure!(
                     !name.trim().is_empty() && !snapshot.is_empty() && !user.is_empty(),
-                    t!("名称、快照和账号都要填", "name, snapshot and user are all needed")
+                    t!("名稱、快照和帳號都要填", "name, snapshot and user are all needed")
                 );
                 let hide = |s: &str| if s.is_empty() { Ok(String::new()) } else { secret::seal(s.as_bytes()) };
                 let vm = TestVm { name: name.trim().into(), vmx, snapshot, user, password: hide(&password)?, vm_password: hide(&vm_password)? };
@@ -1002,7 +1002,7 @@ impl Daemon {
                 let info = {
                     let p = self.pairing.lock().unwrap();
                     let c = p.candidates.get(&id).filter(|c| c.check.is_some());
-                    c.map(|c| c.info.clone()).context(t!("它已经没有在等了", "it is no longer waiting"))?
+                    c.map(|c| c.info.clone()).context(t!("它已經沒有在等了", "it is no longer waiting"))?
                 };
                 if yes {
                     let me = self.key()?.public().to_string();
@@ -1171,7 +1171,7 @@ impl Daemon {
             return Ok(p.into());
         }
         let known = config.projects.keys().cloned().collect::<Vec<_>>().join(", ");
-        ensure!(Path::new(project).is_absolute(), t!("没有叫“{}”的项目。已加入的有：{}", "there is no project \"{}\"; known ones: {}", project, known));
+        ensure!(Path::new(project).is_absolute(), t!("沒有叫「{}」的專案。已加入的有：{}", "there is no project \"{}\"; known ones: {}", project, known));
         folder(project)
     }
 
@@ -1180,7 +1180,7 @@ impl Daemon {
         let dir = self.project_dir(project)?;
         let p = Project::load(&dir)?;
         let title = title.trim().lines().next().unwrap_or("").chars().take(80).collect::<String>();
-        ensure!(!title.is_empty(), t!("任务要有名称", "the task needs a title"));
+        ensure!(!title.is_empty(), t!("任務要有名稱", "the task needs a title"));
         if !instruction.trim().is_empty() {
             // Say so before a branch exists rather than after.
             p.chain(&[], true)?;
@@ -1256,7 +1256,7 @@ impl Daemon {
         ensure!(
             git::tree(place, &self.store)? == place.sent,
             t!(
-                "Claude 在别的电脑上开发时，任务文件夹也被改过（{}）。请先还原那些改动，再合并 Claude 的结果。",
+                "Claude 在別的電腦上開發時，任務資料夾也被改過（{}）。請先還原那些改動，再合併 Claude 的結果。",
                 "the task's folder was also changed while Claude worked on it elsewhere ({}). Undo those changes first, then take in Claude's.",
                 place.folder.display()
             )
@@ -1265,7 +1265,7 @@ impl Daemon {
         let rules = self.trust.catch_up(&link).await?;
         let (order, o, index, done) = self.proved(&link, &rules, &job.id).await?;
         let mine = place.order.as_ref() == Some(&order) && done.ok && o.chain.get(index).is_some_and(|c| c.task.kind == Kind::Develop);
-        ensure!(mine, t!("拿到的结果不是这一轮的，没有采用", "the result is not from this round and was not taken"));
+        ensure!(mine, t!("拿到的結果不是這一輪的，沒有採用", "the result is not from this round and was not taken"));
         link.download(&self.store, done.outputs.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
         git::apply(place, &done.outputs, &done.deleted, &self.store)?;
         place.applied = job.id.clone();
@@ -1277,10 +1277,10 @@ impl Daemon {
         let mut place = self
             .places()?
             .remove(id)
-            .context(t!("这个任务是在另一台电脑上开的，要在那台电脑上合并", "that task was started on another machine and has to be merged there"))?;
+            .context(t!("這個任務是在另一台電腦上開的，要在那台電腦上合併", "that task was started on another machine and has to be merged there"))?;
         let Reply::Overview(o) = self.link().await?.call(&Request::Overview).await? else { bail!("unexpected reply") };
         let work = o.works.iter().find(|w| w.id == id).context("no such work")?;
-        ensure!(work.stage == Some(Stage::ReadyToMerge), t!("编译和测试都通过后才能合并", "it can be merged once its builds and tests have passed"));
+        ensure!(work.stage == Some(Stage::ReadyToMerge), t!("編譯和測試都通過後才能合併", "it can be merged once its builds and tests have passed"));
         self.take_in(id, &mut place).await?;
         // Whether everything passed is read from what the machines signed.
         let link = self.link().await?;
@@ -1296,19 +1296,19 @@ impl Daemon {
         }
         ensure!(
             steps.is_some_and(|n| passed.len() == n),
-            t!("找不到每一步都通过的证明，没有合并。请再跑一次。", "there is no proof that every step passed, so it was not merged. Run it again.")
+            t!("找不到每一步都通過的證明，沒有合併。請再跑一次。", "there is no proof that every step passed, so it was not merged. Run it again.")
         );
         let secrets = git::secrets_changed(&place, &self.store)?;
         ensure!(
             secrets.is_empty(),
             t!(
-                "这些文件像是密码或数据库，没有测过，也不该合并进去：{}。请移走或写进 .gitignore。",
+                "這些檔案像是密碼或資料庫，沒有測過，也不該合併進去：{}。請移走或寫進 .gitignore。",
                 "these files look like secrets or databases; they were not tested and should not be merged: {}. Move them away or add them to .gitignore.",
                 secrets.join(", ")
             )
         );
         let tree = git::tree(&place, &self.store)?;
-        ensure!(tree == work.tree && tree == place.sent, t!("代码在测试之后又改过，请再跑一次", "the code has changed since it was tested; run it again"));
+        ensure!(tree == work.tree && tree == place.sent, t!("程式碼在測試之後又改過，請再跑一次", "the code has changed since it was tested; run it again"));
         Ok(place)
     }
 
@@ -1332,7 +1332,7 @@ impl Daemon {
                 Ok(json!({ "merged": commit, "into": place.main, "left": left }))
             }
             Merge::Conflict(files) => {
-                let note = t!("和 {} 有冲突，没有合并：{}", "conflicts with {}, not merged: {}", place.main, files.join(", "));
+                let note = t!("和 {} 有衝突，沒有合併：{}", "conflicts with {}, not merged: {}", place.main, files.join(", "));
                 link.call(&Request::Note { id: id.into(), note: note.clone() }).await?;
                 Ok(json!({ "conflicts": files, "folder": place.folder, "note": note }))
             }
@@ -1347,22 +1347,22 @@ impl Daemon {
             Some(w) => w.jobs.iter().rev().filter_map(|j| o.jobs.iter().find(|x| x.id == *j)).find(|j| j.outputs > 0 && j.task.kind != Kind::Develop),
             None => o.jobs.iter().find(|j| j.id == id),
         }
-        .with_context(|| t!("{} 没有可以取回的文件", "{} has no files to fetch", id))?;
+        .with_context(|| t!("{} 沒有可以取回的檔案", "{} has no files to fetch", id))?;
         // It becomes the name of a folder.
         ensure!(valid_id(&job.id), "bad id");
         let base = if to.is_empty() {
             let dir = self.places()?.get(&job.work).map(|p| p.folder.clone()).or_else(|| self.home.load().ok()?.projects.get(&job.project).map(PathBuf::from));
             dir.map(|d| d.join("masterbrain-out")).unwrap_or_else(|| self.home.path("out")).join(&job.id)
         } else {
-            ensure!(Path::new(to).is_absolute(), t!("请写完整路径", "give a full path"));
+            ensure!(Path::new(to).is_absolute(), t!("請寫完整路徑", "give a full path"));
             to.into()
         };
         let rules = self.trust.catch_up(&link).await?;
         let (order, _, _, done) = self.proved(&link, &rules, &job.id).await?;
         let here = self.places()?.get(&job.work).and_then(|p| p.order.clone());
-        ensure!(here.is_none_or(|o| o == order), t!("拿到的结果不是这一轮的，没有采用", "the result is not from this round and was not taken"));
+        ensure!(here.is_none_or(|o| o == order), t!("拿到的結果不是這一輪的，沒有採用", "the result is not from this round and was not taken"));
         let files = done.outputs;
-        ensure!(!files.is_empty(), t!("{} 没有可以取回的文件", "{} has no files to fetch", id));
+        ensure!(!files.is_empty(), t!("{} 沒有可以取回的檔案", "{} has no files to fetch", id));
         link.download(&self.store, files.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
         std::fs::create_dir_all(&base)?;
         // Keep the results out of the project's own history.
@@ -1412,7 +1412,7 @@ fn check_relay(r: &str) -> Result<String> {
 fn folder(path: &str) -> Result<PathBuf> {
     // People paste paths from Explorer with quotes around them.
     let p = PathBuf::from(path.trim().trim_matches('"'));
-    ensure!(p.is_absolute() && p.is_dir(), t!("找不到这个文件夹，请贴上完整路径：{}", "that folder was not found; paste its full path: {}", path));
+    ensure!(p.is_absolute() && p.is_dir(), t!("找不到這個資料夾，請貼上完整路徑：{}", "that folder was not found; paste its full path: {}", path));
     Ok(p)
 }
 
@@ -1517,13 +1517,13 @@ fn web(daemon: Arc<Daemon>, door: Door) -> axum::Router {
 }
 
 fn wrong_key() -> String {
-    t!("这个页面已经失效，请再点一次 masterbrain 重新打开", "this page is no longer valid; open masterbrain again")
+    t!("這個頁面已經失效，請再點一次 masterbrain 重新打開", "this page is no longer valid; open masterbrain again")
 }
 
 /// Asks the running program something, from another process on this machine.
 pub async fn call(home: &Home, ask: &Ask) -> Result<Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let not_running = || t!("masterbrain 没有在执行，请先打开它", "masterbrain is not running; open it first");
+    let not_running = || t!("masterbrain 沒有在執行，請先打開它", "masterbrain is not running; open it first");
     let door = Door::read(home)?.with_context(not_running)?;
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", door.port)).await.map_err(|_| anyhow::anyhow!("{}", not_running()))?;
     let body = serde_json::to_vec(ask)?;

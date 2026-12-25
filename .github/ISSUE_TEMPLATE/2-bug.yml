@@ -1,21 +1,21 @@
-name: Something is wrong / 出了问题
-description: It does not do what it should. / 它没有照应该的方式运作。
+name: Something is wrong / 出了問題
+description: It does not do what it should. / 它沒有照應該的方式運作。
 body:
   - type: markdown
     attributes:
       value: |
         Issues are public. Leave out pairing codes, the host's 8 lines of digits, QR codes, passwords and private code.
-        issue 是公开的。不要贴配对码、主机的 8 行数字、QR 码、密码和不能公开的程式码。
+        issue 是公開的。不要貼配對碼、主機的 8 行數字、QR 碼、密碼和不能公開的程式碼。
   - type: textarea
     id: what
     attributes:
-      label: What happened, and what did you expect? / 发生了什么？你原本预期什么？
+      label: What happened, and what did you expect? / 發生了什麼？你原本預期什麼？
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: How to make it happen again / 怎么重现
+      label: How to make it happen again / 怎麼重現
     validations:
       required: true
   - type: input
@@ -28,14 +28,14 @@ body:
   - type: textarea
     id: systems
     attributes:
-      label: Systems / 系统
-      description: The computer it happened on, and the host. / 出问题的那台，还有主机。
+      label: Systems / 系統
+      description: The computer it happened on, and the host. / 出問題的那台，還有主機。
       placeholder: "PC: Windows 11, host: macOS 26 (Apple chip)"
     validations:
       required: true
   - type: textarea
     id: log
     attributes:
-      label: Message or log / 讯息或记录
-      description: The lines that matter, after checking them for anything private. / 只贴相关的几行，先看过有没有不能公开的内容。
+      label: Message or log / 訊息或記錄
+      description: The lines that matter, after checking them for anything private. / 只貼相關的幾行，先看過有沒有不能公開的內容。
       render: text

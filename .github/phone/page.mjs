@@ -83,9 +83,9 @@ let ok = false;
 try {
   const host = await machine("host");
   all.push(host);
-  await host.page.press("设为主机");
-  await host.page.sees("用手机设定，回家再加笔电");
-  await host.page.press("开始");
+  await host.page.press("設為主機");
+  await host.page.sees("用手機設定，回家再加筆電");
+  await host.page.press("開始");
   await until("the QR code", () => host.page.js("return !!document.querySelector('.qr')"));
 
   // The phone's camera, and what an authenticator app does with it.
@@ -106,12 +106,12 @@ try {
 
   await host.page.type("#phone input.digits", "000000");
   await host.page.press("下一步");
-  await host.page.sees("数字不对");
+  await host.page.sees("數字不對");
   const used = app();
   await host.page.type("#phone input.digits", used);
   await host.page.press("下一步");
   await until("the 8 lines", () => host.page.js("return !!document.querySelector('.lines')"));
-  await host.page.sees("从别的网络连得到这台主机", 60);
+  await host.page.sees("從別的網路連得到這台主機", 60);
   const shown = await host.page.js("return document.querySelector('.lines').innerText");
   const picture = await host.page.picture("2-code", "#phone");
   const seen = read === "-" ? shown : execFileSync(read, ["text", picture], { encoding: "utf8" });
@@ -127,29 +127,29 @@ try {
   }
   console.log("Lines read:", lines.length);
   await host.page.press("拍好了");
-  await host.page.sees("入口开着，等你的笔电加入");
+  await host.page.sees("入口開著，等你的筆電加入");
   await host.page.picture("3-waiting", "#phone");
 
   const laptop = await machine("laptop");
   all.push(laptop);
   await laptop.page.type("#setup textarea", lines.join("\n"));
   await laptop.page.press("加入");
-  await laptop.page.sees("连上主机", 60);
+  await laptop.page.sees("連上主機", 60);
   await laptop.page.picture("4-digits", "#joining");
   await laptop.page.type("#joining input.digits", "000000");
   await laptop.page.js("document.querySelector('#joining button').click()");
-  await laptop.page.sees("还能试 9 次");
+  await laptop.page.sees("還能試 9 次");
   // The digits that were typed at the host do not count again.
   const next = await until("the next digits", () => app() !== used && app(), 40);
   await laptop.page.type("#joining input.digits", next);
   await laptop.page.js("document.querySelector('#joining button').click()");
-  await laptop.page.sees("还有一步：让主机不能核准", 60);
+  await laptop.page.sees("還有一步：讓主機不能核准", 60);
   await laptop.page.picture("5-last", "#last");
-  await host.page.sees("已经加入");
+  await host.page.sees("已經加入");
   const { phone } = await host.ask("state");
   if (phone.open || phone.past.why !== "used") throw new Error("the way in is still open");
 
-  await laptop.page.press("让主机不能核准");
+  await laptop.page.press("讓主機不能核准");
   await until("the host to stop deciding", async () => (await laptop.ask("state")).devices.find((d) => d.owner === false));
   await until("the card to go", () => laptop.page.js("return !document.querySelector('#last').childNodes.length"));
   if (!(await host.ask("phone_start")).error) throw new Error("the host could open it again");

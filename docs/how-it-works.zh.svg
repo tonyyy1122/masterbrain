@@ -1,29 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" width="920" height="360" role="img" aria-label="masterbrain 怎么运作" font-family="system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','WenQuanYi Zen Hei',sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" width="920" height="360" role="img" aria-label="masterbrain 怎麼運作" font-family="system-ui,-apple-system,'PingFang TC','Microsoft JhengHei','Noto Sans CJK TC','WenQuanYi Zen Hei',sans-serif">
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5b6670"/></marker><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1a7f4b"/></marker></defs>
 <rect x="0.75" y="0.75" width="918.5" height="358.5" rx="14" fill="#f6f7f8" stroke="#dfe3e6" stroke-width="1.5"/>
 <rect x="28" y="105" width="176" height="110" rx="12" fill="#e8f0fe" stroke="#1f6feb" stroke-width="1.5"/>
-<text x="116" y="140" font-size="18" fill="#1c2024" font-weight="600" text-anchor="middle">你的笔电</text>
+<text x="116" y="140" font-size="18" fill="#1c2024" font-weight="600" text-anchor="middle">你的筆電</text>
 <text x="116" y="167" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">你和 Claude</text>
-<text x="116" y="188" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">在这里写代码</text>
+<text x="116" y="188" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">在這裡寫程式碼</text>
 <rect x="372" y="105" width="196" height="110" rx="12" fill="#fff" stroke="#1c2024" stroke-width="1.5"/>
-<text x="470" y="140" font-size="18" fill="#1c2024" font-weight="600" text-anchor="middle">主机</text>
-<text x="470" y="167" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">一直开着的电脑，</text>
-<text x="470" y="188" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">负责挑有空的那台</text>
+<text x="470" y="140" font-size="18" fill="#1c2024" font-weight="600" text-anchor="middle">主機</text>
+<text x="470" y="167" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">一直開著的電腦，</text>
+<text x="470" y="188" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">負責挑有空的那台</text>
 <path d="M206 142H368" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
-<text x="287" y="132" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">代码和任务</text>
+<text x="287" y="132" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">程式碼和任務</text>
 <path d="M370 180H208" stroke="#1a7f4b" stroke-width="2" fill="none" marker-end="url(#b)"/>
-<text x="287" y="200" font-size="13.5" fill="#1a7f4b" font-weight="400" text-anchor="middle">进度、错误、文件</text>
+<text x="287" y="200" font-size="13.5" fill="#1a7f4b" font-weight="400" text-anchor="middle">進度、錯誤、檔案</text>
 <rect x="664" y="30" width="228" height="72" rx="12" fill="#e9f6ef" stroke="#1a7f4b" stroke-width="1.5"/>
-<text x="778" y="61" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">Windows 电脑</text>
-<text x="778" y="83" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">编译项目</text>
+<text x="778" y="61" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">Windows 電腦</text>
+<text x="778" y="83" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">編譯專案</text>
 <path d="M570 140C616 140 616 66 660 66" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
 <rect x="664" y="122" width="228" height="72" rx="12" fill="#e9f6ef" stroke="#1a7f4b" stroke-width="1.5"/>
-<text x="778" y="153" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">有 VMware 的电脑</text>
-<text x="778" y="175" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">在干净的虚拟机里测试</text>
+<text x="778" y="153" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">有 VMware 的電腦</text>
+<text x="778" y="175" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">在乾淨的虛擬機裡測試</text>
 <path d="M570 160C616 160 616 158 660 158" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
 <rect x="664" y="214" width="228" height="72" rx="12" fill="#fff" stroke="#b6bfc7" stroke-width="1.5"/>
-<text x="778" y="245" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">其他电脑或 Mac</text>
-<text x="778" y="267" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">做它能做的，或先闲着</text>
+<text x="778" y="245" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">其他電腦或 Mac</text>
+<text x="778" y="267" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">做它能做的，或先閒著</text>
 <path d="M570 180C616 180 616 250 660 250" stroke="#b6bfc7" stroke-width="2" fill="none" stroke-dasharray="5 5"/>
-<text x="460" y="334" font-size="14" fill="#4b555f" font-weight="400" text-anchor="middle">每条连线都加密。每台电脑执行之前，都会自己检查你的核准。</text>
+<text x="460" y="334" font-size="14" fill="#4b555f" font-weight="400" text-anchor="middle">每條連線都加密。每台電腦執行之前，都會自己檢查你的核准。</text>
 </svg>
