@@ -194,7 +194,8 @@ async function release(version) {
   const { draft } = (await laptop.ask("state")).updates;
   if (draft?.version !== version) throw new Error("the version to sign is not shown");
   await laptop.ask("publisher_sign", { key, number: draft.number });
-  await laptop.ask("update_all", { version });
+  // It may be changing over once more just then, to try the version before again.
+  await until("the laptop to agree", async () => { await laptop.ask("update_all", { version }); return true; });
   console.log(`-- ${version}: signed and agreed to`);
 }
 async function everyoneOn(version, seconds) {
