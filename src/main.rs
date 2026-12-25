@@ -19,6 +19,7 @@ mod project;
 mod proto;
 mod redact;
 mod release;
+mod remote;
 mod runner;
 mod secret;
 mod swap;
@@ -271,7 +272,7 @@ async fn run(command: Command) -> Result<()> {
         Command::Pair => pair(&home).await?,
         Command::Join { code, relay } => {
             start(&home).await?;
-            let ask = Ask::Join { code, name: String::new(), relay };
+            let ask = Ask::Join { code, name: String::new(), relay, remote: false };
             let join = daemon::call(&home, &ask);
             let confirm = async {
                 let check = loop {

@@ -42,6 +42,8 @@ struct Saved {
     peaks: BTreeMap<String, Vec<u64>>,
     /// Which version to be on. The host only passes it on.
     decided: crate::update::Decided,
+    /// The latest `Settings` for each machine. Those, too, are only passed on.
+    settings: BTreeMap<String, Signed>,
 }
 
 struct Seen {
@@ -543,6 +545,7 @@ impl Hub {
         match req {
             Request::Change { .. }
             | Request::Want { .. }
+            | Request::Set { .. }
             | Request::PairOpen { .. }
             | Request::PairPending
             | Request::PairNonce { .. }
@@ -631,6 +634,7 @@ impl Hub {
                 }
                 inner.seen.remove(&id);
                 inner.heard.remove(&id);
+                inner.saved.settings.remove(&id);
                 for j in inner.saved.jobs.values_mut().filter(|j| j.machine == id && j.state.active()) {
                     interrupt(j, t!("那台電腦已被移除", "that machine was removed"));
                 }
@@ -843,6 +847,19 @@ impl Hub {
                 self.save(&inner);
                 Reply::Ok
             }
+            Request::Set { note } => {
+                ensure!(note.by == who, "those settings are signed by another machine");
+                let s = crate::remote::read(&note, &inner.rules)?;
+                let last = inner.saved.settings.get(&s.to).filter(|n| inner.rules.owner(&n.by)).and_then(|n| n.open::<Settings>().ok());
+                if last.is_some_and(|l| l.seq >= s.seq) {
+                    return Ok(Reply::Behind);
+                }
+                let name = inner.rules.members.get(&s.to).map(|m| m.name.clone()).unwrap_or_default();
+                self.audit(&who_name, "set_machine", format!("{name} {}", serde_json::to_string(&s.set)?));
+                inner.saved.settings.insert(s.to, note);
+                self.save(&inner);
+                Reply::Ok
+            }
             Request::PairOpen { gate } => {
                 ensure!(gate.len() == 64, "bad gate");
                 inner.pairing.codes.retain(|(_, until)| *until > now());
@@ -911,7 +928,7 @@ impl Hub {
         ensure!(s.order.by == who, "that order is signed by another machine");
         ensure!(s.order.body.len() <= 256 * 1024 && s.title.len() <= 1000, "too much at once");
         let order = inner.rules.check_order(&s.order, Some(now()))?;
-        inner.rules.files_for(&s.order, &order, 0, s.files.clone(), &[])?;
+        inner.rules.files_for(&s.order, &order, 0, s.files.clone(), &[], &self.id)?;
         let missing = self.store.missing(s.files.iter().map(|f| f.hash.clone()));
         ensure!(missing.is_empty(), "{} files were not sent", missing.len());
         let probe = std::path::Path::new("/x");
@@ -1040,6 +1057,7 @@ impl Hub {
         let clean = |s: &str| s.chars().filter(|c| !c.is_control()).take(300).collect::<String>();
         let (version, update) = (clean(&res.version), res.update.clone());
         let resting = crate::ledger::resting(&res);
+        let settings = inner.saved.settings.get(who).filter(|n| n.hash::<Settings>() != res.remote.seen).cloned();
         let before = inner.seen.insert(who.into(), Seen { at: now(), res });
         if let Some(b) = before.map(|b| b.res) {
             if b.version != version {
@@ -1068,6 +1086,7 @@ impl Hub {
         let mut out = SyncReply {
             rules: inner.rules.seq,
             wanted: inner.saved.decided.note.as_ref().map(crate::update::name_of).unwrap_or_default(),
+            settings,
             ..Default::default()
         };
         for id in &active {
@@ -1181,6 +1200,38 @@ impl Hub {
         Ok(())
     }
 
+    /// Why a job cannot go to a machine because this host may do work but not
+    /// approve. See `Rules::keeps_to_itself`, which the other machines go by: here it
+    /// only keeps jobs from being sent where they would be turned down.
+    fn kept_apart(&self, inner: &Inner, id: &str, to: &Device) -> Option<String> {
+        if !inner.rules.keeps_to_itself(&self.id) {
+            return None;
+        }
+        let jobs = &inner.saved.jobs;
+        let before = std::iter::successors(jobs.get(id), |j| j.after.as_ref().and_then(|a| jobs.get(a)));
+        if to.id != self.id {
+            return before.skip(1).take(20).any(|j| j.machine == self.id).then(|| {
+                t!("前一步是主機做的，主機不能核准，所以只能在主機上接著做", "the host did the step before and may not approve, so only the host can go on with it")
+            });
+        }
+        // It takes only what it can see through to the end by itself.
+        let mut at = jobs.get(id);
+        while let Some(j) = at {
+            if j.task.kind == Kind::Develop {
+                return Some(t!("主機不能核准，所以不在它上面改程式碼", "the host may not approve, so code is not edited on it"));
+            }
+            let res = inner.seen.get(&to.id).map(|s| &s.res)?;
+            let alone = ledger::Machine { id: &to.id, name: &to.name, online: true, res, loads: &[], has_files: false, no: None };
+            if j.id != id
+                && let ledger::Fit::No(why) = ledger::fit(&alone, &j.task)
+            {
+                return Some(t!("主機做不了後面的「{}」：{}", "the host cannot do “{}” after it: {}", j.name, why));
+            }
+            at = jobs.values().find(|n| n.after.as_deref() == Some(j.id.as_str()));
+        }
+        None
+    }
+
     fn schedule(&self, inner: &mut Inner) {
         if inner.saved.stopped {
             return;
@@ -1208,6 +1259,7 @@ impl Hub {
                         res: &seen.res,
                         loads: loads.get(&d.id).unwrap_or(&empty),
                         has_files: inner.saved.jobs.values().any(|j| j.machine == d.id && j.project == job.project),
+                        no: self.kept_apart(inner, &id, d),
                     })
                 })
                 .collect();
@@ -1351,6 +1403,7 @@ impl Hub {
             owner: inner.rules.owner(who),
             rules: inner.rules.seq,
             heard: inner.heard.values().cloned().collect(),
+            settings: if inner.rules.owner(who) { inner.saved.settings.values().cloned().collect() } else { vec![] },
         }
     }
 }

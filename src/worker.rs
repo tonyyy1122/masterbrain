@@ -139,6 +139,7 @@ impl Worker {
         r.vmware = s.1.info.clone();
         r.vms = s.1.vms.clone();
         r.update = self.updates.view();
+        r.remote = crate::remote::view(&self.home, &config);
         *self.latest.lock().unwrap() = r.clone();
         Ok(r)
     }
@@ -153,7 +154,7 @@ impl Worker {
             if let Ok(Ok(resources)) = tokio::task::spawn_blocking(move || me.check()).await {
                 let active: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
                 let sync = self.trust.get().and_then(|r| {
-                    let heard = Signed::new(&self.key, &Heard { group: r.group, seq: r.seq })?;
+                    let heard = Signed::new(&self.key, &Heard { group: r.group, seq: r.seq, set: crate::remote::kept(&self.home).done })?;
                     Ok(Request::Sync { resources: Box::new(resources), active, heard })
                 });
                 let Ok(sync) = sync else { return };
@@ -172,6 +173,9 @@ impl Worker {
                         {
                             eprintln!("which version: {e:#}");
                         }
+                        if let Some(note) = &r.settings {
+                            self.set_up(note.clone()).await;
+                        }
                         self.follow(r);
                     }
                     _ if last_ok.elapsed() > ALONE_FOR => self.stop_all(),
@@ -179,6 +183,16 @@ impl Worker {
                 }
             }
             tokio::time::sleep(EVERY).await;
+        }
+    }
+
+    /// Goes by what a control computer has set for this machine. See `remote`.
+    async fn set_up(self: &Arc<Self>, note: Signed) {
+        let Ok(rules) = self.trust.get() else { return };
+        let me = self.clone();
+        let done = tokio::task::spawn_blocking(move || crate::remote::take(&me.home, &note, &rules, &me.key.public().to_string())).await;
+        if let Ok(Err(e)) = done {
+            eprintln!("settings: {e:#}");
         }
     }
 
@@ -320,7 +334,7 @@ impl Worker {
         ensure!(config.grants.allows(item.task.kind), t!("這台電腦沒有允許做這種工作", "this machine is not allowed to do this kind of work"));
         project::check_task(&item.name, &item.task)?;
         let Reply::Source { files, results } = self.link.call(&Request::Source { id: a.id.clone() }).await? else { bail!("unexpected reply") };
-        let files = rules.files_for(&a.order, &order, a.index, files, &results)?;
+        let files = rules.files_for(&a.order, &order, a.index, files, &results, &me.id)?;
         let a = &Checked { id: a.id.clone(), task: item.task.clone(), vm: a.vm.clone(), instruction: order.instruction.clone() };
 
         ensure!(crate::disks::ready(config, &self.home.work_dir(config)), t!("放工作的硬碟不見了：{}", "the disk for work is gone: {}", config.work_dir));

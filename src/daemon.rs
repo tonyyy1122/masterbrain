@@ -32,6 +32,9 @@ pub enum Ask {
     SetupHost {
         name: String,
         relay: String,
+        /// Control computers may set this machine up. See `remote`.
+        #[serde(default)]
+        remote: bool,
     },
     /// Shows a check number in `State` while it waits, and needs a yes on both sides.
     /// The code is the long one, the short number, or a host's code from a picture.
@@ -39,6 +42,8 @@ pub enum Ask {
         code: String,
         name: String,
         relay: String,
+        #[serde(default)]
+        remote: bool,
     },
     /// Whether the other side shows the same number. A no also stops one that has
     /// no number yet.
@@ -65,6 +70,8 @@ pub enum Ask {
         work_dir: Option<String>,
         #[serde(default)]
         updates: Option<bool>,
+        #[serde(default)]
+        remote: Option<bool>,
     },
     Autostart {
         on: bool,
@@ -150,6 +157,14 @@ pub enum Ask {
         id: String,
         owner: bool,
         submit: bool,
+        /// For a host that may not approve: whether it does work all the same.
+        #[serde(default)]
+        work: bool,
+    },
+    /// What another machine may do, or this one. It has to allow that itself.
+    SetMachine {
+        id: String,
+        set: Set,
     },
     RemoveDevice {
         id: String,
@@ -200,6 +215,16 @@ struct OpenCode {
     /// The one machine that has used it. A second one is not listened to, or a
     /// dishonest host could try until the numbers happen to match.
     used: Option<String>,
+}
+
+/// The result of a job, as `proved` found it.
+struct Proof {
+    signed: Signed,
+    order: Order,
+    index: usize,
+    done: Outcome,
+    /// Made by a host that may not approve. See `Rules::keeps_to_itself`.
+    weak: bool,
 }
 
 /// Clears `joining` however joining ends, also when the page that asked goes away.
@@ -365,7 +390,7 @@ impl Daemon {
             // Paired by a version that took the host's word for everything.
             config.role = Role::New;
             self.home.update(|c| {
-                (c.role, c.host, c.grants) = (Role::New, HostAddr::default(), Grants::default());
+                (c.role, c.host, c.grants, c.remote) = (Role::New, HostAddr::default(), Grants::default(), false);
                 Ok(())
             })?;
         }
@@ -723,7 +748,7 @@ impl Daemon {
             .collect()
     }
 
-    async fn join(&self, text: &str, name: &str, relay: &str) -> Result<Value> {
+    async fn join(&self, text: &str, name: &str, relay: &str, remote: bool) -> Result<Value> {
         let number = near::read_number(text)?;
         if number.is_none() {
             // Say so at once if it is no code at all.
@@ -799,11 +824,11 @@ impl Daemon {
             ep.close().await;
         }
         let ((host, rules, relay, addr), ()) = joined?;
-        self.settle(&host, rules, config.name, relay, addr).await
+        self.settle(&host, rules, config.name, relay, addr, remote).await
     }
 
     /// Joins with a host's code from a picture and the digits on the phone.
-    async fn join_by_phone(&self, code: &str, name: &str, relay: &str) -> Result<Value> {
+    async fn join_by_phone(&self, code: &str, name: &str, relay: &str, remote: bool) -> Result<Value> {
         let (id, secret) = phone::read_code(code)?;
         let mut config = self.home.load()?;
         ensure!(config.role != Role::Host, t!("這台電腦是主機，不能加入別的主機", "this machine is a host and cannot join another"));
@@ -830,7 +855,7 @@ impl Daemon {
         let joined = self.by_phone(&ep, at, secret, &config.name).await;
         ep.close().await;
         let Joined { host_name, addr, rules } = joined?;
-        let out = self.settle(&host_name, rules, config.name, relay, addr).await?;
+        let out = self.settle(&host_name, rules, config.name, relay, addr, remote).await?;
         phone::forget_sent(&self.home);
         Ok(out)
     }
@@ -868,7 +893,7 @@ impl Daemon {
     }
 
     /// Belongs to that host from now on.
-    async fn settle(&self, host: &str, rules: Rules, name: String, relay: String, addr: HostAddr) -> Result<Value> {
+    async fn settle(&self, host: &str, rules: Rules, name: String, relay: String, addr: HostAddr, remote: bool) -> Result<Value> {
         self.stop().await;
         self.looking.enough();
         let me = self.key()?.public().to_string();
@@ -877,9 +902,10 @@ impl Daemon {
         self.home.update(|c| {
             (c.role, c.name, c.relay, c.host) = (Role::Member, name, relay, addr);
             // What another host was allowed to have done here is not passed on.
-            c.grants = Grants::default();
+            (c.grants, c.remote) = (Grants::default(), remote);
             Ok(())
         })?;
+        crate::remote::forget(&self.home);
         self.start().await?;
         Ok(json!({ "host": host }))
     }
@@ -902,12 +928,30 @@ impl Daemon {
 
     /// The result of a job with its proof: the order it belongs to and the word of
     /// the machine that did it, both checked here.
-    async fn proved(&self, link: &Link, rules: &Rules, job: &str) -> Result<(Signed, Order, usize, Outcome)> {
+    async fn proved(&self, link: &Link, rules: &Rules, job: &str) -> Result<Proof> {
         ensure!(valid_id(job), "bad id");
         let Reply::Outcome { order, index, outcome } = link.call(&Request::Outputs { id: job.into() }).await? else { bail!("unexpected reply") };
         let o = rules.check_order(&order, None)?;
         let done = rules.check_result(&order, &o, index, &outcome)?;
-        Ok((order, o, index, done))
+        let weak = rules.keeps_to_itself(&outcome.by);
+        Ok(Proof { signed: order, order: o, index, done, weak })
+    }
+
+    /// A host without a say may only do work if all the others know not to go on
+    /// with what it made, and they have known that since 0.5.
+    async fn know_better_than_the_host(&self) -> Result<()> {
+        let Reply::Overview(o) = self.link().await?.call(&Request::Overview).await? else { bail!("unexpected reply") };
+        let knows = |v: &str| !v.is_empty() && !crate::release::newer("0.5.0", v);
+        let old: Vec<&str> = o.machines.iter().filter(|m| !knows(&m.resources.version)).map(|m| m.name.as_str()).collect();
+        ensure!(
+            old.is_empty(),
+            t!(
+                "這幾台要先更新到 0.5 版並連上一次，主機不能核准時才能繼續工作：{}",
+                "these need version 0.5 and to have connected once, before the host may go on working without approving: {}",
+                old.join(", ")
+            )
+        );
+        Ok(())
     }
 
     fn places(&self) -> Result<BTreeMap<String, Place>> {
@@ -936,10 +980,11 @@ impl Daemon {
         match ask {
             Ask::State => self.state().await,
 
-            Ask::SetupHost { name, relay } => {
+            Ask::SetupHost { name, relay, remote } => {
                 self.home.update(|c| {
                     ensure!(c.role != Role::Member, t!("這台電腦已經加入別的主機，要先離開", "this machine already belongs to another host; leave it first"));
                     c.role = Role::Host;
+                    c.remote = remote;
                     set_name(c, &name);
                     c.relay = check_relay(&relay)?;
                     Ok(())
@@ -947,11 +992,12 @@ impl Daemon {
                 self.start().await?;
                 Ok(json!({}))
             }
-            Ask::Join { code, name, relay } => {
+            Ask::Join { code, name, relay, remote } => {
                 // Goes on if the page is closed: the other side may have said yes already.
                 let me = self.clone();
                 let by_phone = near::read_number(&code)?.is_none() && phone::is_code(&code);
-                tokio::spawn(async move { if by_phone { me.join_by_phone(&code, &name, &relay).await } else { me.join(&code, &name, &relay).await } }).await?
+                tokio::spawn(async move { if by_phone { me.join_by_phone(&code, &name, &relay, remote).await } else { me.join(&code, &name, &relay, remote).await } })
+                    .await?
             }
             Ask::PhoneDigits { digits } => {
                 let digits = if digits.trim().is_empty() { String::new() } else { phone::six(&digits)? };
@@ -1001,13 +1047,14 @@ impl Daemon {
                     ensure!(c.role == Role::Member, t!("主機不能離開自己", "the host cannot leave itself"));
                     c.role = Role::New;
                     c.host = HostAddr::default();
-                    c.grants = Grants::default();
+                    (c.grants, c.remote) = (Grants::default(), false);
                     Ok(())
                 })?;
                 self.trust.set(None)?;
+                crate::remote::forget(&self.home);
                 Ok(json!({}))
             }
-            Ask::Settings { lang, relay, keep_awake, work_dir, updates } => {
+            Ask::Settings { lang, relay, keep_awake, work_dir, updates, remote } => {
                 let restart = relay.is_some();
                 self.home.update(|c| {
                     if let Some(l) = lang {
@@ -1022,6 +1069,9 @@ impl Daemon {
                     }
                     if let Some(u) = updates {
                         c.updates = u;
+                    }
+                    if let Some(r) = remote {
+                        c.remote = r;
                     }
                     if let Some(w) = work_dir {
                         ensure!(w.is_empty() || Path::new(&w).is_absolute(), t!("請寫完整路徑", "give a full path"));
@@ -1060,10 +1110,7 @@ impl Daemon {
             }
 
             Ask::Grants { grants } => {
-                ensure!(
-                    (10..=95).contains(&grants.memory_percent) && (10..=100).contains(&grants.cpu_percent),
-                    t!("上限要在 10% 到 95% 之間", "the limit must be between 10% and 95%")
-                );
+                Set { memory_percent: Some(grants.memory_percent), cpu_percent: Some(grants.cpu_percent), ..Default::default() }.check()?;
                 self.home.update(|c| {
                     c.grants = grants;
                     Ok(())
@@ -1156,8 +1203,10 @@ impl Daemon {
             Ask::Run { target, tasks, keep_vm } => self.run(&target, &tasks, keep_vm, "").await,
             Ask::Fetch { id, to } => self.fetch(&id, &to).await,
             Ask::MergeLook { work } => {
-                let place = self.ready_to_merge(&work).await?;
-                Ok(serde_json::to_value(git::preview(&place)?)?)
+                let (place, weak) = self.ready_to_merge(&work).await?;
+                let mut v = serde_json::to_value(git::preview(&place)?)?;
+                v["by_host"] = json!(weak);
+                Ok(v)
             }
             Ask::Merge { work } => self.merge(&work).await,
             Ask::PairOpen => self.pair_open().await,
@@ -1208,13 +1257,17 @@ impl Daemon {
                 );
                 Ok(json!({}))
             }
-            Ask::Device { id, owner, submit } => {
+            Ask::Device { id, owner, submit, work } => {
+                if work && !owner && self.trust.get()?.host == id {
+                    self.know_better_than_the_host().await?;
+                }
                 self.change(|rules| {
                     let d = rules.members.get(&id).context("no such device")?;
-                    // A host without a say only passes things on. If its results were
-                    // believed, it could still slip programs into the next step.
-                    let work = id != rules.host || owner;
-                    Ok(Change::Device { device: Device { owner, submit: submit && work, work, ..d.clone() } })
+                    let plain = id != rules.host;
+                    // What a host without a say sends is never run, or it could build
+                    // files of its own with a task that was approved. It may do work
+                    // if the person wants that: see `Rules::keeps_to_itself`.
+                    Ok(Change::Device { device: Device { owner, submit: submit && (plain || owner), work: plain || owner || work, ..d.clone() } })
                 })
                 .await?;
                 Ok(json!({}))
@@ -1222,6 +1275,26 @@ impl Daemon {
             Ask::RemoveDevice { id } => {
                 self.change(|_| Ok(Change::Remove { id: id.clone() })).await?;
                 Ok(json!({}))
+            }
+            Ask::SetMachine { id, set } => {
+                set.check()?;
+                let me = self.me()?;
+                if id == me {
+                    let home = self.home.clone();
+                    tokio::task::spawn_blocking(move || crate::remote::apply(&home, &set, &me)).await??;
+                    return Box::pin(self.ask(Ask::Recheck)).await;
+                }
+                let (link, key) = (self.link().await?, self.key()?);
+                for _ in 0..5 {
+                    let rules = self.trust.catch_up(&link).await?;
+                    ensure!(rules.owner(&me), t!("只有指揮電腦能設定別的電腦", "only a control computer may set up another"));
+                    let Reply::Overview(o) = link.call(&Request::Overview).await? else { bail!("unexpected reply") };
+                    let note = Signed::new(&key, &crate::remote::next(&o, &rules, &id, set.clone())?)?;
+                    if matches!(link.call(&Request::Set { note }).await?, Reply::Ok) {
+                        return Ok(json!({}));
+                    }
+                }
+                bail!(t!("別的指揮電腦正在改，請再試一次", "another control computer is making changes; try again"))
             }
             Ask::Approvals => Ok(json!({ "approvals": self.approvals(&self.link().await?).await? })),
             Ask::Approve { key } => {
@@ -1292,6 +1365,7 @@ impl Daemon {
 
     async fn state(&self) -> Result<Value> {
         let config = self.home.load()?;
+        let kept = crate::remote::kept(&self.home);
         let mut out = json!({
             "version": VERSION,
             "chinese": crate::lang::chinese(),
@@ -1301,6 +1375,7 @@ impl Daemon {
             "keep_awake": config.keep_awake,
             "work_dir": config.work_dir,
             "grants": config.grants,
+            "remote": { "on": config.remote, "by": kept.by, "at": kept.at },
             "projects": config.projects,
             "test_vms": config.test_vms.iter().map(|v| json!({ "name": v.name, "vmx": v.vmx, "snapshot": v.snapshot, "user": v.user })).collect::<Vec<_>>(),
             "tasks_here": self.places()?,
@@ -1343,7 +1418,9 @@ impl Daemon {
             {
                 out["trouble"] = json!(format!("{e:#}"));
             }
-            out["behind"] = json!(self.trust.get()?.behind(&o.heard));
+            let rules = self.trust.get()?;
+            out["behind"] = json!(rules.behind(&o.heard));
+            out["setting"] = json!(crate::remote::waiting(&o, &rules));
             out["overview"] = serde_json::to_value(o)?;
         }
         // Not only when the host answers with an overview: a machine that spoils that
@@ -1465,8 +1542,8 @@ impl Daemon {
         );
         // These files go into the person's own folder, so the host's word is not enough.
         let rules = self.trust.catch_up(&link).await?;
-        let (order, o, index, done) = self.proved(&link, &rules, &job.id).await?;
-        let mine = place.order.as_ref() == Some(&order) && done.ok && o.chain.get(index).is_some_and(|c| c.task.kind == Kind::Develop);
+        let Proof { signed, order, index, done, .. } = self.proved(&link, &rules, &job.id).await?;
+        let mine = place.order.as_ref() == Some(&signed) && done.ok && order.chain.get(index).is_some_and(|c| c.task.kind == Kind::Develop);
         ensure!(mine, t!("拿到的結果不是這一輪的，沒有採用", "the result is not from this round and was not taken"));
         link.download(&self.store, done.outputs.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
         git::apply(place, &done.outputs, &done.deleted, &self.store)?;
@@ -1475,7 +1552,8 @@ impl Daemon {
         self.set_place(id, Some(place.clone()))
     }
 
-    async fn ready_to_merge(&self, id: &str) -> Result<Place> {
+    /// Also says whether only the host's word is there for some of it.
+    async fn ready_to_merge(&self, id: &str) -> Result<(Place, bool)> {
         let mut place = self
             .places()?
             .remove(id)
@@ -1488,12 +1566,13 @@ impl Daemon {
         let link = self.link().await?;
         let rules = self.trust.catch_up(&link).await?;
         let mut passed = std::collections::BTreeSet::new();
-        let mut steps = None;
+        let (mut steps, mut weak) = (None, false);
         for job in &work.jobs {
-            let (order, o, index, done) = self.proved(&link, &rules, job).await?;
-            if place.order.as_ref() == Some(&order) && done.ok && o.full {
-                passed.insert(index);
-                steps = Some(o.chain.len());
+            let p = self.proved(&link, &rules, job).await?;
+            if place.order.as_ref() == Some(&p.signed) && p.done.ok && p.order.full {
+                passed.insert(p.index);
+                steps = Some(p.order.chain.len());
+                weak |= p.weak;
             }
         }
         ensure!(
@@ -1511,11 +1590,11 @@ impl Daemon {
         );
         let tree = git::tree(&place, &self.store)?;
         ensure!(tree == work.tree && tree == place.sent, t!("程式碼在測試之後又改過，請再跑一次", "the code has changed since it was tested; run it again"));
-        Ok(place)
+        Ok((place, weak))
     }
 
     async fn merge(&self, id: &str) -> Result<Value> {
-        let place = self.ready_to_merge(id).await?;
+        let (place, _) = self.ready_to_merge(id).await?;
         let link = self.link().await?;
         let p = place.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -1560,9 +1639,9 @@ impl Daemon {
             to.into()
         };
         let rules = self.trust.catch_up(&link).await?;
-        let (order, _, _, done) = self.proved(&link, &rules, &job.id).await?;
+        let Proof { signed, done, weak, .. } = self.proved(&link, &rules, &job.id).await?;
         let here = self.places()?.get(&job.work).and_then(|p| p.order.clone());
-        ensure!(here.is_none_or(|o| o == order), t!("拿到的結果不是這一輪的，沒有採用", "the result is not from this round and was not taken"));
+        ensure!(here.is_none_or(|o| o == signed), t!("拿到的結果不是這一輪的，沒有採用", "the result is not from this round and was not taken"));
         let files = done.outputs;
         ensure!(!files.is_empty(), t!("{} 沒有可以取回的檔案", "{} has no files to fetch", id));
         link.download(&self.store, files.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetOutputs { id: job.id.clone(), hashes }).await?;
@@ -1572,7 +1651,7 @@ impl Daemon {
             std::fs::write(parent.join(".gitignore"), "*\n")?;
         }
         self.store.lay_out(&files, &base)?;
-        Ok(json!({ "folder": base, "files": files.len() }))
+        Ok(json!({ "folder": base, "files": files.len(), "by_host": weak }))
     }
 }
 

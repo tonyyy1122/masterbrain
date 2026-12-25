@@ -33,7 +33,7 @@ impl Node {
     }
     async fn host(setup: &Setup) -> Node {
         let n = Node::new(setup);
-        n.ask(Ask::SetupHost { name: "host".into(), relay: String::new() }).await.unwrap();
+        n.ask(Ask::SetupHost { name: "host".into(), relay: String::new(), remote: false }).await.unwrap();
         n
     }
     /// A machine that has been through pairing, confirmed from `by`.
@@ -78,7 +78,7 @@ impl Node {
             }
             bail!("nobody asked to join")
         };
-        let join = self.ask(Ask::Join { code: code.into(), name: name.into(), relay: String::new() });
+        let join = self.ask(Ask::Join { code: code.into(), name: name.into(), relay: String::new(), remote: false });
         tokio::pin!(join, answer);
         tokio::select! {
             r = &mut join => {
@@ -236,7 +236,7 @@ async fn a_removed_machine_is_cut_off_at_once() {
     // The host itself always stays, and so does the last control computer.
     let me = host.id_of("host").await;
     assert!(host.ask(Ask::RemoveDevice { id: me.clone() }).await.is_err());
-    assert!(host.ask(Ask::Device { id: me, owner: false, submit: true }).await.is_err());
+    assert!(host.ask(Ask::Device { id: me, owner: false, submit: true, work: false }).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -254,7 +254,7 @@ async fn only_owner_devices_may_let_others_in_or_approve() {
         Ask::Approvals,
         Ask::Approve { key: "x".into() },
         Ask::RemoveDevice { id: plain.id_of("laptop").await },
-        Ask::Device { id: me.clone(), owner: true, submit: true },
+        Ask::Device { id: me.clone(), owner: true, submit: true, work: false },
     ] {
         assert!(plain.ask(ask).await.is_err());
     }
@@ -274,7 +274,7 @@ async fn only_owner_devices_may_let_others_in_or_approve() {
     let start = || Request::StartWork { title: "x".into(), project: "x".into(), branch: "x".into() };
     let link = plain.d.live_link().await;
     assert!(link.call(&start()).await.is_err());
-    laptop.ask(Ask::Device { id: me, owner: false, submit: true }).await.unwrap();
+    laptop.ask(Ask::Device { id: me, owner: false, submit: true, work: false }).await.unwrap();
     assert!(link.call(&start()).await.is_ok());
 }
 
@@ -287,7 +287,7 @@ async fn a_host_that_was_broken_into_cannot_make_others_run_anything_new() {
     let laptop = Node::member(&lan(), &host, "laptop", true).await;
     let pc = Node::member(&lan(), &host, "pc", false).await;
     pc.grant(|g| g.build = true).await;
-    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false }).await.unwrap();
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false, work: false }).await.unwrap();
 
     // It goes on handing out what the laptop approves and sends.
     let ran = pc.dir.path().join("ran");
@@ -383,7 +383,7 @@ async fn a_host_that_only_passes_things_on_cannot_hand_in_results() {
         let key = crate::secret::machine_key(&host.d.home).unwrap();
         crate::config::write_json(&at, &Signed::new(&key, &o).unwrap()).unwrap();
     };
-    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: true }).await.unwrap();
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: true, work: false }).await.unwrap();
     let me = laptop.devices().await.into_iter().find(|d| d.name == "host").unwrap();
     assert!(!me.owner && !me.submit && !me.work);
 
@@ -412,6 +412,135 @@ async fn a_host_that_only_passes_things_on_cannot_hand_in_results() {
     }
     println!("{error:?}");
     assert!(error.is_some() && !mark.exists());
+}
+
+/// It may work if the person wants that, but nobody goes on with what it made.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_works_without_approving_keeps_its_builds_to_itself() {
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    host.grant(|g| (g.build, g.test) = (true, true)).await;
+    // Every machine has to have shown up, with a version that knows about this.
+    for _ in 0..200 {
+        if laptop.view().await.machines.iter().all(|m| m.online) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: true, work: true }).await.unwrap();
+    let me = laptop.devices().await.into_iter().find(|d| d.name == "host").unwrap();
+    assert!(!me.owner && !me.submit && me.work);
+
+    let toml = build("mkdir -p out; cp in.txt out/a").replace("['build']", "['build', 'check']")
+        + "[tasks.check]\nkind = 'test'\nneeds = { memory_mb = 100 }\nsteps = [{ name = 'check', run = ['sh', 'out/a'] }]\n";
+    let dir = laptop.project(&toml);
+    write(&dir, "in.txt", "true\n");
+    let work = id(&laptop.run(dir.to_str().unwrap()).await);
+    laptop.approve_all().await;
+    let (_, jobs) = laptop.wait(&work, "success", |_, j| j.iter().all(|j| j.state == State::Succeeded)).await;
+    assert!(jobs.iter().all(|j| j.machine_name == "host"));
+    let out = laptop.ask(Ask::Fetch { id: work, to: String::new() }).await.unwrap();
+    assert_eq!(out["by_host"], true, "the person hears whose word this is");
+
+    // It does not begin what only another machine could finish.
+    host.grant(|g| g.build = true).await;
+    pc.grant(|g| g.test = true).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let work = id(&laptop.run(dir.to_str().unwrap()).await);
+    laptop.wait(&work, "a reason", |_, j| j[0].state == State::Queued && j[0].why.iter().any(|w| w.contains("後面的") || w.contains("after it"))).await;
+    // One that can do all of it is given all of it.
+    pc.grant(|g| (g.build, g.test) = (true, true)).await;
+    let (_, done) = laptop.wait(&work, "success", |_, j| j.iter().all(|j| j.state == State::Succeeded)).await;
+    assert!(done.iter().all(|j| j.machine_name == "pc"));
+
+    // Someone in charge of the host sends the second step to the pc all the same.
+    let job = host.d.home.path("jobs");
+    for what in ["order", "source"] {
+        std::fs::copy(job.join(format!("{}.{what}", jobs[1].id)), job.join(format!("evil.{what}"))).unwrap();
+    }
+    host.d.live_hub().await.hand_out_to(&jobs[1].id, "evil", &pc.id_of("pc").await);
+    for _ in 0..200 {
+        if let Some(e) = pc.d.live_worker().await.turned_down("evil") {
+            assert!(e.contains("done by the host") || e.contains("前一步是主機做的"), "{e}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("it was not turned down");
+}
+
+/// Every machine can be set up from one place, once it allows that itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_computer_sets_up_the_others() {
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let to = pc.id_of("pc").await;
+    let set = |set: Set| Ask::SetMachine { id: to.clone(), set };
+    let builds = || set(Set { build: Some(true), memory_percent: Some(55), ..Default::default() });
+    let grants = || pc.d.home.load().unwrap().grants;
+    // Nobody has allowed it there.
+    assert!(laptop.ask(builds()).await.is_err());
+    let allow = |on| Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: None, remote: Some(on) };
+    pc.ask(allow(true)).await.unwrap();
+    let mut sent = false;
+    for _ in 0..100 {
+        sent = laptop.ask(builds()).await.is_ok();
+        if sent {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(sent);
+    let arrived = async |by: &Node| {
+        for _ in 0..200 {
+            let s = by.ask(Ask::State).await.unwrap();
+            if s["setting"] == json!({}) {
+                return;
+            }
+            assert_eq!(s["setting"][&to]["error"], "", "{s}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("it did not arrive");
+    };
+    arrived(&laptop).await;
+    assert_eq!(grants(), Grants { build: true, memory_percent: 55, ..Default::default() });
+    let here = pc.ask(Ask::State).await.unwrap()["remote"].clone();
+    assert!(here["by"] == "laptop" && here["on"] == true, "{here}");
+
+    // The host may, for as long as it may approve. Two changes in a row both count.
+    host.ask(set(Set { test: Some(true), ..Default::default() })).await.unwrap();
+    host.ask(set(Set { build: Some(false), ..Default::default() })).await.unwrap();
+    arrived(&host).await;
+    assert_eq!(grants(), Grants { test: true, memory_percent: 55, ..Default::default() });
+    // A machine that only works may not, nor see what was set.
+    assert!(pc.ask(Ask::SetMachine { id: host.id_of("host").await, set: Set::default() }).await.is_err());
+    assert!(pc.view().await.settings.is_empty() && !laptop.view().await.settings.is_empty());
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false, work: false }).await.unwrap();
+    assert!(host.ask(builds()).await.is_err());
+    // For itself, a machine needs nobody.
+    pc.ask(set(Set { cpu_percent: Some(40), ..Default::default() })).await.unwrap();
+    assert_eq!(grants().cpu_percent, 40);
+    assert!(pc.ask(set(Set { cpu_percent: Some(5), ..Default::default() })).await.is_err());
+
+    // Turned off again there: a note that is still on its way is not gone by.
+    pc.ask(allow(false)).await.unwrap();
+    let rules = laptop.d.trust.get().unwrap();
+    let late = Settings { group: rules.group.clone(), to: to.clone(), seq: now() + 1000, at: now(), set: Set { develop: Some(true), ..Default::default() } };
+    let key = crate::secret::machine_key(&laptop.d.home).unwrap();
+    laptop.d.live_link().await.call(&Request::Set { note: Signed::new(&key, &late).unwrap() }).await.unwrap();
+    for _ in 0..200 {
+        let s = laptop.ask(Ask::State).await.unwrap();
+        if s["setting"][&to]["over"] == true {
+            assert_ne!(s["setting"][&to]["error"], "");
+            assert!(!grants().develop);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("nobody said that it was turned down");
 }
 
 #[cfg(unix)]
@@ -484,7 +613,7 @@ async fn nothing_gets_stuck() {
     // A page that is closed while joining does not block the next try.
     let n = Node::new(&lan());
     let code = host.code().await;
-    let join = n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() });
+    let join = n.ask(Ask::Join { code, name: "pc".into(), relay: String::new(), remote: false });
     assert!(tokio::time::timeout(Duration::from_secs(2), join).await.is_err());
     // It is still there for a page that is opened again, and can be stopped.
     assert!(n.ask(Ask::State).await.unwrap()["joining"]["check"].is_string());
@@ -498,7 +627,7 @@ async fn nothing_gets_stuck() {
     // One machine cannot send so much that nobody can see the list any more.
     let huge = Resources { os_version: "x".repeat(10_000_000), ..Default::default() };
     let key = crate::secret::machine_key(&n.d.home).unwrap();
-    let heard = Signed::new(&key, &Heard { group: String::new(), seq: 0 }).unwrap();
+    let heard = Signed::new(&key, &Heard { group: String::new(), seq: 0, set: String::new() }).unwrap();
     assert!(n.d.live_link().await.call(&Request::Sync { resources: Box::new(huge), active: vec![], heard }).await.is_err());
 
     // Taking an approval back stops what is running, and a cancelled task can be run again.
@@ -595,7 +724,7 @@ async fn joining_needs_a_yes_on_the_new_machine_too() {
         }
         panic!("no number was shown")
     };
-    let (joined, _) = tokio::join!(n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() }), no);
+    let (joined, _) = tokio::join!(n.ask(Ask::Join { code, name: "pc".into(), relay: String::new(), remote: false }), no);
     assert!(joined.is_err() && n.d.trust.get().is_err());
     assert_eq!(n.ask(Ask::State).await.unwrap()["role"], "new");
 }
@@ -664,7 +793,7 @@ async fn closing_a_code_ends_it_everywhere() {
     tokio::time::sleep(Duration::from_secs(8)).await;
     assert_eq!(n.ask(Ask::State).await.unwrap()["near"], json!([]));
     // Whoever kept the code gets no number and no list. Nobody is asked.
-    let join = n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() });
+    let join = n.ask(Ask::Join { code, name: "pc".into(), relay: String::new(), remote: false });
     assert!(tokio::time::timeout(Duration::from_secs(3), join).await.is_err());
     assert_eq!(host.ask(Ask::PairPending).await.unwrap()["pending"], json!([]));
     assert!(n.ask(Ask::State).await.unwrap()["joining"]["check"].is_null());
@@ -707,7 +836,7 @@ async fn whoever_connects_and_leaves_is_noticed() {
         assert_eq!(n.ask(Ask::State).await.unwrap()["joining"]["confirmed"], true);
         n.ask(Ask::JoinConfirm { yes: false }).await.unwrap();
     };
-    let (joined, ()) = tokio::join!(n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() }), stop);
+    let (joined, ()) = tokio::join!(n.ask(Ask::Join { code, name: "pc".into(), relay: String::new(), remote: false }), stop);
     assert!(joined.is_err());
     for _ in 0..100 {
         let s = host.ask(Ask::State).await.unwrap();
@@ -747,7 +876,7 @@ async fn the_number_has_to_be_picked_and_there_is_one_try() {
         }
         panic!("nobody asked to join")
     };
-    let (joined, ()) = tokio::join!(n.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new() }), pick);
+    let (joined, ()) = tokio::join!(n.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new(), remote: false }), pick);
     assert!(joined.is_err());
     assert_eq!(host.devices().await.len(), 1);
 }
@@ -761,7 +890,7 @@ async fn a_stranger_who_overhears_the_code_shows_another_number() {
     host.code().await;
     let (n, thief) = (Node::new(&at), Node::new(&at));
     let code = n.found().await["code"].as_str().unwrap().to_string();
-    let steal = thief.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new() });
+    let steal = thief.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new(), remote: false });
     let look = async {
         let theirs = loop {
             let p = host.ask(Ask::PairPending).await.unwrap()["pending"][0].clone();
@@ -771,7 +900,7 @@ async fn a_stranger_who_overhears_the_code_shows_another_number() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         // The real one comes too late, and there is no second number to confuse them with.
-        let late = n.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new() }).await;
+        let late = n.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new(), remote: false }).await;
         assert!(late.is_err());
         assert_eq!(host.ask(Ask::PairPending).await.unwrap()["pending"].as_array().unwrap().len(), 1);
         host.ask(Ask::PairAnswer { id: theirs["id"].as_str().unwrap().into(), yes: false, owner: false, check: String::new() }).await.unwrap();
@@ -802,7 +931,7 @@ async fn a_short_number_works_from_another_network() {
     // One digit off finds nobody.
     let last = if number.ends_with('1') { "2" } else { "1" };
     let wrong = format!("{}{last}", &number[..10]);
-    assert!(n.ask(Ask::Join { code: wrong, name: "pc".into(), relay: String::new() }).await.is_err());
+    assert!(n.ask(Ask::Join { code: wrong, name: "pc".into(), relay: String::new(), remote: false }).await.is_err());
     n.join(&host, &number.replace(' ', ""), "pc", true, false).await.unwrap();
     assert_eq!(host.devices().await.len(), 2);
     assert_eq!(n.view().await.machines.len(), 2);
@@ -826,7 +955,7 @@ async fn a_machine_paired_by_an_older_version_has_to_pair_again() {
     let old =
         json!({ "devices": { "x": { "id": "x", "name": "x", "os": "windows", "owner": true, "submit": true, "paired": 1 } }, "approvals": {}, "jobs": {} });
     crate::config::write_json(&host.d.home.path("host.json"), &old).unwrap();
-    host.ask(Ask::SetupHost { name: "host".into(), relay: String::new() }).await.unwrap();
+    host.ask(Ask::SetupHost { name: "host".into(), relay: String::new(), remote: false }).await.unwrap();
     assert_eq!(host.devices().await.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["host"]);
 }
 
@@ -955,7 +1084,7 @@ async fn one_yes_brings_every_machine_to_the_new_version_in_turn() {
     let laptop = Node::member(&lan(), &host, "laptop", true).await;
     let pc = Node::member(&lan(), &host, "pc", false).await;
     pc.grant(|g| g.build = true).await;
-    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false }).await.unwrap();
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false, work: false }).await.unwrap();
 
     let (h, l, p) = (host.updates(&url), laptop.updates(&url), pc.updates(&url));
     publish(&page, "9.0.0", &release::tests::key());
@@ -1043,7 +1172,7 @@ async fn no_version_comes_without_both_signatures() {
     let host = Node::host(&lan()).await;
     let laptop = Node::member(&lan(), &host, "laptop", true).await;
     let pc = Node::member(&lan(), &host, "pc", false).await;
-    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false }).await.unwrap();
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false, work: false }).await.unwrap();
     let p = pc.updates(&url);
     laptop.d.updates.read_from(&url);
     let publisher = release::tests::key();
@@ -1110,7 +1239,7 @@ async fn a_removed_owner_neither_pushes_nor_blocks_a_version() {
     let real = publish(&page, "9.0.0", &release::tests::key());
     let key = crate::secret::machine_key(&lost.d.home).unwrap();
     let group = host.d.trust.get().unwrap().group;
-    host.ask(Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: Some(false) }).await.unwrap();
+    host.ask(Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: Some(false), remote: None }).await.unwrap();
     // The thief wants to stay on this version for ever.
     let block = Signed::new(&key, &Wanted { group: group.clone(), seq: u64::MAX, at: now(), release: None }).unwrap();
     lost.d.live_link().await.call(&Request::Want { note: block.clone() }).await.unwrap();
@@ -1176,7 +1305,7 @@ async fn only_the_signed_file_is_taken_however_the_line_behaves() {
 async fn the_publisher_signs_what_is_shown_and_nothing_else() {
     let (page, url) = Page::open().await;
     let n = Node::new(&lan());
-    n.ask(Ask::SetupHost { name: "laptop".into(), relay: String::new() }).await.unwrap();
+    n.ask(Ask::SetupHost { name: "laptop".into(), relay: String::new(), remote: false }).await.unwrap();
     n.d.updates.read_from(&url);
     let list = format!("/latest/download/{}", release::LIST);
     let r = release::tests::release("9.0.0", b"x");
@@ -1288,7 +1417,7 @@ impl Node {
         panic!("it never asked for digits")
     }
     async fn by_phone(&self, code: &str, tries: &[&str]) -> Result<Value> {
-        let join = self.ask(Ask::Join { code: code.into(), name: "laptop".into(), relay: String::new() });
+        let join = self.ask(Ask::Join { code: code.into(), name: "laptop".into(), relay: String::new(), remote: false });
         let typing = async {
             for t in tries {
                 self.types(t).await;
@@ -1345,7 +1474,7 @@ async fn the_first_laptop_comes_in_with_a_phone_from_home() {
     assert!(!state.contains(&key.replace(' ', "")) && !state.contains(picture.lines().next().unwrap()));
 
     // The host stops deciding, and then cannot open it again either.
-    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false }).await.unwrap();
+    laptop.ask(Ask::Device { id: host.id_of("host").await, owner: false, submit: false, work: false }).await.unwrap();
     laptop.view().await;
     assert!(host.ask(Ask::PhoneStart).await.is_err());
     assert!(laptop.ask(Ask::PhoneStart).await.is_err() && pc.ask(Ask::PhoneStart).await.is_err(), "only at the host");
