@@ -67,11 +67,22 @@ await play(async () => {
     console.log("In with nine digits, over the public lookup and relays.");
   }
 
-  await laptop.page.sees("剩 ", 20);
-  const { disks } = await laptop.ask("state");
+  const disks = await until("the disks", async () => { const { disks } = await laptop.ask("state"); return disks?.length && disks; });
+  await until("the disks on the page", () => laptop.page.js("return !!document.querySelector('#here .disk')"));
   if (!disks.some((d) => d.work) || disks.some((d) => !(d.total_mb > 0))) throw new Error("disks: " + JSON.stringify(disks));
   console.log("Disks:", disks.map((d) => `${d.path} (${d.label}) ${d.free_mb} of ${d.total_mb} MB${d.work ? ", work" : ""}${d.no ? ", " + d.no : ""}`).join("; "));
   await laptop.page.picture("5-this-computer", "#here");
+  const other = disks.findIndex((d) => !d.no && !d.home);
+  if (other >= 0) {
+    // On a computer with two disks: work goes on the other one from now on.
+    await laptop.page.js(`document.querySelectorAll("#here .disk input")[${other}].click()`);
+    await until("work to go on " + disks[other].path, async () => (await laptop.ask("state")).disks.find((d) => d.work)?.path === disks[other].path);
+    const { work_dir } = await laptop.ask("state");
+    if (!work_dir.startsWith(disks[other].path)) throw new Error("work goes to " + work_dir);
+    console.log("Work goes to", work_dir);
+    await sleep(2500);
+    await laptop.page.picture("5b-other-disk", "#here .card:has(.disk)");
+  }
 
   // A folder is picked by pressing on it, one level at a time.
   const code = join(laptop.home, "code");
