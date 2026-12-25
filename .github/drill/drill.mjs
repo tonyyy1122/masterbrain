@@ -159,10 +159,10 @@ async function pair(m, owner) {
 }
 
 let page;
-async function look() {
+async function look(where = "") {
   const { ticket } = await laptop.ask("ticket");
   const { port } = JSON.parse(readFileSync(join(laptop.home, "door.json")));
-  page = await openPage(`http://127.0.0.1:${port}/#${ticket}`);
+  page = await openPage(`http://127.0.0.1:${port}/#${ticket}${where}`);
 }
 
 /** Someone who keeps opening the program while it changes over. */
@@ -178,7 +178,7 @@ async function impatient(m, seconds) {
 async function release(version) {
   publish(version);
   if (process.env.CHROME) {
-    await look();
+    await look("/publish");
     await page.sees(`${version} is on the download page and waits for your signature`);
     await page.type("#tosign input", 0, key);
     await page.press("Sign");
@@ -224,8 +224,12 @@ try {
   console.log("-- three machines on 0.4.0, and the host may not decide anything");
 
   if (process.env.CHROME) {
-    // Making keys: they have to be put back in before the public halves are shown.
+    // The usual page says nothing about publishing.
     await look();
+    await page.sees("This computer");
+    if (/publish/i.test(await page.text()) || (await page.js("return document.querySelector('#publisher').childNodes.length + document.querySelector('#tosign').childNodes.length"))) throw new Error("the usual page shows the publisher's part");
+    // Making keys: they have to be put back in before the public halves are shown.
+    await look("/publish");
     await until("the publisher's part", () => page.js("const d = document.querySelector('#publisher details'); if (d) d.open = true; return !!d"));
     await page.press("Make two publishing keys");
     const [main, spare] = await until("the keys", () => page.js("const c = [...document.querySelectorAll('#publisher .code')].map((c) => c.textContent); return c.length === 2 && c"));

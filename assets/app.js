@@ -4,6 +4,10 @@
 let key = sessionStorage.getItem("key") || "";
 // The address holds a ticket that works once. The key itself is never in it.
 let ticket = location.hash.slice(1);
+// "masterbrain publish" opens this other page, and nothing on the usual one leads to it.
+if (ticket) sessionStorage.setItem("publish", ticket.endsWith("/publish") ? "1" : "");
+const publishing = sessionStorage.getItem("publish") === "1";
+ticket = ticket.split("/")[0];
 if (ticket) history.replaceState(null, "", "/");
 async function enter() {
   const body = JSON.stringify({ ticket });
@@ -754,8 +758,14 @@ function updates() {
 
 /** For whoever publishes: a version is on the page, and only their key can release it. */
 function toSign() {
-  const d = S.devices && S.updates?.draft;
-  if (!d) return null;
+  const u = S.updates, d = u?.draft;
+  if (!u) return null;
+  if (!d)
+    return el("div", { class: "card" },
+      p(T("下載頁上沒有在等你簽名的新版。", "No version on the download page waits for your signature.")),
+      dim(T("剛按過 Publish release 的話，等一分鐘再看一次。", "If you have just pressed Publish release, wait a minute and look again.")),
+      u.look_error && el("div", { class: "amber small" }, u.look_error),
+      el("div", { class: "row" }, button(T("再看一次", "Look again"), () => ask("update_look"), "main")));
   const key = el("input", { type: "password", autocomplete: "off", placeholder: "MBKEY-…" });
   return el("div", { class: "card ask" },
     el("h3", {}, T(`${d.version} 已經在下載頁，等你簽名`, `${d.version} is on the download page and waits for your signature`)),
@@ -797,14 +807,11 @@ function publisher() {
     body.push(p(T("最後一步：把這兩行交給寫程式的人（或 Claude），放進 release-keys.txt。這是公開的那一半，不是密碼。", "Last step: hand these two lines to whoever writes the program (or Claude) for release-keys.txt. They are the public halves and not secret.")),
       el("pre", { class: "code" }, made.public), el("div", { class: "row" }, copy(made.public), button(T("好了", "Done"), () => { made = null; })));
   } else {
-    const on = el("input", { type: "checkbox", checked: u.publisher });
-    on.addEventListener("change", async () => { try { await ask("publisher", { on: on.checked }); if (on.checked) await ask("update_look"); } catch (e) { say(e.message, true); } refresh(true); });
-    body.push(p(T("只有發布 masterbrain 新版的人才需要。平常使用不用管。", "Only for the person who publishes new versions of masterbrain. Everyone else can ignore it.")),
-      el("label", { class: "check" }, on, T("下載頁有還沒簽名的新版時，在這台告訴我", "Tell me here when a version on the download page still has to be signed")),
+    body.push(
       dim(u.can ? T("這個版本已經有發布鑰匙。做新的鑰匙，要用舊的簽一個新版才會生效。", "This build has publishing keys already. New ones only count after a version signed with the old ones brings them.") : T("這個版本還沒有發布鑰匙，所以不能自動更新。", "This build has no publishing keys yet, so it cannot update itself.")),
       button(T("做兩把發布鑰匙", "Make two publishing keys"), async () => { made = await ask("publisher_keys"); }));
   }
-  const box = el("details", { class: "card" }, el("summary", {}, T("我是發布 masterbrain 的人", "I publish masterbrain")), ...body);
+  const box = el("details", { class: "card" }, el("summary", {}, T("發布鑰匙", "Publishing keys")), ...body);
   box.open = !!made || $("publisher").querySelector("details")?.open || false;
   return box;
 }
@@ -837,9 +844,13 @@ function draw() {
   part("top", 1, () => button(zh ? "English" : "中文", () => ask("settings", { lang: zh ? "en" : "zh" })));
   const tick = Math.floor(Date.now() / 5000), o = S.overview;
   part("notice", [S.trouble, S.host?.connected, S.host?.error, o?.stopped, S.host?.connected ? 0 : tick], notice);
-  part("tosign", [!!S.devices, S.updates?.draft], toSign);
+  if (publishing) {
+    $("who").textContent = T("發布新版", "Publishing");
+    part("tosign", [S.updates?.draft, S.updates?.look_error], toSign);
+    part("publisher", [S.updates?.can, made], publisher);
+  }
   part("updates", [S.updates?.offer, S.updates?.wanted, S.updates?.mine, S.role, !!S.devices, later(), o?.machines.map((m) => [m.id, m.online, m.resources.version, m.resources.update])], updates);
-  part("publisher", [S.updates?.can, S.updates?.publisher, made], publisher);
+  if (publishing) return;
   part("setup", [S.role, S.name, !!S.joining?.phone], setup);
   part("joining", S.joining?.phone, joining);
   part("last", [S.devices?.find((d) => d.id === S.host_id)?.owner, S.is_host], last);
@@ -876,5 +887,9 @@ async function refresh(force) {
   }
   loading = false;
 }
-(ticket ? enter() : Promise.resolve()).then(() => refresh());
+(ticket ? enter() : Promise.resolve()).then(async () => {
+  await refresh();
+  // From now on this machine also looks for versions that nobody has signed yet.
+  if (publishing && S) await ask("publisher", { on: true }).then(() => ask("update_look")).catch(() => {}).then(() => refresh(true));
+});
 setInterval(refresh, 2000);

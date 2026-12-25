@@ -4,21 +4,40 @@
 
 ## 第一次 / Once
 
-1. 在筆電打開 masterbrain，展開頁面最下面的**我是發布 masterbrain 的人**，按**做兩把發布鑰匙**。
+1. 在筆電打開發布用的頁面（見下面），展開**發布鑰匙**，按**做兩把發布鑰匙**。
 2. 第一把存進密碼管理器，第二把放在別的地方，例如印出來。照畫面貼回來確認。
 3. 把畫面最後的兩行（公開的那一半）寫進 `release-keys.txt`，合併到 main。
-4. 勾選**下載頁有還沒簽名的新版時，在這台告訴我**。
 
 鑰匙不要放進這個儲存庫、GitHub 的 secrets，也不要貼到任何對話裡。
 
 The two public lines go into `release-keys.txt`. The keys themselves never go into this repository, into GitHub's secrets, or into any chat.
+
+## 發布用的頁面 / The publishing page
+
+一般頁面上看不到任何發布用的東西。要用這個命令打開另一個頁面：
+
+- **Windows：** 按 Windows 鍵 + R，貼上這一行，按 Enter。
+
+  ```
+  %LOCALAPPDATA%\masterbrain\bin\masterbrain.exe publish
+  ```
+
+- **Mac：** 在終端機貼上這一行，按 Enter。
+
+  ```
+  /Applications/masterbrain.app/Contents/MacOS/masterbrain publish
+  ```
+
+別人知道這個命令也沒關係：沒有鑰匙就簽不了。
+
+The usual page shows nothing about publishing. `masterbrain publish` opens another page for it. Knowing the command helps nobody without a key.
 
 ## 每次 / Each time
 
 1. 改 `Cargo.toml` 的版本號，寫好 `packaging/changes.zh.txt` 和 `packaging/changes.en.txt`，合併到 main。
 2. 在 GitHub 的 **Actions** 選 **release**，按 **Run workflow**。它會測試、編譯，做出一個只有你看得到的草稿。
 3. 在 **Releases** 打開草稿，看過再按 **Publish release**。從這一步起才公開。
-4. 筆電的頁面會顯示它在等簽名。核對碼要和第 2 步畫面最後寫的一樣。貼上第一把鑰匙，按**簽名**，再按**全部更新**。
+4. 在筆電打開發布用的頁面，它會顯示新版在等簽名。核對碼要和第 2 步畫面最後寫的一樣。貼上第一把鑰匙，按**簽名**，再按**全部更新**。
 5. 要讓別人也能自動更新，把頁面寫的那個 `release.signed.json` 加到同一個 Release。
 
 Nothing is public before **Publish release**, and no computer takes a version before it is signed.

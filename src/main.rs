@@ -130,6 +130,10 @@ enum Command {
     Resume,
     /// Look for a new version and bring every computer to it (owner device)
     Update,
+    /// Open the page where a new version is signed. Only for whoever publishes
+    /// masterbrain, so the usual page and the usual help do not mention it.
+    #[command(hide = true)]
+    Publish,
     /// Write the list that is signed for a new version (for publishing)
     #[command(hide = true)]
     ReleaseList {
@@ -162,7 +166,7 @@ async fn run(command: Command) -> Result<()> {
     if let Command::ReleaseList { files, notes, oldest } = &command {
         return update::write_list(files, notes, oldest);
     }
-    let by_person = matches!(command, Command::Open | Command::Start | Command::Up { .. });
+    let by_person = matches!(command, Command::Open | Command::Publish | Command::Start | Command::Up { .. });
     let end = async || {
         if mcp::running(&home).await {
             let _ = stop(&home).await;
@@ -175,9 +179,12 @@ async fn run(command: Command) -> Result<()> {
     match command {
         Command::ReleaseList { .. } => {}
         Command::Update => update_all(&home).await?,
-        Command::Open => {
+        Command::Open | Command::Publish => {
             start(&home).await?;
-            let url = page(&home).await?;
+            let mut url = page(&home).await?;
+            if matches!(command, Command::Publish) {
+                url += "/publish";
+            }
             println!("{}", t!("masterbrain 正在執行。頁面（只能打開一次）：{}", "masterbrain is running. Page (opens once): {}", url));
             claude::open_page(&home, &url)?;
         }
