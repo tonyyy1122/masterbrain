@@ -57,7 +57,7 @@ await play(async () => {
     await laptop.page.press("加一台電腦");
     const digits = await until("the nine digits", () => laptop.page.js("return document.querySelector('#adding .number')?.textContent"), 60);
     const pc = await machine("pc");
-    await pc.page.js("document.querySelector('#setup details').open = true");
+    await until("the page", () => pc.page.js("const d = document.querySelector('#setup details'); if (d) d.open = true; return !!d;"));
     await pc.page.type("#join-name", "OFFICE-PC");
     await pc.page.type("#setup textarea", digits.replaceAll(" ", ""));
     await pc.page.picture("4-digits", "#setup");
