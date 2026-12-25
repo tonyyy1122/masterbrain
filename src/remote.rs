@@ -126,6 +126,9 @@ pub fn take(home: &Home, note: &Signed, rules: &Rules, me: &str) -> Result<bool>
 pub fn apply(home: &Home, set: &Set, me: &str) -> Result<()> {
     set.check()?;
     // First what can go wrong, so that all of it is done or nothing.
+    if let Some(name) = &set.install {
+        crate::install::check(name)?;
+    }
     if let Some(d) = &set.work_disk {
         // Only one of the disks that this machine lists itself.
         crate::disks::choose(home, d, me)?;
@@ -133,7 +136,11 @@ pub fn apply(home: &Home, set: &Set, me: &str) -> Result<()> {
     home.update(|c| {
         set.put_on(&mut c.grants);
         Ok(())
-    })
+    })?;
+    match &set.install {
+        Some(name) => crate::install::start(home, name),
+        None => Ok(()),
+    }
 }
 
 /// Forgets who set what, when this machine leaves its group.

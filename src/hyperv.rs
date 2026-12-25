@@ -3,24 +3,19 @@
 //! Into the VM it goes by PowerShell Direct, which needs no network: only a
 //! Windows user of the VM, and Windows 10 or Server 2016 or later in it. On this
 //! side the account has to be a Hyper-V administrator.
-//!
-//! The scripts are fixed text. Whatever differs from call to call, names and
-//! passwords included, goes in over standard input, so nothing of it is ever run
-//! as a script or seen on a command line.
 
 use crate::config::{Config, TestVm};
 use crate::guest::CANCELLED;
+use crate::powershell::{ask, system32};
 use crate::proto::{Vm, VmwareInfo};
 use crate::vmware::Survey;
-use crate::{secret, sys, t};
+use crate::{powershell, secret, t};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
 /// In front of a VM's id, where VMware's have the path of a file.
@@ -40,70 +35,9 @@ fn id_of(vmx: &str) -> Result<&str> {
     Ok(id)
 }
 
-fn system32() -> PathBuf {
-    std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("System32")
-}
-
 /// Whether Hyper-V is turned on here. Its service is only there if so.
 fn here() -> bool {
     cfg!(windows) && system32().join("vmms.exe").is_file()
-}
-
-// ---- PowerShell ----
-
-const BEFORE: &str = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
-function Say($v) { [Console]::Out.WriteLine('MB:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $v -Compress -Depth 5)))) }
-try {
-$a = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())) | ConvertFrom-Json
-";
-const AFTER: &str = "
-} catch { Say @{ error = [string]$_.Exception.Message }; exit 1 }";
-
-fn powershell(script: &str) -> std::process::Command {
-    let mut c = sys::quiet(system32().join(r"WindowsPowerShell\v1.0\powershell.exe"));
-    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &format!("{BEFORE}{script}{AFTER}")]);
-    // Started from a newer PowerShell, this would name that one's modules.
-    c.env_remove("PSModulePath").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    c
-}
-
-fn pass(args: &Value) -> String {
-    data_encoding::BASE64.encode(args.to_string().as_bytes())
-}
-
-fn answer(out: &std::process::Output) -> Result<Value> {
-    let text = String::from_utf8_lossy(&out.stdout);
-    let said = text.lines().rev().find_map(|l| l.trim().strip_prefix("MB:"));
-    let Some(said) = said else {
-        let err = crate::runner::decode(&out.stderr);
-        bail!("PowerShell: {} {}", out.status, err.trim().chars().take(500).collect::<String>());
-    };
-    let v: Value = serde_json::from_slice(&data_encoding::BASE64.decode(said.as_bytes())?)?;
-    if let Some(e) = v["error"].as_str() {
-        bail!("{}", e.trim());
-    }
-    Ok(v)
-}
-
-/// For quick questions about VMs on this machine.
-fn ask(script: &str, args: &Value) -> Result<Value> {
-    use std::io::Write;
-    let mut child = powershell(script).spawn().context("PowerShell")?;
-    child.stdin.take().context("stdin")?.write_all(pass(args).as_bytes())?;
-    // One that hangs must not hang the rest.
-    let id = child.id();
-    let (done, wait) = std::sync::mpsc::channel();
-    let t = std::thread::spawn(move || drop(done.send(child.wait_with_output())));
-    match wait.recv_timeout(Duration::from_secs(90)) {
-        Ok(out) => {
-            let _ = t.join();
-            answer(&out?)
-        }
-        Err(_) => {
-            let _ = sys::quiet(system32().join("taskkill.exe")).args(["/F", "/PID", &id.to_string()]).output();
-            bail!(t!("Hyper-V 沒有回應", "Hyper-V did not answer"))
-        }
-    }
 }
 
 // ---- Looking ----
@@ -276,15 +210,8 @@ impl Guest {
         if let (Some(all), Value::Object(more)) = (all.as_object_mut(), args) {
             all.extend(more);
         }
-        let call = async {
-            let mut child = tokio::process::Command::from(powershell(script)).kill_on_drop(true).spawn().context("PowerShell")?;
-            let mut to = child.stdin.take().context("stdin")?;
-            to.write_all(pass(&all).as_bytes()).await?;
-            drop(to);
-            answer(&child.wait_with_output().await?)
-        };
         tokio::select! {
-            r = tokio::time::timeout(Duration::from_secs(limit), call) => r.map_err(|_| anyhow::anyhow!("{}", t!("虛擬機超過時間沒有回應", "the VM did not answer in time")))?,
+            r = powershell::tell(script, &all, Duration::from_secs(limit)) => r?.context(t!("虛擬機超過時間沒有回應", "the VM did not answer in time")),
             _ = crate::runner::raised(self.cancel.clone()) => bail!(CANCELLED),
         }
     }
@@ -519,15 +446,6 @@ mod tests {
         println!("on a desktop: {:?}", g.run(&file("s.cmd"), true, 60).await);
         let wrong = Guest { password: "no".into(), id: String::new(), snapshot: String::new(), user: g.user.clone(), cancel };
         println!("wrong password: {:?}", wrong.make_dir(there).await.unwrap_err());
-    }
-
-    #[test]
-    fn what_powershell_says_is_read_back() {
-        let out = |text: &str| std::process::Output { status: Default::default(), stdout: text.into(), stderr: b"broken".to_vec() };
-        let say = |v: Value| format!("noise\r\nMB:{}\r\n", pass(&v));
-        assert_eq!(answer(&out(&say(json!({ "name": "測試" })))).unwrap()["name"], "測試");
-        assert_eq!(answer(&out(&say(json!({ "error": "不行 " })))).unwrap_err().to_string(), "不行");
-        assert!(answer(&out("")).unwrap_err().to_string().contains("broken"));
     }
 
     #[test]

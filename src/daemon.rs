@@ -384,6 +384,7 @@ impl Daemon {
 
     /// Goes on the network in whatever role this machine has.
     pub async fn start(&self) -> Result<()> {
+        let _ = sys::FETCHED.set(self.home.path("tools"));
         self.stop().await;
         let mut config = self.home.load()?;
         if config.role == Role::Member && self.trust.get().is_err() {

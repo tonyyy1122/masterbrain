@@ -256,7 +256,7 @@ impl Updates {
 
     // ---- The download page ----
 
-    fn web() -> Result<reqwest::Client> {
+    pub fn web() -> Result<reqwest::Client> {
         let tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
         Ok(reqwest::Client::builder()
             .tls_backend_preconfigured(tls)

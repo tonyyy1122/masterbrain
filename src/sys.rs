@@ -12,6 +12,15 @@ use sysinfo::{Disks, System};
 /// Build tools that are looked for on every machine.
 pub const TOOLS: &[&str] = &["dotnet", "msbuild", "node", "npm", "java", "mvn", "gradle", "go", "cargo", "cmake", "make", "gcc", "python", "python3", "claude"];
 
+/// Something was installed, so that the tools are looked for again.
+pub fn tools_changed() {
+    CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where masterbrain keeps the tools that it has fetched itself.
+pub static FETCHED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub struct Sampler {
     sys: System,
     busy: Option<f32>,
@@ -44,7 +53,7 @@ impl Sampler {
         };
         self.busy = Some(busy);
         // Tools can be installed or removed while running.
-        if self.tools_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+        if CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) || self.tools_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
             self.tools = find_tools(config);
             match self.tools.get("claude").cloned() {
                 None => *self.claude.lock().unwrap() = None,
@@ -78,6 +87,8 @@ impl Sampler {
             version: VERSION.into(),
             update: Default::default(),
             remote: Default::default(),
+            kits: vec![],
+            install: Default::default(),
         }
     }
 
@@ -111,8 +122,13 @@ fn extra_dirs() -> Vec<PathBuf> {
     if cfg!(windows) {
         let at = |k: &str, d: &str| std::env::var_os(k).map(|p| PathBuf::from(p).join(d));
         v.extend(at("APPDATA", "npm"));
+        v.extend(at("LOCALAPPDATA", r"Microsoft\dotnet"));
         v.extend(at("LOCALAPPDATA", r"Microsoft\WinGet\Links"));
         v.extend(changed_path());
+    }
+    // Last, so that the person's own come first.
+    if let Some(t) = FETCHED.get() {
+        v.extend([t.join("node"), t.join("node/bin")]);
     }
     v
 }

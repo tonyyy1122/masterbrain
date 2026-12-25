@@ -150,7 +150,7 @@ async function join(code) {
 /** Whether this computer lets a control computer choose what it does. */
 function letSetUp(id) {
   return el("label", { class: "check top" }, el("input", { type: "checkbox", id, checked: true }), el("span", {}, T("之後可以從指揮電腦設定這台", "Let a control computer set this one up from now on"),
-    dim(T("例如能做什麼工作、最多用多少、工作放哪顆硬碟。之後可以在這台關掉。", "Such as what work it does, how much of it may be used, and which disk the work goes on. You can turn this off here later."))));
+    dim(T("例如能做什麼工作、最多用多少、工作放哪顆硬碟、裝它缺的編譯工具。之後可以在這台關掉。", "Such as what work it does, how much of it may be used, which disk the work goes on, and installing build tools that it lacks. You can turn this off here later."))));
 }
 
 function setup() {
@@ -577,6 +577,25 @@ function machines() {
   ];
 }
 
+/** Build tools that a computer lacks, and putting them there. */
+function missing(r, send) {
+  const now = r.install || {}, kits = r.kits || [];
+  const title = kits.find((k) => k.name === now.name)?.title || now.name;
+  const going = ["loading", "installing", "asking"].includes(now.state);
+  const said = {
+    loading: ["blue", T(`正在下載 ${title}…`, `Downloading ${title}…`)],
+    installing: ["blue", T(`正在安裝 ${title}…`, `Installing ${title}…`)],
+    asking: ["amber", T(`到那台電腦的畫面按「是」，才會開始裝 ${title}。之後要裝一陣子。`, `Press Yes on that computer’s screen to begin installing ${title}. It then takes a while.`)],
+    failed: ["red", T(`${title} 沒有裝好：`, `${title} was not installed: `) + now.error],
+    done: ["green", T(`裝好 ${title} 了`, `${title} is in`)],
+  }[now.state];
+  if (!kits.length && !said) return null;
+  return el("details", { class: "small", open: going || now.state === "failed" }, el("summary", {}, T("還沒裝的工具", "Tools that are not there")),
+    said && el("div", { class: said[0] }, said[1]),
+    kits.map((k) => el("div", { class: "row" }, el("span", { class: "grow" }, k.title, " ", el("a", { href: k.terms, target: "_blank", rel: "noreferrer" }, T("授權條款", "terms")), k.asks && dim(T("Windows 會在那台電腦上問一次，要有人在那裡按「是」。會用掉好幾 GB。", "Windows asks once on that computer, and someone has to press Yes there. It takes several GB."))),
+      !going && careful(T("安裝", "Install"), T(`安裝就代表你同意 ${k.title} 的授權條款。`, `Installing means that you agree to the terms of ${k.title}.`), () => send({ install: k.name })))));
+}
+
 /** The ticks and limits of one computer, this one or another. `send` takes what has changed. */
 function mayDo(g, r, send, said) {
   const tools = Object.keys(r.tools || {});
@@ -598,6 +617,7 @@ function mayDo(g, r, send, said) {
     said.claude,
     el("div", { class: "row" }, memory, num("memory_percent", memory), "%"),
     el("div", { class: "row" }, cpu, num("cpu_percent", cpu), "%"),
+    missing(r, send),
   ];
 }
 
@@ -798,7 +818,7 @@ function here() {
         const i = el("input", { type: "checkbox", checked: S.remote.on });
         i.addEventListener("change", async () => { try { await ask("settings", { remote: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
         return el("label", { class: "check top" }, i, el("span", {}, T("可以從指揮電腦設定這台", "A control computer may set this one up"),
-          dim(T("包括能做什麼工作、最多用多少、工作放哪顆硬碟。密碼不會傳出去，虛擬機還是只能在這裡標記。", "That is what work it does, how much of it may be used, and which disk the work goes on. No password is sent anywhere, and VMs can still only be marked here.")),
+          dim(T("包括能做什麼工作、最多用多少、工作放哪顆硬碟，和安裝它缺的編譯工具。密碼不會傳出去，虛擬機還是只能在這裡標記。", "That is what work it does, how much of it may be used, which disk the work goes on, and installing build tools that it lacks. No password is sent anywhere, and VMs can still only be marked here.")),
           S.remote.at > 0 && dim(T(`上次是 ${S.remote.by} 在 ${new Date(S.remote.at * 1000).toLocaleString()} 改的`, `Last changed by ${S.remote.by}, ${new Date(S.remote.at * 1000).toLocaleString()}`))));
       })(),
       updateSetting(),
@@ -1068,9 +1088,9 @@ function draw() {
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);
   const going = o?.jobs.some((j) => j.state === "running" || j.state === "kept");
   part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
-  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, !!m.resources.vmware, !!m.resources.hyperv]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
+  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, m.resources.kits, m.resources.install, !!m.resources.vmware, !!m.resources.hyperv]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
   const c = S.check;
-  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
   part("devices", [S.devices, S.host_id, !!S.adding || !!S.left], devices);
   // On its own, so that it does not redraw a question that is being answered.

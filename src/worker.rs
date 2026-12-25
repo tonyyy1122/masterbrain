@@ -147,6 +147,7 @@ impl Worker {
         r.vms = s.1.vms.clone();
         r.update = self.updates.view();
         r.remote = crate::remote::view(&self.home, &config);
+        (r.kits, r.install) = (crate::install::offer(&r.tools), crate::install::view());
         *self.latest.lock().unwrap() = r.clone();
         Ok(r)
     }
