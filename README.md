@@ -10,7 +10,7 @@ Tell Claude “build this with masterbrain”, and the build runs on another com
 
 ![You and Claude on the laptop send a job to the host, a computer that stays on. The host picks a computer with room, which builds or tests, and the results come back to the laptop.](docs/how-it-works.en.svg)
 
-> **Trial version (0.4).** There is no ready-made download yet, so for now you [build it from source](#get-started). The automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware. Try it on something unimportant first.
+> **Trial version (0.4).** [Download it here](#get-started). The automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware. Try it on something unimportant first.
 
 ## How it works
 
@@ -32,17 +32,15 @@ Tell Claude “build this with masterbrain”, and the build runs on another com
 
 ## Get started
 
-With [Rust](https://rustup.rs) 1.91 or newer, and the C compiler for your system (on Windows, the Visual Studio C++ build tools):
+[Download the newest version](https://github.com/tonyyy1122/masterbrain/releases/latest) and put it on each computer:
 
-```
-git clone https://github.com/tonyyy1122/masterbrain
-cd masterbrain
-cargo build --release
-```
+- **Windows:** `masterbrain.exe`
+- **Mac:** `masterbrain-mac.zip`, for both Intel and Apple chips
+- **Linux (x86-64):** `masterbrain-linux`. Make it executable first with `chmod +x`.
 
-The finished program is `target/release/masterbrain` (`masterbrain.exe` on Windows). Open it and its page appears in your browser. Build it once for each kind of system you have, and copy it to the others of that kind.
+Open it and its page appears in your browser. The first time, Windows and macOS warn you, because the files carry no Microsoft or Apple signature; the [installation guide](docs/install.en.md) shows where to press.
 
-From there, follow the [installation guide](docs/install.en.md): set up the host, add computers, add a project, connect Claude Desktop or Claude Code. It also covers ChatGPT desktop and Codex.
+From there, follow the guide: set up the host, add computers, add a project, connect Claude Desktop or Claude Code. It also covers ChatGPT desktop and Codex.
 
 A task is a few lines of `masterbrain.toml`:
 
@@ -61,6 +59,18 @@ steps = [
 
 The [example project](examples/framework-winforms) also has a VMware test.
 
+### Build it yourself
+
+With [Rust](https://rustup.rs) 1.91 or newer, and the C compiler for your system (on Windows, the Visual Studio C++ build tools):
+
+```
+git clone https://github.com/tonyyy1122/masterbrain
+cd masterbrain
+cargo build --release
+```
+
+The finished program is `target/release/masterbrain` (`masterbrain.exe` on Windows).
+
 ## Is it for you?
 
 **Probably**, if you work on a laptop, have other computers standing idle, and your builds or VMs no longer fit next to your AI session. Windows and .NET are what it knows best.
@@ -77,7 +87,7 @@ The [example project](examples/framework-winforms) also has a VMware test.
 - **Other languages are up to you.** `masterbrain.toml` takes any build command, but only .NET is recognised by itself and built for real in the tests.
 - **VM tests need Windows inside the VM.**
 - **Not signed.** Windows and macOS warn when you first open it.
-- **Updating every computer with one press** is built and tested, but starts working only with the first public version.
+- **Updating every computer with one press** starts with 0.4, so the next version is the first that can arrive this way. It has been tested with trial versions, but not yet from the real download page.
 - **Linux** is built and tested automatically, but the installation guide covers only Windows and Mac.
 
 ## Security

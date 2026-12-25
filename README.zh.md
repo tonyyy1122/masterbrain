@@ -10,7 +10,7 @@
 
 ![你和 Claude 在筆電上把工作交給主機，主機是一台一直開著的電腦。主機挑一台有空的電腦去編譯或測試，結果再回到筆電。](docs/how-it-works.zh.svg)
 
-> **這是試用版（0.4）。** 現在還沒有做好的下載檔，要先[從原始碼編譯](#開始使用)。自動測試在 Windows、Mac 和 Linux 上跑過，但還沒有人在真的幾台電腦和 VMware 上完整用過，請先拿不重要的專案試。
+> **這是試用版（0.4）。** [在這裡下載](#開始使用)。自動測試在 Windows、Mac 和 Linux 上跑過，但還沒有人在真的幾台電腦和 VMware 上完整用過，請先拿不重要的專案試。
 
 ## 怎麼運作
 
@@ -32,17 +32,15 @@
 
 ## 開始使用
 
-需要 [Rust](https://rustup.rs) 1.91 以上，和系統的 C 編譯器（Windows 是 Visual Studio 的 C++ 建置工具）：
+[下載最新版](https://github.com/tonyyy1122/masterbrain/releases/latest)，放到每台電腦：
 
-```
-git clone https://github.com/tonyyy1122/masterbrain
-cd masterbrain
-cargo build --release
-```
+- **Windows：** `masterbrain.exe`
+- **Mac：** `masterbrain-mac.zip`，Intel 和 Apple 晶片都能用
+- **Linux（x86-64）：** `masterbrain-linux`，先用 `chmod +x` 讓它可以執行
 
-做好的程式是 `target/release/masterbrain`（Windows 是 `masterbrain.exe`）。打開它，瀏覽器就會出現 masterbrain 的頁面。每種系統編譯一次，再複製到同一種系統的其他電腦。
+打開它，瀏覽器就會出現 masterbrain 的頁面。檔案沒有微軟或 Apple 的簽章，所以第一次打開時，Windows 和 macOS 會警告，要按哪裡寫在[安裝說明](docs/install.zh.md)。
 
-接著照[安裝說明](docs/install.zh.md)做：設定主機、加入電腦、加入專案、接上 Claude 桌面版或 Claude Code。裡面也有 ChatGPT 桌面版和 Codex 的接法。
+接著照安裝說明做：設定主機、加入電腦、加入專案、接上 Claude 桌面版或 Claude Code。裡面也有 ChatGPT 桌面版和 Codex 的接法。
 
 一個任務就是 `masterbrain.toml` 裡的幾行：
 
@@ -61,6 +59,18 @@ steps = [
 
 [範例專案](examples/framework-winforms)裡還有 VMware 測試的寫法。
 
+### 自己編譯
+
+需要 [Rust](https://rustup.rs) 1.91 以上，和系統的 C 編譯器（Windows 是 Visual Studio 的 C++ 建置工具）：
+
+```
+git clone https://github.com/tonyyy1122/masterbrain
+cd masterbrain
+cargo build --release
+```
+
+做好的程式是 `target/release/masterbrain`（Windows 是 `masterbrain.exe`）。
+
 ## 適合你嗎？
 
 **應該適合：** 你用筆電工作，還有別的電腦閒著，編譯或虛擬機已經沒辦法和 AI 對話同時開。它最熟的是 Windows 和 .NET。
@@ -77,7 +87,7 @@ steps = [
 - **其他語言要自己寫設定：** `masterbrain.toml` 可以填任何編譯命令，但只有 .NET 會自動認出來，也只有 .NET 在測試裡真的編譯過。
 - **虛擬機測試：** 虛擬機裡要是 Windows。
 - **沒有簽名：** 第一次打開時，Windows 和 macOS 會警告。
-- **按一次更新全部電腦：** 已經做好並測試過，要等第一個公開版本才能開始用。
+- **按一次更新全部電腦：** 從 0.4 開始支援，所以下一版才會第一次用到。用測試版本演練過，還沒從真的下載頁更新過。
 - **Linux：** 有自動編譯和測試，但安裝說明只寫了 Windows 和 Mac。
 
 ## 安全
