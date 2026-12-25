@@ -117,8 +117,14 @@ try {
   const seen = read === "-" ? shown : execFileSync(read, ["text", picture], { encoding: "utf8" });
   const digits = (s) => s.replace(/[^0-9]/g, "");
   console.log("Text in the picture is exactly the code:", digits(seen).includes(digits(shown)));
-  // What a person copies: the lines of the code, not the text around it.
-  const lines = seen.split("\n").filter((l) => digits(l).length >= 12);
+  // What a person copies: the lines of the code, not the text around it. The
+  // reader sometimes gives one line in two pieces, and a person sees that.
+  const lines = [];
+  for (const piece of seen.split("\n").filter((l) => /^\d[\d\s]*$/.test(l.trim()))) {
+    const last = lines.at(-1);
+    if (last && digits(last).length < 16) lines[lines.length - 1] = `${last} ${piece}`;
+    else lines.push(piece);
+  }
   console.log("Lines read:", lines.length);
   await host.page.press("拍好了");
   await host.page.sees("入口开着，等你的笔电加入");
