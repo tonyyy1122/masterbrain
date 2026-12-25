@@ -284,7 +284,10 @@ impl Rules {
             let r = self.check_result(order, o, i, s)?;
             ensure!(
                 s.by == me || !self.keeps_to_itself(&s.by),
-                t!("前一步是主機做的，而主機不能核准，所以別台電腦不接著做", "the step before was done by the host, which may not approve, so no other machine goes on with it")
+                t!(
+                    "前一步是主機做的，而主機不能核准，所以別台電腦不接著做",
+                    "the step before was done by the host, which may not approve, so no other machine goes on with it"
+                )
             );
             ensure!(r.ok, "an earlier step did not succeed");
             files = overlay(files, &r, &o.chain[i].task)?;

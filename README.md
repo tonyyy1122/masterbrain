@@ -15,7 +15,7 @@ Tell Claude “build this with masterbrain”, and the build runs on another com
 ## How it works
 
 1. **Install one program on each computer.** One that stays on is the *host*, and it can do work itself. Computers on the same network find each other, and are in once you have compared a number. The one you sit at is the *control computer*, the others are *work computers*. No account and no router settings, at home, at the office, or both.
-2. **Choose what each computer may do.** You tick it on that computer. Everything starts off.
+2. **Choose what each computer may do.** You tick it on the control computer if that one allows it, or on the computer itself. Everything starts off.
 3. **Add a project.** .NET projects are recognised, and a `masterbrain.toml` is proposed for you to look over.
 4. **Ask Claude, or use the page or the command line.** The host picks a computer with room. If none has room, the job waits, and you see why for each computer.
 5. **Approve the exact commands** the first time they run, and again whenever they change.

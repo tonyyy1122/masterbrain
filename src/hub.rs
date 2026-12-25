@@ -1211,7 +1211,10 @@ impl Hub {
         let before = std::iter::successors(jobs.get(id), |j| j.after.as_ref().and_then(|a| jobs.get(a)));
         if to.id != self.id {
             return before.skip(1).take(20).any(|j| j.machine == self.id).then(|| {
-                t!("前一步是主機做的，主機不能核准，所以只能在主機上接著做", "the host did the step before and may not approve, so only the host can go on with it")
+                t!(
+                    "前一步是主機做的，主機不能核准，所以只能在主機上接著做",
+                    "the host did the step before and may not approve, so only the host can go on with it"
+                )
             });
         }
         // It takes only what it can see through to the end by itself.

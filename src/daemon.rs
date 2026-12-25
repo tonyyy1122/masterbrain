@@ -996,8 +996,10 @@ impl Daemon {
                 // Goes on if the page is closed: the other side may have said yes already.
                 let me = self.clone();
                 let by_phone = near::read_number(&code)?.is_none() && phone::is_code(&code);
-                tokio::spawn(async move { if by_phone { me.join_by_phone(&code, &name, &relay, remote).await } else { me.join(&code, &name, &relay, remote).await } })
-                    .await?
+                tokio::spawn(async move {
+                    if by_phone { me.join_by_phone(&code, &name, &relay, remote).await } else { me.join(&code, &name, &relay, remote).await }
+                })
+                .await?
             }
             Ask::PhoneDigits { digits } => {
                 let digits = if digits.trim().is_empty() { String::new() } else { phone::six(&digits)? };

@@ -233,6 +233,8 @@ function joining() {
 /** What it means that a host without a say does work. */
 const HOST_WORK = () => T("它可以編譯和測試，但它做出來的東西別台不會接著用，也不在它上面改程式碼。通過與否，只能相信主機說的。", "It may build and test, but no other computer goes on with what it made, and no code is edited on it. Whether something passed there is only the host’s word.");
 
+const NO_CODE = () => T("主機不能核准，所以不在它上面改程式碼", "The host may not approve, so no code is edited on it");
+
 /** On a new control computer: the one thing left to do. */
 function last() {
   const host = S.devices?.find((d) => d.id === S.host_id);
@@ -592,7 +594,7 @@ function mayDo(g, r, send, said) {
   return [
     box("build", T("編譯", "Builds")), box("test", T("測試", "Tests")),
     box("vmtest", T("在 VMware 虛擬機裡測試", "Tests in a VMware VM"), !r.vmware ? T("這台沒有 VMware。目前還不支援 Hyper-V。", "There is no VMware here. Hyper-V is not supported yet.") : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
-    box("develop", T("用這台的 Claude Code 改程式碼", "Editing code with the Claude Code on this computer"), tools.includes("claude") ? "" : T("這台沒找到 Claude Code", "Claude Code was not found here")),
+    box("develop", T("用這台的 Claude Code 改程式碼", "Editing code with the Claude Code on this computer"), said.develop || (tools.includes("claude") ? "" : T("這台沒找到 Claude Code", "Claude Code was not found here"))),
     said.claude,
     el("div", { class: "row" }, memory, num("memory_percent", memory), "%"),
     el("div", { class: "row" }, cpu, num("cpu_percent", cpu), "%"),
@@ -615,9 +617,10 @@ function setMachine(m) {
       refresh(true);
     };
     const disks = (r.disks || []).filter((d) => !d.no);
+    const silent = m.id === S.host_id && !S.devices.find((d) => d.id === m.id)?.owner;
     return [
       s && (s.over ? el("div", { class: "red small" }, T("上次的設定沒有生效：", "The last change did not take effect: ") + (s.error || "?")) : el("div", { class: "blue small" }, T(`已送出，等 ${m.name} 收到…`, `Sent. Waiting for ${m.name} to take it in…`))),
-      mayDo(g, r, send, { vm: T("要先在它自己的頁面標記測試虛擬機，因為要輸入密碼", "Mark a test VM on its own page first, because that takes a password") }),
+      mayDo(g, r, send, { vm: T("要先在它自己的頁面標記測試虛擬機，因為要輸入密碼", "Mark a test VM on its own page first, because that takes a password"), develop: silent && NO_CODE() }),
       disks.length > 1 && el("div", { class: "small" }, T("工作放哪顆硬碟：", "Which disk the work goes on:")),
       disks.length > 1 && disks.map((d) => {
         const i = el("input", { type: "radio", name: "disk-" + m.id, checked: d.path === on });
@@ -760,7 +763,7 @@ function here() {
         el("h3", {}, T("它可以做什麼", "What it may do")),
         dim(T("沒勾的都不會派給它。", "Whatever is not ticked is never sent to it.")),
         S.host_id && dim(T("這台是指揮電腦。在這裡跑的編譯和測試，程式裡若有壞東西，就能拿到你的核准權。能讓別台跑，就別勾。", "This is a control computer. A bad program in a build or test that runs here could approve things as you. Leave these off if another computer can do it.")),
-        mayDo(S.grants, c, send, { vm: T("先在下面標記測試虛擬機", "mark a test VM below first"), claude: claudeHere(c.os) }),
+        mayDo(S.grants, c, send, { vm: T("先在下面標記測試虛擬機", "mark a test VM below first"), claude: claudeHere(c.os), develop: S.is_host && !S.host_id && NO_CODE() }),
         dim(T("包含系統、其他程式和開著的虛擬機。會超過的工作就排隊或換一台。", "Counts the system, other programs and VMs that are on. A job that would pass it waits or goes elsewhere.")))),
     v && el("div", { class: "card" },
       el("h3", {}, T("虛擬機", "Virtual machines")),
@@ -1044,7 +1047,7 @@ function draw() {
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);
   const going = o?.jobs.some((j) => j.state === "running" || j.state === "kept");
   part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
-  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, !!m.resources.vmware]), S.setting, S.me, o?.owner, Math.floor(tick / 12)], machines);
+  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, !!m.resources.vmware]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
   const c = S.check;
   part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
