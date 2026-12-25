@@ -4,7 +4,6 @@
 
 [English](README.md) · [安装](docs/install.zh.md) · [安全](docs/security.zh.md) · [参与开发](CONTRIBUTING.md#中文)
 
-[![build](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 跟 Claude 说一句“用 masterbrain 编译”，编译就会在你自己的另一台电脑上跑：开着、装了需要的工具、内存和处理器也够的那一台。在干净的 VMware 虚拟机里测试也一样。笔电就留给编辑器和 AI 对话。

@@ -4,7 +4,6 @@
 
 [中文](README.zh.md) · [Install](docs/install.en.md) · [Security](docs/security.en.md) · [Contributing](CONTRIBUTING.md)
 
-[![build](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 Tell Claude “build this with masterbrain”, and the build runs on another computer you own: one that is on, has the right tools, and has enough free memory and CPU. The same goes for tests in a clean VMware machine. Your laptop stays free for the editor and the AI session.
