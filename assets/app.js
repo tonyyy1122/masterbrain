@@ -608,6 +608,8 @@ function setMachine(m) {
   if (!S.overview.owner || m.id === S.me) return null;
   const r = m.resources, s = S.setting?.[m.id];
   const body = () => {
+    const hub = S.overview.machines.find((x) => x.id === S.host_id);
+    if (newer("0.5.0", hub?.resources.version)) return dim(T("主機更新到 0.5 版之後，才能從這裡設定。", "This works once the host is on version 0.5."));
     if (newer("0.5.0", r.version)) return dim(T("它更新到 0.5 版之後，才能從這裡設定。", "It can be set up from here once it is on version 0.5."));
     if (!r.remote?.on) return dim(T(`${m.name} 還沒允許。到它自己的 masterbrain 頁面，在「其他」勾選「可以從指揮電腦設定這台」。只要勾一次。`, `${m.name} has not allowed this yet. On its own masterbrain page, under Other, tick “A control computer may set this one up”. Once is enough.`));
     const going = s && !s.over ? s.set : {};
@@ -849,13 +851,14 @@ function devices() {
     ...S.devices.map((d) => {
       const isHost = d.id === S.host_id;
       const others = S.devices.some((o) => o.owner && o.id !== d.id);
+      const works = el("input", { type: "checkbox", checked: true });
       const set = (owner, submit, work = false) => ask("device", { id: d.id, owner, submit, work });
       return el("div", { class: "card" }, el("div", { class: "row" },
         el("b", {}, d.name), dim(`${osName(d.os)} · ${d.id.slice(0, 10)}`), d.owner && el("span", { class: "badge blue" }, T("指揮電腦", "Control computer")), isHost && el("span", { class: "badge" }, T("主機", "Host")),
         !d.owner && dim(!d.work ? T("只傳話，不做工作", "only passes things on") : isHost ? T("也做工作", "does work too") : d.submit ? T("工作電腦，也能送出工作", "work computer, may send work too") : T("工作電腦", "work computer")), el("span", { class: "grow" }),
         d.owner
           ? others && careful(isHost ? T("讓主機不能核准", "Take approving from the host") : T("改為工作電腦", "Make it a work computer"),
-              isHost ? T("之後它不能核准，也不能送出工作。其他指揮電腦全部遺失的話，要重新設定。", "It can then neither approve nor send work. If all other control computers are lost, you have to set up again.") : T("它就不能再核准。", "It can no longer approve."), () => set(false, false, isHost))
+              isHost ? [T("之後它不能核准，也不能送出工作。其他指揮電腦全部遺失的話，要重新設定。", "It can then neither approve nor send work. If all other control computers are lost, you have to set up again."), el("label", { class: "check top" }, works, el("span", {}, T("讓主機繼續做工作", "Let the host go on doing work"), dim(HOST_WORK())))] : T("它就不能再核准。", "It can no longer approve."), () => set(false, false, isHost && works.checked))
           : careful(T("設為指揮電腦", "Make it a control computer"), T("它就能核准任何任務。", "It can then approve anything."), () => set(true, true)),
         !d.owner && !isHost && button(d.submit ? T("不讓它送出工作", "Stop it sending work") : T("讓它也能送出工作", "Let it send work too"), () => set(false, !d.submit)),
         isHost && !d.owner && (d.work ? button(T("不讓它做工作", "Stop it doing work"), () => set(false, false)) : button(T("讓它也做工作", "Let it do work too"), () => set(false, false, true))),
@@ -868,7 +871,12 @@ function devices() {
 }
 
 function behind() {
-  if (!S.devices || !S.behind?.length) return null;
+  if (!S.devices) return null;
+  return [S.unaware?.length > 0 && el("div", { class: "card amber" }, T(`還沒確認是 0.5 版：${list(S.unaware)}。舊版會接著用主機做的東西，而主機不能核准。更新它們，或按主機的「不讓它做工作」。`, `Not confirmed to be on version 0.5: ${list(S.unaware)}. Older ones go on with what the host made, although it may not approve. Update them, or press “Stop it doing work” for the host.`)), late()];
+}
+
+function late() {
+  if (!S.behind?.length) return null;
   return el("div", { class: "card amber" }, T(`還沒收到最新名單：${list(S.behind)}。在它們連上之前，剛移除的電腦和剛收回的核准在那裡還算數。`, `Have not received the latest list yet: ${list(S.behind)}. Until they connect, a computer just removed or an approval just taken back still counts there.`));
 }
 
@@ -1053,7 +1061,7 @@ function draw() {
   part("projects", [S.role, S.projects], projects);
   part("devices", [S.devices, S.host_id, !!S.adding || !!S.left], devices);
   // On its own, so that it does not redraw a question that is being answered.
-  part("behind", S.behind, behind);
+  part("behind", [S.behind, S.unaware, !!S.devices], behind);
 }
 
 let loading = false;

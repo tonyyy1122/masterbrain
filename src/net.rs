@@ -275,7 +275,8 @@ pub async fn join(ep: &Endpoint, code: &Code, also: &[String], name: &str, show:
     let talk = async {
         let (mut tx, mut rx) = conn.open_bi().await?;
         let mine = nonce();
-        let req = PairRequest { gate: code.gate(), name: name.into(), os: std::env::consts::OS.into(), commit: sha(&mine) };
+        let req =
+            PairRequest { gate: code.gate(), name: name.into(), os: std::env::consts::OS.into(), commit: sha(&mine), version: crate::proto::VERSION.into() };
         write_msg(&mut tx, &req).await?;
         let theirs = match timeout(Duration::from_secs(60), read_msg::<Reply>(&mut rx)).await {
             Ok(Ok(Reply::PairNonce { nonce })) => nonce,

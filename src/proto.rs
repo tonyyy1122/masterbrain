@@ -577,6 +577,9 @@ pub struct Heard {
     /// Names the last `Settings` that it has gone by.
     #[serde(default)]
     pub set: String,
+    /// What it runs. Empty before 0.5.
+    #[serde(default)]
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -723,6 +726,9 @@ pub struct PairRequest {
     pub os: String,
     /// The hash of a random value that is shown later. See `net::check_number`.
     pub commit: String,
+    /// What it runs. Empty before 0.5.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// A machine that wants to join, as the host passes it on to the control computer
@@ -736,6 +742,8 @@ pub struct PendingPair {
     pub commit: String,
     #[serde(default)]
     pub reveal: String,
+    #[serde(default)]
+    pub version: String,
 }
 
 /// How setting up by phone ended.

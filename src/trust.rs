@@ -139,6 +139,11 @@ pub fn check_outcome(done: &Outcome, task: &Task) -> Result<()> {
     files_hash(&done.outputs).map(drop)
 }
 
+/// Whether a machine on this version goes by `Rules::keeps_to_itself`.
+pub fn aware(version: &str) -> bool {
+    version == "0.5.0" || crate::release::newer(version, "0.5.0")
+}
+
 /// What the rules so far add up to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rules {
@@ -265,6 +270,13 @@ impl Rules {
         ensure!(r.order == order.hash::<Order>() && r.index == index, "that result belongs to other work");
         check_outcome(&r, &o.chain.get(index).context("no such step")?.task)?;
         Ok(r)
+    }
+
+    /// Members that have not said themselves that they know not to go on with what
+    /// such a host made (see `keeps_to_itself`), which they do since 0.5.
+    pub fn unaware(&self, heard: &[Signed]) -> Vec<String> {
+        let knows = |id: &str| heard.iter().filter(|s| s.by == id).any(|s| s.open::<Heard>().is_ok_and(|h| h.group == self.group && aware(&h.version)));
+        self.members.values().filter(|m| m.work && !knows(&m.id)).map(|m| m.name.clone()).collect()
     }
 
     /// A host that does work but may not approve. It also chooses who does what, so
@@ -573,7 +585,9 @@ mod tests {
     #[test]
     fn who_has_not_heard_yet_is_known() {
         let mut g = Group::new();
-        let say = |g: &Group, k: &SecretKey| Signed::new(k, &Heard { group: g.rules.group.clone(), seq: g.rules.seq, set: String::new() }).unwrap();
+        let say = |g: &Group, k: &SecretKey| {
+            Signed::new(k, &Heard { group: g.rules.group.clone(), seq: g.rules.seq, set: String::new(), version: String::new() }).unwrap()
+        };
         let old = [say(&g, &g.host), say(&g, &g.laptop), say(&g, &g.pc)];
         assert!(g.rules.behind(&old).is_empty());
         let laptop = g.laptop.clone();
@@ -583,5 +597,14 @@ mod tests {
         let mut lie = say(&g, &g.host);
         lie.by = g.pc.public().to_string();
         assert_eq!(g.rules.behind(&[say(&g, &g.laptop), lie]).len(), 2);
+        // The same for what each machine runs.
+        let runs = |k: &SecretKey, v: &str| Signed::new(k, &Heard { group: g.rules.group.clone(), seq: 0, set: String::new(), version: v.into() }).unwrap();
+        let mut all = vec![runs(&g.host, "0.5.0"), runs(&g.laptop, "0.10.1"), runs(&g.host, "9.0.0")];
+        all[2].by = g.pc.public().to_string();
+        assert_eq!(g.rules.unaware(&all), [g.rules.members[&g.pc.public().to_string()].name.clone()]);
+        all.push(runs(&g.pc, ""));
+        assert_eq!(g.rules.unaware(&all).len(), 1);
+        all.push(runs(&g.pc, "0.5.0"));
+        assert!(g.rules.unaware(&all).is_empty());
     }
 }

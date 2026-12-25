@@ -53,6 +53,8 @@ pub struct Worker {
     /// Takes no new work, because a new version is about to take over. Changed
     /// only while `active` is held.
     resting: std::sync::atomic::AtomicBool,
+    /// Settings from elsewhere are being put in place.
+    setting: std::sync::atomic::AtomicBool,
     sampler: Mutex<Sampler>,
     survey: Mutex<(Option<Instant>, Survey)>,
     latest: Mutex<Resources>,
@@ -82,6 +84,7 @@ impl Worker {
             updates,
             active: Default::default(),
             resting: Default::default(),
+            setting: Default::default(),
             sampler: Mutex::new(Sampler::new()),
             survey: Default::default(),
             latest: Default::default(),
@@ -154,7 +157,8 @@ impl Worker {
             if let Ok(Ok(resources)) = tokio::task::spawn_blocking(move || me.check()).await {
                 let active: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
                 let sync = self.trust.get().and_then(|r| {
-                    let heard = Signed::new(&self.key, &Heard { group: r.group, seq: r.seq, set: crate::remote::kept(&self.home).done })?;
+                    let heard =
+                        Signed::new(&self.key, &Heard { group: r.group, seq: r.seq, set: crate::remote::kept(&self.home).done, version: VERSION.into() })?;
                     Ok(Request::Sync { resources: Box::new(resources), active, heard })
                 });
                 let Ok(sync) = sync else { return };
@@ -174,7 +178,7 @@ impl Worker {
                             eprintln!("which version: {e:#}");
                         }
                         if let Some(note) = &r.settings {
-                            self.set_up(note.clone()).await;
+                            self.set_up(note.clone());
                         }
                         self.follow(r);
                     }
@@ -187,13 +191,19 @@ impl Worker {
     }
 
     /// Goes by what a control computer has set for this machine. See `remote`.
-    async fn set_up(self: &Arc<Self>, note: Signed) {
+    /// Beside the rest, because a disk can take its time, or a system ask the person first.
+    fn set_up(self: &Arc<Self>, note: Signed) {
         let Ok(rules) = self.trust.get() else { return };
-        let me = self.clone();
-        let done = tokio::task::spawn_blocking(move || crate::remote::take(&me.home, &note, &rules, &me.key.public().to_string())).await;
-        if let Ok(Err(e)) = done {
-            eprintln!("settings: {e:#}");
+        if self.setting.swap(true, Ordering::Relaxed) {
+            return;
         }
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = crate::remote::take(&me.home, &note, &rules, &me.key.public().to_string()) {
+                eprintln!("settings: {e:#}");
+            }
+            me.setting.store(false, Ordering::Relaxed);
+        });
     }
 
     pub fn stop_all(&self) {

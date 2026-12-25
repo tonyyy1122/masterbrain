@@ -455,6 +455,21 @@ async fn a_host_that_works_without_approving_keeps_its_builds_to_itself() {
     let (_, done) = laptop.wait(&work, "success", |_, j| j.iter().all(|j| j.state == State::Succeeded)).await;
     assert!(done.iter().all(|j| j.machine_name == "pc"));
 
+    // The host builds, the check fails, and by the next try it may do no more: the
+    // build is done again elsewhere, as nobody may go on with the one from the host.
+    host.grant(|g| (g.build, g.test) = (true, true)).await;
+    pc.grant(|_| ()).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    write(&dir, "in.txt", "exit 3\n");
+    let work = id(&laptop.run(dir.to_str().unwrap()).await);
+    let (_, failed) = laptop.wait(&work, "a failure", |_, j| j[1].state == State::Failed).await;
+    assert!(failed.iter().all(|j| j.machine_name == "host"));
+    host.grant(|_| ()).await;
+    pc.grant(|g| (g.build, g.test) = (true, true)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    laptop.call(Request::Retry { id: work.clone() }).await.unwrap();
+    laptop.wait(&work, "the pc to do it all", |_, j| j.iter().all(|j| j.machine_name == "pc") && j[1].state == State::Failed).await;
+
     // Someone in charge of the host sends the second step to the pc all the same.
     let job = host.d.home.path("jobs");
     for what in ["order", "source"] {
@@ -627,7 +642,7 @@ async fn nothing_gets_stuck() {
     // One machine cannot send so much that nobody can see the list any more.
     let huge = Resources { os_version: "x".repeat(10_000_000), ..Default::default() };
     let key = crate::secret::machine_key(&n.d.home).unwrap();
-    let heard = Signed::new(&key, &Heard { group: String::new(), seq: 0, set: String::new() }).unwrap();
+    let heard = Signed::new(&key, &Heard { group: String::new(), seq: 0, set: String::new(), version: String::new() }).unwrap();
     assert!(n.d.live_link().await.call(&Request::Sync { resources: Box::new(huge), active: vec![], heard }).await.is_err());
 
     // Taking an approval back stops what is running, and a cancelled task can be run again.
@@ -815,7 +830,7 @@ async fn whoever_connects_and_leaves_is_noticed() {
     let conn = guest.connect(net::addr_of_text(&addr).unwrap(), ALPN_PAIR).await.unwrap();
     let (mut tx, _rx) = conn.open_bi().await.unwrap();
     // Not with the hash of a value, so whether it is looked at does not matter here.
-    let req = PairRequest { gate, name: "guest".into(), os: "linux".into(), commit: "00".repeat(32) };
+    let req = PairRequest { gate, name: "guest".into(), os: "linux".into(), commit: "00".repeat(32), version: String::new() };
     net::write_msg(&mut tx, &req).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     conn.close(0u32.into(), b"");

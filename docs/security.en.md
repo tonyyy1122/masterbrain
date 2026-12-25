@@ -39,18 +39,18 @@ Each computer decides for itself what it may be used for. On its own page you ca
 
 - **What can be changed:** which work it does, how much of its memory and processor may be used, and which disk the work goes on. The disk has to be one that the computer lists itself; no folder can be named.
 - **What cannot be changed from afar:** the tick itself, and anything that takes a password, such as marking a test VM.
-- **How it is checked:** a control computer signs each change and names the computer it is for. That computer checks the signature, that it is meant, and the order, and takes nothing older than 7 days. The host only passes it on. It can hold a change back, but not make one up or bring an old one back.
-- **Whether it arrived:** the computer signs that itself, so the host cannot answer for it. What a computer's settings are at the moment is shown as the host tells it, so only the one thing you change is ever sent.
+- **How it is checked:** a control computer signs each change and names the computer it is for. That computer checks the signature, that it is meant, and the order, and takes nothing older than 7 days or from before it was paired. The host only passes it on. It can hold a change back, but not make one up or bring an old one back.
+- **Whether it arrived:** the computer signs that itself, so the host cannot answer for it. What a computer's settings are at the moment is shown as the host tells it, so what is sent is only what you change, together with your last change if that has not arrived yet.
 - **The price:** with this on, whoever gets hold of a control computer can allow builds here and approve a task of their own, and so run programs on this computer. Leave it off where something important is kept.
 
 ## A host that works but may not approve
 
 Besides doing work, the host decides who does what. Someone who has broken into it could give it every build and hand on files that were tampered with. So what such a host makes is kept apart:
 
-- No other computer goes on to test or build with files that it made. Each checks that for itself. If the host cannot do a later step, the whole chain goes to another computer.
+- No other computer goes on to test or build with files that it made. Each checks that for itself. If the host cannot do a later step, the whole chain goes to another computer. If that only turns out half way, it is done again from the first step that the host did.
 - Claude Code is not opened on it to edit code, and code that it hands in is not taken.
-- For files that you fetch from it, and for its word that something passed, there is only the host to trust. The page says so when you fetch or merge.
-- Every computer has to be on version 0.5 or later before you can choose this, because older ones do not know the rule.
+- For files that you fetch from it, and for its word that something passed, there is only the host to trust. You are told so when you fetch or merge.
+- Every computer has to be on version 0.5 or later, because older ones do not know the rule. Each signs which version it is on, and those that have not confirmed it are listed. The same goes for computers that you add later: the page turns old ones away, but at that moment it has the version from the host, so look afterwards whether the new one is listed.
 
 If you would rather not have to think about this, let the host only pass things on, or let it keep its right to approve.
 
@@ -162,7 +162,7 @@ When work goes on another disk, masterbrain makes a folder there that only your 
 
 ## Updating
 
-0.5 only changes how computers find each other and how you compare the number. Connections and signatures are the same as in 0.4, so the two work together and nothing has to be paired again.
+0.5 changes how computers find each other and how you compare the number. The connections and signatures there were are the same as in 0.4, so the two work together and nothing has to be paired again. Two things need the new version: to set up others from a control computer, the host, that computer and the one being set up; to let a host work that may not approve, all of them.
 
 0.4 adds updates by themselves. It works together with 0.2 and 0.3, but those have to be brought to 0.4 by hand once.
 

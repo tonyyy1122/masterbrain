@@ -356,6 +356,7 @@ impl Hub {
                 gate: req.gate,
                 commit: commit.clone(),
                 reveal: String::new(),
+                version: clean_name(&req.version),
             };
             // A second try by the same machine takes the place of its first one.
             inner.pairing.pending.insert(id.into(), Joining { info, nonce: Some(send_nonce), answer: Some(send_answer) });
@@ -613,6 +614,9 @@ impl Hub {
             Change::Device { device: d } => {
                 let what = format!("{} {} owner={} submit={}", d.name, short(&d.id), d.owner, d.submit);
                 self.audit(who_name, if before.members.contains_key(&d.id) { "set_device" } else { "paired" }, what);
+                if before.members.get(&d.id).is_none_or(|m| m.paired != d.paired) {
+                    inner.saved.settings.remove(&d.id);
+                }
                 if let Some(tell) = inner.pairing.pending.get_mut(&d.id).and_then(|j| j.answer.take()) {
                     let _ = tell.send(true);
                 }
@@ -1235,9 +1239,43 @@ impl Hub {
         None
     }
 
+    /// Steps that the host did are done again if nobody else may go on with them and
+    /// it cannot do so itself any more. Otherwise the rest would wait for ever.
+    fn take_back(&self, inner: &mut Inner) -> Result<()> {
+        let Some(host) = inner.rules.members.get(&self.id).filter(|d| !d.owner).cloned() else { return Ok(()) };
+        let waiting: Vec<String> = inner.saved.jobs.values().filter(|j| j.state == State::Queued && j.after.is_some()).map(|j| j.id.clone()).collect();
+        for id in waiting {
+            let jobs = &inner.saved.jobs;
+            let mut chain: Vec<&Job> = std::iter::successors(jobs.get(&id), |j| j.after.as_ref().and_then(|a| jobs.get(a))).take(20).collect();
+            chain.reverse();
+            let (Some(from), Some(job)) = (chain.iter().position(|j| j.machine == self.id), chain.last()) else { continue };
+            let Some(res) = inner.seen.get(&self.id).map(|s| &s.res) else { continue };
+            let alone =
+                ledger::Machine { id: &host.id, name: &host.name, online: true, res, loads: &[], has_files: false, no: self.kept_apart(inner, &id, &host) };
+            if host.work && !matches!(ledger::fit(&alone, &job.task), ledger::Fit::No(_)) {
+                continue;
+            }
+            let again: Vec<String> = chain[from..].iter().map(|j| j.id.clone()).collect();
+            for a in &again {
+                if let Some(j) = inner.saved.jobs.get_mut(a) {
+                    reset(j);
+                }
+                for what in ["log", "outputs", "result"] {
+                    let _ = std::fs::remove_file(self.job_file(a, what));
+                }
+            }
+            self.make_ready(inner, &again[0])?;
+            self.audit(&self.name, "again", again.join(" "));
+        }
+        Ok(())
+    }
+
     fn schedule(&self, inner: &mut Inner) {
         if inner.saved.stopped {
             return;
+        }
+        if let Err(e) = self.take_back(inner) {
+            eprintln!("take_back: {e:#}");
         }
         let mut waiting: Vec<(u64, String)> = inner.saved.jobs.values().filter(|j| j.state == State::Queued).map(|j| (j.created, j.id.clone())).collect();
         waiting.sort();

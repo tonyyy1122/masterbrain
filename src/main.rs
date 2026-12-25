@@ -245,6 +245,9 @@ async fn run(command: Command) -> Result<()> {
         Command::Fetch { id } => {
             let v = daemon::call(&home, &Ask::Fetch { id, to: String::new() }).await?;
             println!("{}", t!("{} 個檔案在 {}", "{} files in {}", v["files"], text(&v["folder"])));
+            if v["by_host"] == true {
+                println!("{}", daemon::only_the_host());
+            }
         }
         Command::Cancel { id } => drop(daemon::call(&home, &host(Request::Cancel { id })).await?),
         Command::Retry { id } => drop(daemon::call(&home, &host(Request::Retry { id })).await?),
@@ -252,6 +255,9 @@ async fn run(command: Command) -> Result<()> {
             let look = daemon::call(&home, &Ask::MergeLook { work: id.clone() }).await?;
             for f in look["files"].as_array().into_iter().flatten() {
                 println!("{}", text(f));
+            }
+            if look["by_host"] == true {
+                println!("{}", daemon::only_the_host());
             }
             if look["behind"] != 0 {
                 println!(

@@ -938,16 +938,17 @@ impl Daemon {
     }
 
     /// A host without a say may only do work if all the others know not to go on
-    /// with what it made, and they have known that since 0.5.
+    /// with what it made. They say so themselves.
     async fn know_better_than_the_host(&self) -> Result<()> {
-        let Reply::Overview(o) = self.link().await?.call(&Request::Overview).await? else { bail!("unexpected reply") };
-        let knows = |v: &str| !v.is_empty() && !crate::release::newer("0.5.0", v);
-        let old: Vec<&str> = o.machines.iter().filter(|m| !knows(&m.resources.version)).map(|m| m.name.as_str()).collect();
+        let link = self.link().await?;
+        let rules = self.trust.catch_up(&link).await?;
+        let Reply::Overview(o) = link.call(&Request::Overview).await? else { bail!("unexpected reply") };
+        let old = rules.unaware(&o.heard);
         ensure!(
             old.is_empty(),
             t!(
-                "這幾台要先更新到 0.5 版並連上一次，主機不能核准時才能繼續工作：{}",
-                "these need version 0.5 and to have connected once, before the host may go on working without approving: {}",
+                "這幾台還沒確認是 0.5 版：{}。先讓它們更新並連上一次，或取消勾選「讓主機繼續做工作」。",
+                "these have not confirmed that they are on version 0.5: {}. Let them update and connect once, or untick “Let the host go on doing work”.",
                 old.join(", ")
             )
         );
@@ -1225,6 +1226,14 @@ impl Daemon {
                     let c = p.candidates.get(&id).and_then(|c| Some((c.info.clone(), c.check.clone()?)));
                     c.context(t!("它已經沒有在等了", "it is no longer waiting"))?
                 };
+                let rules = self.trust.get()?;
+                if yes && !crate::trust::aware(&info.version) && rules.members.get(&rules.host).is_some_and(|h| h.work && !h.owner) {
+                    bail!(t!(
+                        "{} 是舊版，不知道不能接著用主機做的東西。先把它更新到 0.5 版，或先按「不讓它做工作」讓主機只傳話。",
+                        "{} is on an old version and would go on with what the host made. Update it to 0.5 first, or press “Stop it doing work” for the host.",
+                        info.name
+                    ));
+                }
                 // One try only, like the number itself.
                 let right = !yes || right == check;
                 let yes = yes && right;
@@ -1291,7 +1300,7 @@ impl Daemon {
                     let rules = self.trust.catch_up(&link).await?;
                     ensure!(rules.owner(&me), t!("只有指揮電腦能設定別的電腦", "only a control computer may set up another"));
                     let Reply::Overview(o) = link.call(&Request::Overview).await? else { bail!("unexpected reply") };
-                    let note = Signed::new(&key, &crate::remote::next(&o, &rules, &id, set.clone())?)?;
+                    let note = crate::remote::next(&self.home, &key, &o, &rules, &id, set.clone())?;
                     if matches!(link.call(&Request::Set { note }).await?, Reply::Ok) {
                         return Ok(json!({}));
                     }
@@ -1422,6 +1431,9 @@ impl Daemon {
             }
             let rules = self.trust.get()?;
             out["behind"] = json!(rules.behind(&o.heard));
+            if rules.members.get(&rules.host).is_some_and(|h| h.work && !h.owner) {
+                out["unaware"] = json!(rules.unaware(&o.heard));
+            }
             out["setting"] = json!(crate::remote::waiting(&o, &rules));
             out["overview"] = serde_json::to_value(o)?;
         }
@@ -1655,6 +1667,14 @@ impl Daemon {
         self.store.lay_out(&files, &base)?;
         Ok(json!({ "folder": base, "files": files.len(), "by_host": weak }))
     }
+}
+
+/// For whoever takes in what a host without a say has made. See `Proof::weak`.
+pub fn only_the_host() -> String {
+    t!(
+        "注意：有些步驟是主機做的。主機不能核准，所以結果和「通過」都只有它自己的說法。",
+        "note: the host did some of this. It may not approve, so for the files, and that they passed, there is only its own word."
+    )
 }
 
 /// Notes where the host can be reached, so it is found again after either side

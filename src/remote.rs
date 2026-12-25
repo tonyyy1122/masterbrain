@@ -35,7 +35,20 @@ pub struct Kept {
     pub by: String,
     pub at: u64,
     pub error: String,
+    /// No note from before this counts any more, also not one from a control
+    /// computer whose numbers were forgotten because another one was removed.
+    floor: u64,
 }
+
+/// At a control computer: the last note that it has sent to each machine. What the
+/// host says was sent last could be an old one.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Sent {
+    note: String,
+    seq: u64,
+}
+
+const SENT: &str = "sent.json";
 
 pub fn kept(home: &Home) -> Kept {
     read_json(&home.path(FILE)).ok().flatten().unwrap_or_default()
@@ -52,7 +65,9 @@ pub fn read(note: &Signed, rules: &Rules) -> Result<Settings> {
     ensure!(rules.owner(&note.by), t!("只有指揮電腦能設定別的電腦", "only a control computer may set up another"));
     let s: Settings = note.open()?;
     ensure!(s.group == rules.group, "those settings are for another group of machines");
-    ensure!(rules.members.contains_key(&s.to), "no such device");
+    // One from before it was paired is about a time that is over.
+    let paired = rules.members.get(&s.to).context("no such device")?.paired;
+    ensure!(s.at >= paired, t!("這個設定是配對之前的", "these settings are from before this machine was paired"));
     ensure!(
         s.at <= now() + CLOCK_SLACK && now() <= s.at + ORDER_LIFETIME,
         t!(
@@ -78,7 +93,7 @@ pub fn take(home: &Home, note: &Signed, rules: &Rules, me: &str) -> Result<bool>
         let s = read(note, rules)?;
         ensure!(s.to == me, "those settings are for another machine");
         let last = k.seqs.iter().filter(|(by, _)| rules.owner(by)).map(|(_, n)| *n).max().unwrap_or(0);
-        ensure!(s.seq > last, "those settings are older than the last ones");
+        ensure!(s.seq > last && s.at >= k.floor, "those settings are older than the last ones");
         ensure!(home.load()?.remote, t!("這台電腦沒有允許從別台設定", "this machine does not let others set it up"));
         Ok(s)
     };
@@ -93,6 +108,7 @@ pub fn take(home: &Home, note: &Signed, rules: &Rules, me: &str) -> Result<bool>
     };
     // Its number is used up before anything is changed, so it counts once at most.
     k.seqs.insert(note.by.clone(), s.seq);
+    k.floor = k.floor.max(s.at.min(now()));
     write_json(&home.path(FILE), &k)?;
     let done = apply(home, &s.set, me);
     k.seen = name.clone();
@@ -109,20 +125,22 @@ pub fn take(home: &Home, note: &Signed, rules: &Rules, me: &str) -> Result<bool>
 /// Makes these changes here, for the person at this machine or for a note.
 pub fn apply(home: &Home, set: &Set, me: &str) -> Result<()> {
     set.check()?;
+    // First what can go wrong, so that all of it is done or nothing.
+    if let Some(d) = &set.work_disk {
+        // Only one of the disks that this machine lists itself.
+        crate::disks::choose(home, d, me)?;
+    }
     home.update(|c| {
         set.put_on(&mut c.grants);
         Ok(())
-    })?;
-    match &set.work_disk {
-        // Only one of the disks that this machine lists itself.
-        Some(d) => crate::disks::choose(home, d, me),
-        None => Ok(()),
-    }
+    })
 }
 
 /// Forgets who set what, when this machine leaves its group.
 pub fn forget(home: &Home) {
-    let _ = std::fs::remove_file(home.path(FILE));
+    for f in [FILE, SENT] {
+        let _ = std::fs::remove_file(home.path(f));
+    }
 }
 
 /// What was sent to other machines and has not come into force there, for the
@@ -143,35 +161,61 @@ pub fn waiting(o: &Overview, rules: &Rules) -> BTreeMap<String, Waiting> {
             (_, Some(r)) => r.error.clone(),
             _ => String::new(),
         };
-        out.insert(s.to.clone(), Waiting { set: s.set, over: said.is_some() || !error.is_empty(), error });
+        out.insert(s.to.clone(), Waiting { name, by: note.by.clone(), set: s.set, over: said.is_some() || !error.is_empty(), error });
     }
     out
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Waiting {
+    #[serde(skip)]
+    name: String,
+    pub by: String,
     pub set: Set,
     /// The machine has turned it down, or cannot take it any more.
     pub over: bool,
     pub error: String,
 }
 
-/// The next note for a machine. What an earlier one asked for and has not
-/// arrived yet is asked for again, because each takes the place of the last.
-pub fn next(o: &Overview, rules: &Rules, to: &str, set: Set) -> Result<Settings> {
-    let m = o.machines.iter().find(|m| m.id == to).context("no such device")?;
+/// Signs the next note for a machine. What the last one from here asked for and has
+/// not arrived yet is asked for again, because each takes the place of the one before.
+pub fn next(home: &Home, key: &iroh::SecretKey, o: &Overview, rules: &Rules, to: &str, set: Set) -> Result<Signed> {
+    let machine = |id: &str| o.machines.iter().find(|m| m.id == id).context("no such device");
+    let m = machine(to)?;
+    ensure!(
+        crate::trust::aware(&machine(&rules.host)?.resources.version),
+        t!("主機要先更新到 0.5 版，才能從這裡設定別台", "the host needs version 0.5 before others can be set up from here")
+    );
     ensure!(
         m.resources.remote.on,
         t!("{} 還沒有允許從這裡設定，要先在它自己的頁面打開", "{} does not let you set it up from here yet; turn that on on its own page first", m.name)
     );
-    let before = o.settings.iter().filter_map(|n| Some((rules.owner(&n.by), n.open::<Settings>().ok()?))).find(|(_, s)| s.to == to && s.group == rules.group);
+    let mut sent: BTreeMap<String, Sent> = read_json(&home.path(SENT)).ok().flatten().unwrap_or_default();
+    let last = sent.get(to).cloned().unwrap_or_default();
+    let mut all = set;
+    if let Some(w) = waiting(o, rules).remove(to).filter(|w| !w.over) {
+        if w.name == last.note {
+            all = all.over(w.set);
+        } else {
+            let by = rules.members.get(&w.by).map_or("?", |m| &m.name);
+            ensure!(
+                w.by == key.public().to_string(),
+                t!("{} 剛改的設定還沒送到 {}，等它收到再改", "what {} has set has not reached {} yet; wait for that first", by, m.name)
+            );
+        }
+    }
+    let before = o.settings.iter().filter(|n| rules.owner(&n.by)).filter_map(|n| n.open::<Settings>().ok());
+    let before = before.filter(|s| s.to == to && s.group == rules.group && s.at <= now() + CLOCK_SLACK).max_by_key(|s| s.seq);
+    let (seq, at) = before.map_or((0, 0), |s| (s.seq, s.at));
+    // Not before the pairing by a slow clock either.
+    let paired = rules.members.get(to).map_or(0, |d| d.paired);
     // Also above the clock, in case the host has lost the last one.
-    let seq = before.as_ref().filter(|(owner, _)| *owner).map_or(0, |(_, s)| s.seq.saturating_add(1)).max(now());
-    let set = match waiting(o, rules).remove(to) {
-        Some(w) if !w.over => set.over(w.set),
-        _ => set,
-    };
-    Ok(Settings { group: rules.group.clone(), to: to.into(), seq, at: now(), set })
+    let s =
+        Settings { group: rules.group.clone(), to: to.into(), seq: seq.max(last.seq).saturating_add(1).max(now()), at: now().max(at).max(paired), set: all };
+    let note = Signed::new(key, &s)?;
+    sent.insert(to.into(), Sent { note: note.hash::<Settings>(), seq: s.seq });
+    write_json(&home.path(SENT), &sent)?;
+    Ok(note)
 }
 
 #[cfg(test)]
@@ -200,6 +244,10 @@ mod tests {
     }
 
     impl Two {
+        fn rule(&mut self, change: Change) {
+            let rule = self.rules.write(&self.owner, change).unwrap();
+            self.rules.add(&rule).unwrap();
+        }
         fn on(&self, yes: bool) {
             self.home
                 .update(|c| {
@@ -264,6 +312,7 @@ mod tests {
         assert_ne!(t.send(&t.owner, &t.note(1, Set { work_disk: Some(elsewhere), ..build(true) })), "");
         let k = kept(&t.home);
         assert!(t.home.load().unwrap().work_dir.is_empty() && k.done.is_empty() && !k.seen.is_empty());
+        assert!(!t.builds(), "all of it or nothing");
         let config = t.home.load().unwrap();
         let disk = crate::disks::survey(&t.home, &config).0.into_iter().find(|d| d.home).unwrap().info.path;
         assert_eq!(t.send(&t.owner, &t.note(2, Set { work_disk: Some(disk), ..Default::default() })), "");
@@ -287,6 +336,28 @@ mod tests {
     }
 
     #[test]
+    fn an_old_note_does_not_come_back_with_a_new_pairing_or_a_removal() {
+        let mut t = two();
+        t.on(true);
+        // Held back by the host, while a later one from someone else arrives.
+        let late = Settings { at: now() - 100, ..t.note(5, build(true)) };
+        let gone = SecretKey::generate();
+        let device = Device { id: gone.public().to_string(), name: "old".into(), os: "linux".into(), owner: true, submit: true, work: true, paired: 1 };
+        t.rule(Change::Device { device });
+        assert_eq!(t.send(&gone, &t.note(6, build(false))), "");
+        t.rule(Change::Remove { id: gone.public().to_string() });
+        assert_ne!(t.send(&t.owner, &late), "");
+        assert!(!t.builds());
+        // The machine leaves, forgets everything and is paired again.
+        let old = t.note(7, build(true));
+        forget(&t.home);
+        let again = Device { paired: now() + 1, ..t.rules.members[&t.me].clone() };
+        t.rule(Change::Device { device: again });
+        assert_ne!(t.send(&t.owner, &old), "");
+        assert!(!t.builds());
+    }
+
+    #[test]
     fn what_has_not_arrived_is_asked_for_again() {
         let t = two();
         let mut o = Overview::default();
@@ -302,25 +373,37 @@ mod tests {
             jobs_mb: 0,
             free_cpus: 0.0,
         };
-        o.machines = vec![m.clone()];
-        assert!(next(&o, &t.rules, &t.me, build(true)).is_err(), "not allowed there");
+        let mut host = MachineView { id: t.rules.host.clone(), name: "host".into(), ..m.clone() };
+        let next = |o: &Overview, set: Set| next(&t.home, &t.owner, o, &t.rules, &t.me, set);
+        let open = |n: &Signed| n.open::<Settings>().unwrap();
+        let tests = || Set { test: Some(true), ..Default::default() };
         m.resources.remote.on = true;
-        o.machines = vec![m.clone()];
-        let one = Signed::new(&t.owner, &next(&o, &t.rules, &t.me, build(true)).unwrap()).unwrap();
+        o.machines = vec![host.clone(), m.clone()];
+        assert!(next(&o, build(true)).unwrap_err().to_string().contains("0.5"), "the host does not know of this");
+        host.resources.version = VERSION.into();
+        m.resources.remote.on = false;
+        o.machines = vec![host.clone(), m.clone()];
+        assert!(next(&o, build(true)).is_err(), "not allowed there");
+        m.resources.remote.on = true;
+        o.machines = vec![host.clone(), m.clone()];
+        let one = next(&o, build(true)).unwrap();
         o.settings = vec![one.clone()];
         assert!(waiting(&o, &t.rules)[&t.me].error.is_empty());
-        let two = next(&o, &t.rules, &t.me, Set { test: Some(true), ..Default::default() }).unwrap();
-        assert_eq!(two.set, Set { test: Some(true), ..build(true) });
-        assert!(two.seq > one.open::<Settings>().unwrap().seq);
+        let two = next(&o, tests()).unwrap();
+        assert_eq!(open(&two).set, Set { test: Some(true), ..build(true) });
+        assert!(open(&two).seq > open(&one).seq);
+        // The host shows the first one as if it were the last. It is not signed again.
+        let three = next(&o, tests()).unwrap();
+        assert!(open(&three).set == tests() && open(&three).seq > open(&two).seq);
         // Arrived, by the machine's own word and not that of the host.
-        let key = SecretKey::generate();
-        let heard = |by: &SecretKey| Signed::new(by, &Heard { group: t.rules.group.clone(), seq: 1, set: one.hash::<Settings>() }).unwrap();
-        o.heard = vec![heard(&key)];
+        let heard = Heard { group: t.rules.group.clone(), seq: 1, set: one.hash::<Settings>(), version: String::new() };
+        o.heard = vec![Signed::new(&SecretKey::generate(), &heard).unwrap()];
         assert_eq!(waiting(&o, &t.rules).len(), 1);
         // Turned down there: it is shown, and not sent again with the next change.
-        m.resources.remote = RemoteView { on: true, seen: one.hash::<Settings>(), error: "no".into() };
-        o.machines = vec![m];
+        o.settings = vec![three.clone()];
+        m.resources.remote = RemoteView { on: true, seen: three.hash::<Settings>(), error: "no".into() };
+        o.machines = vec![host, m];
         assert_eq!(waiting(&o, &t.rules)[&t.me].error, "no");
-        assert_eq!(next(&o, &t.rules, &t.me, Set { test: Some(true), ..Default::default() }).unwrap().set.build, None);
+        assert_eq!(open(&next(&o, build(true)).unwrap()).set, build(true));
     }
 }

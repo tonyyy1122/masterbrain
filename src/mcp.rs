@@ -211,7 +211,8 @@ async fn tool(home: &Home, name: &str, args: &Value) -> Result<String> {
             .map(|_| t!("測試完會留著虛擬機不關", "the VM will be left on after the test")),
         "fetch_outputs" => {
             let v = ask(home, &Ask::Fetch { id: need("id")?, to: String::new() }).await?;
-            Ok(format!("{} files in {}", v["files"], v["folder"].as_str().context("no folder")?))
+            let warn = if v["by_host"] == true { format!("\n{}", crate::daemon::only_the_host()) } else { String::new() };
+            Ok(format!("{} files in {}{warn}", v["files"], v["folder"].as_str().context("no folder")?))
         }
         n => bail!("unknown tool {n}"),
     }
