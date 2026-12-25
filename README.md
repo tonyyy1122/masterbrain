@@ -1,39 +1,39 @@
 # masterbrain
 
-**笔电内存不够，其他电脑却闲着。**
+**Your laptop is out of memory. Your other computers aren't.**
 
-[English](README.en.md) · [安装](docs/install.zh.md) · [安全](docs/security.zh.md) · [参与开发](CONTRIBUTING.md#中文)
+[中文](README.zh.md) · [Install](docs/install.en.md) · [Security](docs/security.en.md) · [Contributing](CONTRIBUTING.md)
 
 [![build](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/tonyyy1122/masterbrain/actions/workflows/build.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-跟 Claude 说一句“用 masterbrain 编译”，编译就会在你自己的另一台电脑上跑：开着、装了需要的工具、内存和处理器也够的那一台。在干净的 VMware 虚拟机里测试也一样。笔电就留给编辑器和 AI 对话。
+Tell Claude “build this with masterbrain”, and the build runs on another computer you own: one that is on, has the right tools, and has enough free memory and CPU. The same goes for tests in a clean VMware machine. Your laptop stays free for the editor and the AI session.
 
-![你和 Claude 在笔电上把工作交给主机，主机是一台一直开着的电脑。主机挑一台有空的电脑去编译或测试，结果再回到笔电。](docs/how-it-works.zh.svg)
+![You and Claude on the laptop send a job to the host, a computer that stays on. The host picks a computer with room, which builds or tests, and the results come back to the laptop.](docs/how-it-works.en.svg)
 
-> **这是试用版（0.4）。** 现在还没有做好的下载档，要先[从源码编译](#开始使用)。自动测试在 Windows、Mac 和 Linux 上跑过，但还没有人在真的几台电脑和 VMware 上完整用过，请先拿不重要的项目试。
+> **Trial version (0.4).** There is no ready-made download yet, so for now you [build it from source](#get-started). The automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware. Try it on something unimportant first.
 
-## 怎么运作
+## How it works
 
-1. **每台电脑装同一个程式。** 一直开着的那台当**主机**，其他电脑用一次性的配对码加入。不用注册账号，也不用改路由器，家里和办公室可以连在一起。
-2. **决定每台可以做什么。** 在那台电脑上自己勾选，默认全部关着。
-3. **加入项目。** 会认出 .NET 项目，写好 `masterbrain.toml` 给你看过。
-4. **跟 Claude 说，或用页面、命令行。** 主机会挑一台有空的。都没空就排队，并写出每台不能接的原因。
-5. **核准完整的命令。** 第一次跑之前要核准，内容一改就要重新核准。
-6. **拿到结果。** 进度、错误和做好的文件都会回到笔电。编译和测试都通过后，由你按下合并。
+1. **Install one program on each computer.** One that stays on is the *host*. The others join it with a one-time code. No account and no router settings, at home, at the office, or both.
+2. **Choose what each computer may do.** You tick it on that computer. Everything starts off.
+3. **Add a project.** .NET projects are recognised, and a `masterbrain.toml` is proposed for you to look over.
+4. **Ask Claude, or use the page or the command line.** The host picks a computer with room. If none has room, the job waits, and you see why for each computer.
+5. **Approve the exact commands** the first time they run, and again whenever they change.
+6. **Get the results.** Progress, errors and finished files come back to your laptop. Once builds and tests pass, merging is one press, and it is yours to make.
 
-## 它做什么
+## What it does
 
-- **按内存派工：** 每台电脑默认最多用到总内存和处理器的 70%，把系统、其他程式和开着的虚拟机都算进去。
-- **懂 .NET：** `dotnet` 和旧版 .NET Framework 用的 MSBuild 都可以。只能在 Windows 编译的项目不会派给 Mac。
-- **在干净的虚拟机里测试：** 还原 VMware 快照、放进文件、执行、截图、关机。只动你标记为“测试用”的虚拟机。
-- **任务互不干扰：** 每个任务一个 git 分支，几件事可以同时做。合并时有冲突就停下来。
-- **也能在别的电脑上写代码：** 让另一台电脑上的 Claude Code 改代码，改完接着编译和测试。
-- **只带手机也能设定主机：** 在主机用 Authenticator 扫码，回家再把笔电加进来。
+- **Goes by memory.** A computer is filled up to 70% of its memory and CPU unless you change it, counting the system, your other programs and running VMs.
+- **Knows .NET.** Both `dotnet` and the MSBuild that older .NET Framework projects need. A project that only builds on Windows is never sent to a Mac.
+- **Tests in a clean VM.** Revert a VMware VM to its snapshot, copy the build in, run it, take a picture, turn it off. Only VMs you marked for testing are touched.
+- **Keeps tasks apart.** Each has its own git branch, so several can go on at once. On a conflict, merging stops.
+- **Can write code elsewhere too.** A Claude Code session on another computer can make the change, which is then built and tested.
+- **Can be set up with only a phone.** Scan a code at the host with an authenticator app, and add your laptop later from home.
 
-## 开始使用
+## Get started
 
-需要 [Rust](https://rustup.rs) 1.91 以上，和系统的 C 编译器（Windows 是 Visual Studio 的 C++ 生成工具）：
+With [Rust](https://rustup.rs) 1.91 or newer, and the C compiler for your system (on Windows, the Visual Studio C++ build tools):
 
 ```
 git clone https://github.com/tonyyy1122/masterbrain
@@ -41,11 +41,11 @@ cd masterbrain
 cargo build --release
 ```
 
-做好的程式是 `target/release/masterbrain`（Windows 是 `masterbrain.exe`）。打开它，浏览器就会出现 masterbrain 的页面。每种系统编译一次，再复制到同一种系统的其他电脑。
+The finished program is `target/release/masterbrain` (`masterbrain.exe` on Windows). Open it and its page appears in your browser. Build it once for each kind of system you have, and copy it to the others of that kind.
 
-接着照[安装说明](docs/install.zh.md)做：设定主机、加入电脑、加入项目、接上 Claude 桌面版或 Claude Code。里面也有 ChatGPT 桌面版和 Codex 的接法。
+From there, follow the [installation guide](docs/install.en.md): set up the host, add computers, add a project, connect Claude Desktop or Claude Code. It also covers ChatGPT desktop and Codex.
 
-一个任务就是 `masterbrain.toml` 里的几行：
+A task is a few lines of `masterbrain.toml`:
 
 ```toml
 project = "winforms-demo"
@@ -60,42 +60,42 @@ steps = [
 ]
 ```
 
-[示例项目](examples/framework-winforms)里还有 VMware 测试的写法。
+The [example project](examples/framework-winforms) also has a VMware test.
 
-## 适合你吗？
+## Is it for you?
 
-**应该适合：** 你用笔电工作，还有别的电脑闲着，编译或虚拟机已经没办法和 AI 对话同时开。它最熟的是 Windows 和 .NET。
+**Probably**, if you work on a laptop, have other computers standing idle, and your builds or VMs no longer fit next to your AI session. Windows and .NET are what it knows best.
 
-**可能不适合：**
+**Probably not**, if:
 
-- **你只有一台 Linux 要用：** 直接用 SSH 更简单。
-- **你想把一次编译拆给很多台：** masterbrain 是把整件工作交给一台电脑。
-- **你需要 GPU：** 它只看内存和处理器。
+- **you have one Linux machine to run things on.** Plain SSH is simpler.
+- **you want one build spread over many computers.** masterbrain sends each job to a single computer as a whole.
+- **you need a GPU.** It looks at memory and CPU only.
 
-## 试用前要知道
+## What to know before you try it
 
-- **还没有经过日常使用的考验：** VMware 和 Claude Code 开发的测试，用的是代替它们的假程式。真的 `dotnet` 和 MSBuild 编译，自动测试里有跑。
-- **其他语言要自己写设置：** `masterbrain.toml` 可以填任何编译命令，但只有 .NET 会自动认出来，也只有 .NET 在测试里真的编译过。
-- **虚拟机测试：** 虚拟机里要是 Windows。
-- **没有签名：** 第一次打开时，Windows 和 macOS 会警告。
-- **按一次更新全部电脑：** 已经做好并测试过，要等第一个公开版本才能开始用。
-- **Linux：** 有自动编译和测试，但安装说明只写了 Windows 和 Mac。
+- **Not proven in daily use.** The VMware and Claude Code session tests use stand-ins for those programs. Builds with real `dotnet` and real MSBuild do run in the automatic tests.
+- **Other languages are up to you.** `masterbrain.toml` takes any build command, but only .NET is recognised by itself and built for real in the tests.
+- **VM tests need Windows inside the VM.**
+- **Not signed.** Windows and macOS warn when you first open it.
+- **Updating every computer with one press** is built and tested, but starts working only with the first public version.
+- **Linux** is built and tested automatically, but the installation guide covers only Windows and Mac.
 
-## 安全
+## Security
 
-会在你其他电脑上跑东西的程式，本来就该多看两眼。重点是：
+A program that runs things on your other computers deserves some suspicion. In short:
 
-- **只有配对过的电脑进得来：** 每台有自己的钥匙。全程加密，经过中转点也一样。
-- **没核准过的不会跑：** 核准有签名，每台电脑动手前自己检查，不只听主机说。
-- **给 AI 的工具不能核准、配对或合并：** 也没有一个能在你的电脑上执行任意命令。
-- **机密留在原地：** `.env`、金钥、凭证和数据库备份默认不传。
+- **Only paired computers get in,** each with its own key. Traffic is encrypted from end to end, also when it passes through a relay.
+- **Nothing runs that you have not approved.** Approvals are signed, and each computer checks them itself instead of trusting the host.
+- **The tools given to the AI cannot approve, pair or merge,** and none of them runs arbitrary commands on your computers.
+- **Secrets stay home.** `.env` files, keys, certificates and database backups are not sent unless you say so.
 
-还没有经过外部安全审查。挡不住的事也写出来了，正式使用前请先看[安全说明](docs/security.zh.md)。
+There has been no independent audit. What it does not stop is written down too: please read [security](docs/security.en.md) before you rely on it.
 
-## 帮助和回馈
+## Help and feedback
 
-在真的电脑上试过了吗？不管成功还是卡住，都是最有用的消息，请[开一个 issue](https://github.com/tonyyy1122/masterbrain/issues/new/choose)。想改程式，看[参与开发](CONTRIBUTING.md#中文)。发现安全问题，请先看[这里](SECURITY.md#中文)。
+Tried it on real computers? That is the most useful thing you can tell us, whether it worked or not: [open an issue](https://github.com/tonyyy1122/masterbrain/issues/new/choose). To change something, see [contributing](CONTRIBUTING.md). For a security problem, see [this first](SECURITY.md).
 
-## 授权
+## Licence
 
 [Apache License 2.0](LICENSE)
