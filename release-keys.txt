@@ -1,3 +1,5 @@
 # The public halves of the two keys that new versions of masterbrain are signed
 # with: the main one, then the spare one. One on each line. They are not secret.
 # While there are none here, masterbrain cannot update itself.
+6367ab57c5e7879f52b8074119dd8c2507281b6316abd020a4ed538364375902
+b1dd716eb8a1c6de08209c52db494c11d6c63f8feb1f24eb7e95b7076ec651c1
