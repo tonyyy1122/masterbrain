@@ -177,10 +177,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel, ubuntu-latest, macos-15]
+        os: [windows-latest, macos-15-intel, ubuntu-latest, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    # The Apple chip runners are often all taken.
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
+    # The Apple chip runners are often all taken, so two kinds are asked for.
+    continue-on-error: ${{ matrix.os == 'macos-15' || matrix.os == 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
