@@ -1869,7 +1869,7 @@ async fn builds_a_real_framework_project() {
     host.grant(|g| g.build = true).await;
     host.ask(Ask::Recheck).await.unwrap();
     if !host.view().await.machines[0].resources.tools.contains_key("msbuild")
-        && crate::sys::Sampler::new().read(&Default::default(), std::path::Path::new("C:\\")).tools.get("msbuild").is_none()
+        && crate::sys::Sampler::new().read(&Default::default(), &Home("C:\\".into())).tools.get("msbuild").is_none()
     {
         assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "this runner should have it");
         eprintln!("skipped: no MSBuild here");
