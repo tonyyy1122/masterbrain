@@ -33,7 +33,8 @@ fn counts(path: &str, device: &str) -> bool {
         return true;
     }
     if cfg!(target_os = "macos") {
-        return path == "/" || path.starts_with("/Volumes/");
+        // Parts of the system that a Mac loads as disks of their own.
+        return path == "/" || (path.starts_with("/Volumes/") && !path.contains("Cryptex"));
     }
     path == "/" || (device.starts_with("/dev/") && !["/boot", "/efi", "/snap", "/var/", "/etc/", "/usr/"].iter().any(|p| path.starts_with(p)))
 }
@@ -104,6 +105,9 @@ pub fn survey(home: &Home, config: &Config) -> (Vec<Disk>, u64) {
     let (home_at, work_at) = (at(&home.0), if ready(config, &work) { at(&work) } else { None });
     if let Some(d) = home_at.and_then(|i| disks.get_mut(i)) {
         d.home = true;
+        // The usual folder works wherever it is. A Mac calls its first disk read-only,
+        // because the system on it is.
+        d.no.clear();
     }
     let free = match work_at.and_then(|i| disks.get_mut(i)) {
         Some(d) => {
