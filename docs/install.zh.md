@@ -10,13 +10,13 @@
 
 **Windows**
 
-1. 把 `masterbrain.exe` 放到這台電腦，點兩下。
+1. 從[下載頁](https://github.com/tonyyy1122/masterbrain/releases/latest)拿 `masterbrain.exe`，放到這台電腦，點兩下。
 2. 試用版沒有簽名，Windows 可能顯示藍色警告。確認檔案是你自己拿來的，再按**其他資訊**和**仍要執行**。
 3. 瀏覽器會打開 masterbrain 的頁面。
 
 **Mac**
 
-1. 解開 `masterbrain-mac.zip`，把 masterbrain 拖進**應用程式**，再從那裡打開。
+1. 從[下載頁](https://github.com/tonyyy1122/masterbrain/releases/latest)拿 `masterbrain-mac.zip`，解開後把 masterbrain 拖進**應用程式**，再從那裡打開。
 2. 試用版沒有向 Apple 登記，第一次會被擋下。到**系統設定**的**隱私權與安全性**，在下方按**強制打開**。
 3. 瀏覽器會打開 masterbrain 的頁面。
 

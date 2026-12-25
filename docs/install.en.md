@@ -8,9 +8,9 @@
 
 ## 1. Install it on every computer
 
-**Windows.** Copy `masterbrain.exe` over and double-click it. The trial version is not signed, so Windows may show a warning; if the file is one you fetched yourself, press **More info**, then **Run anyway**. A page opens in your browser.
+**Windows.** Get `masterbrain.exe` from the [download page](https://github.com/tonyyy1122/masterbrain/releases/latest), copy it over and double-click it. The trial version is not signed, so Windows may show a warning; if the file is one you fetched yourself, press **More info**, then **Run anyway**. A page opens in your browser.
 
-**Mac.** Unpack `masterbrain-mac.zip`, move masterbrain to **Applications** and open it there. The trial version is not registered with Apple, so the first time it is blocked: in **System Settings**, **Privacy & Security**, press **Open Anyway**.
+**Mac.** Get `masterbrain-mac.zip` from the [download page](https://github.com/tonyyy1122/masterbrain/releases/latest), unpack it, move masterbrain to **Applications** and open it there. The trial version is not registered with Apple, so the first time it is blocked: in **System Settings**, **Privacy & Security**, press **Open Anyway**.
 
 Open the program again whenever you want the page back.
 
