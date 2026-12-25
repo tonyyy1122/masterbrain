@@ -32,7 +32,7 @@ struct Kit {
 const KITS: &[Kit] = &[
     Kit { name: "dotnet", title: ".NET SDK", terms: "https://dotnet.microsoft.com/platform/free", windows_only: false, asks: false },
     Kit { name: "node", title: "Node.js", terms: "https://github.com/nodejs/node/blob/main/LICENSE", windows_only: false, asks: false },
-    Kit { name: "claude", title: "Claude Code", terms: "https://www.anthropic.com/legal/consumer-terms", windows_only: false, asks: false },
+    Kit { name: "claude", title: "Claude Code", terms: "https://code.claude.com/docs/en/legal-and-compliance", windows_only: false, asks: false },
     Kit { name: "msbuild", title: "Visual Studio Build Tools", terms: "https://visualstudio.microsoft.com/license-terms/", windows_only: true, asks: true },
 ];
 

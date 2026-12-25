@@ -40,6 +40,11 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: cargo test --locked over_the_public_relays -- --ignored
+      # From their makers' pages, so it can fail without anything being wrong here.
+      - name: Get missing tools
+        continue-on-error: true
+        timeout-minutes: 10
+        run: cargo test --locked gets_real_tools -- --ignored --nocapture
       # A VM without a disk, and a user of this machine in place of one inside a VM.
       # No Windows is installed in a VM here, so the way in is tried on this machine.
       - name: Hyper-V (Windows)
