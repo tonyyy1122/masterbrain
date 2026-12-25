@@ -698,7 +698,10 @@ pub mod tests {
             }
             let mut l = lines.clone();
             l.swap(1, 4);
-            let _ = read_code(&l.join("\n")).map(|_| panic!("swapped lines")).map_err(|e| assert!(e.to_string().contains("2, 5"), "{e}"));
+            // Each of the two passes its own check once in 8192 times, so one of them
+            // may go unnamed. The code is refused all the same.
+            let e = read_code(&l.join("\n")).expect_err("swapped lines").to_string();
+            assert!(["line 2, 5 is", "line 2 is", "line 5 is"].iter().any(|t| e.contains(t)), "{e}");
             let mut l = lines.clone();
             l[3].pop();
             assert!(read_code(&l.join("\n")).unwrap_err().to_string().starts_with("line 4 has 15"));
