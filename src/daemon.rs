@@ -77,6 +77,10 @@ pub enum Ask {
         grants: Grants,
     },
     Recheck,
+    /// Which disk new work goes on, by its path in the list of disks.
+    WorkDisk {
+        path: String,
+    },
     Snapshots {
         vmx: String,
     },
@@ -92,6 +96,10 @@ pub enum Ask {
         name: String,
     },
     // Projects and tasks.
+    /// The folders in a folder of this machine, for the page to choose one from.
+    Folders {
+        path: String,
+    },
     ProjectLook {
         path: String,
     },
@@ -126,7 +134,7 @@ pub enum Ask {
     Merge {
         work: String,
     },
-    // What an owner device decides. It is signed here, with this machine's key.
+    // What a control computer decides. It is signed here, with this machine's key.
     PairOpen,
     PairClose,
     PairPending,
@@ -185,7 +193,7 @@ struct Live {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
-/// A pairing code that this owner device made. Its secret is not known to the host.
+/// A pairing code that this control computer made. Its secret is not known to the host.
 struct OpenCode {
     code: Code,
     until: u64,
@@ -524,7 +532,7 @@ impl Daemon {
         let (link, key) = (self.link().await?, self.key()?);
         for _ in 0..5 {
             let rules = self.trust.catch_up(&link).await?;
-            ensure!(rules.owner(&key.public().to_string()), t!("只有管理裝置能決定更新", "only an owner device may decide about updates"));
+            ensure!(rules.owner(&key.public().to_string()), t!("只有指揮電腦能決定更新", "only a control computer may decide about updates"));
             let known = link.call(&Request::Wanted).await;
             if known.as_ref().is_err_and(|e| e.to_string().contains("unknown variant")) {
                 bail!(t!("主機還是舊版，要先在主機上手動裝一次新版", "the host is on an old version; install the new one there by hand first"));
@@ -539,7 +547,7 @@ impl Daemon {
                 _ => bail!("unexpected reply"),
             }
         }
-        bail!(t!("別的管理裝置正在改，請再試一次", "another owner device is making changes; try again"))
+        bail!(t!("別的指揮電腦正在改，請再試一次", "another control computer is making changes; try again"))
     }
 
     /// Signs a change and hands it to the host, on top of the latest rules.
@@ -559,7 +567,7 @@ impl Daemon {
                 _ => bail!("unexpected reply"),
             }
         }
-        bail!(t!("別的管理裝置正在改，請再試一次", "another owner device is making changes; try again"))
+        bail!(t!("別的指揮電腦正在改，請再試一次", "another control computer is making changes; try again"))
     }
 
     /// Tasks that have been asked for. The host lists them, but which are approved
@@ -893,7 +901,7 @@ impl Daemon {
 
     pub async fn ask(self: &Arc<Self>, ask: Ask) -> Result<Value> {
         // Looking does not hold a new version up. Everything else is let finish.
-        let looking = matches!(ask, Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Host { request: Request::Overview });
+        let looking = matches!(ask, Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Folders { .. } | Ask::Host { request: Request::Overview });
         self.doing.fetch_add(usize::from(!looking), Ordering::Relaxed);
         let _doing = (!looking).then(|| Doing(&self.doing));
         match ask {
@@ -1006,7 +1014,12 @@ impl Daemon {
                 claude::open(&path.to_string_lossy());
                 Ok(json!({ "path": path }))
             }
-            Ask::ConnectClaudeCode => Ok(json!({ "said": claude::add_to_claude_code(&self.home)? })),
+            Ask::ConnectClaudeCode => {
+                let home = self.home.clone();
+                let said = tokio::task::spawn_blocking(move || claude::add_to_claude_code(&home)).await??;
+                Box::pin(self.ask(Ask::Recheck)).await?;
+                Ok(json!({ "said": said }))
+            }
             Ask::Quit => {
                 let me = self.clone();
                 tokio::spawn(async move {
@@ -1035,6 +1048,15 @@ impl Daemon {
                     tokio::task::spawn_blocking(move || w.check()).await??;
                 }
                 Ok(json!({}))
+            }
+            Ask::WorkDisk { path } => {
+                let (home, me) = (self.home.clone(), self.me()?);
+                tokio::task::spawn_blocking(move || crate::disks::choose(&home, &path, &me)).await??;
+                Box::pin(self.ask(Ask::Recheck)).await
+            }
+            Ask::Folders { path } => {
+                let home = self.home.clone();
+                Ok(serde_json::to_value(tokio::task::spawn_blocking(move || crate::disks::folders(&home, &path)).await??)?)
             }
             Ask::Snapshots { vmx } => {
                 let v = vmware::find(&self.home.load()?).context(t!("找不到 VMware 的 vmrun", "VMware's vmrun was not found"))?;
@@ -1266,6 +1288,9 @@ impl Daemon {
             out["reachable"] = json!(net::reachable(&l.ep));
         }
         out["check"] = serde_json::to_value(l.worker.latest())?;
+        let (disks, claude) = l.worker.own();
+        out["disks"] = json!(disks);
+        out["claude"] = json!(claude);
         if let Some(trouble) = net::relay_trouble(&l.ep) {
             out["trouble"] = json!(trouble);
         }

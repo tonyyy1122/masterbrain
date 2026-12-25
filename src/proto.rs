@@ -346,6 +346,17 @@ pub struct VmwareInfo {
     pub problem: String,
 }
 
+/// One disk, without its name, which people choose for themselves.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiskInfo {
+    pub path: String,
+    pub total_mb: u64,
+    pub free_mb: u64,
+    /// Jobs run on this one.
+    pub work: bool,
+}
+
 /// What a machine reports about itself.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Resources {
@@ -357,7 +368,10 @@ pub struct Resources {
     pub cpus: u32,
     /// Average over about half a minute, 0 to 1.
     pub cpu_busy: f32,
+    /// Where the work goes.
     pub disk_free_mb: u64,
+    #[serde(default)]
+    pub disks: Vec<DiskInfo>,
     pub tools: BTreeMap<String, String>,
     #[serde(default)]
     pub vmware: Option<VmwareInfo>,
@@ -385,7 +399,7 @@ pub struct UpdateView {
     pub error: String,
 }
 
-/// What an owner device has decided about versions. Each takes the place of the
+/// What a control computer has decided about versions. Each takes the place of the
 /// one before. It is not one of the rules, because machines on 0.3 and earlier
 /// could not read those any more.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,7 +485,7 @@ pub struct Outcome {
     pub deleted: Vec<String>,
 }
 
-/// The latest rule that a machine knows, as signed by it. Until an owner device
+/// The latest rule that a machine knows, as signed by it. Until a control computer
 /// has seen this, an old rule may still count there.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Heard {
@@ -619,7 +633,7 @@ pub struct PairRequest {
     pub commit: String,
 }
 
-/// A machine that wants to join, as the host passes it on to the owner device
+/// A machine that wants to join, as the host passes it on to the control computer
 /// that made the code.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingPair {
@@ -772,7 +786,7 @@ pub enum Request {
     },
     /// Which version to be on.
     Wanted,
-    // Only owner devices.
+    // Only control computers.
     Change {
         rule: Signed,
     },

@@ -1,9 +1,9 @@
 //! Getting every machine onto a new version, after one yes.
 //!
-//! An owner device looks at the download page and shows what is new. When the
+//! A control computer looks at the download page and shows what is new. When the
 //! person agrees, it signs a note that names the version (`Wanted`), and the host
 //! passes that on. Each machine then checks two signatures for itself: that an
-//! owner device wants this version, and that the publisher made it. Only then
+//! control computer wants this version, and that the publisher made it. Only then
 //! does it fetch the file, straight from the download page. So neither the host,
 //! nor the download page, nor the publisher's key is enough alone.
 //!
@@ -65,7 +65,7 @@ struct Kept {
 pub struct Decided {
     pub note: Option<Signed>,
     group: String,
-    /// The highest number from each owner device. Those of one that has been taken
+    /// The highest number from each control computer. Those of one that has been taken
     /// off the list no longer count, so that it cannot hold anything up.
     seqs: BTreeMap<String, u64>,
 }
@@ -86,7 +86,7 @@ impl Decided {
     /// Takes this one in place of the one before, if it is newer.
     pub fn take(&mut self, note: Signed, rules: &Rules) -> Result<Wanted> {
         ensure!(note.body.len() <= MAX_LIST * 2, "too much at once");
-        ensure!(rules.owner(&note.by), t!("只有管理裝置能決定更新", "only an owner device may decide about updates"));
+        ensure!(rules.owner(&note.by), t!("只有指揮電腦能決定更新", "only a control computer may decide about updates"));
         let w: Wanted = note.open()?;
         ensure!(w.group == rules.group, "that decision is for another group of machines");
         ensure!(w.at <= now() + CLOCK_SLACK, t!("決定更新的時間在未來，這台電腦的時間可能不對", "that decision is from the future; the clock of this machine may be wrong"));

@@ -2,12 +2,13 @@
 
 use crate::blobs::Store;
 use crate::config::{Config, Home};
+use crate::disks::Disk;
 use crate::net::Link;
 use crate::project::{self, Project};
 use crate::proto::*;
 use crate::redact::{Redactor, summary};
 use crate::runner::{self, End, Gauge};
-use crate::sys::Sampler;
+use crate::sys::{ClaudeCode, Sampler};
 use crate::trust::Trust;
 use crate::update::Updates;
 use crate::vmware::{self, Survey};
@@ -55,6 +56,7 @@ pub struct Worker {
     sampler: Mutex<Sampler>,
     survey: Mutex<(Option<Instant>, Survey)>,
     latest: Mutex<Resources>,
+    own: Mutex<(Vec<Disk>, Option<ClaudeCode>)>,
     /// Why jobs were not done, by job.
     #[cfg(test)]
     refused: Mutex<HashMap<String, String>>,
@@ -83,6 +85,7 @@ impl Worker {
             sampler: Mutex::new(Sampler::new()),
             survey: Default::default(),
             latest: Default::default(),
+            own: Default::default(),
             #[cfg(test)]
             refused: Default::default(),
         }))
@@ -95,6 +98,11 @@ impl Worker {
 
     pub fn vm_paths(&self) -> Vec<(String, String)> {
         self.survey.lock().unwrap().1.paths.clone()
+    }
+
+    /// This machine's disks with their names, and its Claude Code. Not passed on.
+    pub fn own(&self) -> (Vec<Disk>, Option<ClaudeCode>) {
+        self.own.lock().unwrap().clone()
     }
 
     pub fn busy(&self) -> usize {
@@ -117,7 +125,12 @@ impl Worker {
 
     pub fn check(&self) -> Result<Resources> {
         let config = self.home.load()?;
-        let mut r = self.sampler.lock().unwrap().read(&config, &self.home.work_dir(&config));
+        let mut r = {
+            let mut s = self.sampler.lock().unwrap();
+            let r = s.read(&config, &self.home);
+            *self.own.lock().unwrap() = (s.disks.clone(), s.claude.lock().unwrap().clone());
+            r
+        };
         let mut s = self.survey.lock().unwrap();
         // Starting vmrun takes a moment, so not on every round.
         if s.0.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
@@ -131,9 +144,8 @@ impl Worker {
     }
 
     pub async fn run(self: Arc<Self>) {
-        let config = self.home.load().unwrap_or_default();
         // Whatever an earlier run left behind belongs to jobs that are over.
-        let _ = std::fs::remove_dir_all(self.home.work_dir(&config).join("jobs"));
+        crate::disks::clean(&self.home);
         let _ = self.store.prune(Duration::from_secs(14 * 24 * 3600));
         let mut last_ok = Instant::now();
         loop {
@@ -287,7 +299,7 @@ impl Worker {
     ) -> Result<Finish> {
         // The host decides who gets what. That the work is wanted at all, it has to
         // prove: with an order signed by a machine that may send work, for a task
-        // that an owner device has approved, on the files that the order names.
+        // that a control computer has approved, on the files that the order names.
         let rules = self.trust.catch_up(&self.link).await?;
         let order = rules.check_order(&a.order, Some(now()))?;
         let item = rules.check_step(&order, a.index)?;
@@ -311,6 +323,10 @@ impl Worker {
         let files = rules.files_for(&a.order, &order, a.index, files, &results)?;
         let a = &Checked { id: a.id.clone(), task: item.task.clone(), vm: a.vm.clone(), instruction: order.instruction.clone() };
 
+        ensure!(
+            crate::disks::ready(config, &self.home.work_dir(config)),
+            t!("放工作的硬碟不見了：{}", "the disk for work is gone: {}", config.work_dir)
+        );
         std::fs::create_dir_all(dir)?;
         let mut tries = 0;
         while let Err(e) =

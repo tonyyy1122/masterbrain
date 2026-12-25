@@ -230,7 +230,7 @@ async fn a_removed_machine_is_cut_off_at_once() {
     assert!(pc.call(Request::Overview).await.is_err());
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(pc.call(Request::Overview).await.is_err());
-    // The host itself always stays, and so does the last owner device.
+    // The host itself always stays, and so does the last control computer.
     let me = host.id_of("host").await;
     assert!(host.ask(Ask::RemoveDevice { id: me.clone() }).await.is_err());
     assert!(host.ask(Ask::Device { id: me, owner: false, submit: true }).await.is_err());
@@ -243,7 +243,7 @@ async fn only_owner_devices_may_let_others_in_or_approve() {
     let plain = Node::member(&lan(), &host, "plain", false).await;
     for req in [Request::Approvals, Request::StopAll, Request::Resume, Request::Audit { last: 1 }] {
         let e = plain.d.live_link().await.call(&req).await.unwrap_err().to_string();
-        assert!(e.contains("owner") || e.contains("管理裝置"), "{e}");
+        assert!(e.contains("owner") || e.contains("指揮電腦"), "{e}");
     }
     let me = plain.id_of("plain").await;
     for ask in [
@@ -437,6 +437,42 @@ async fn a_task_runs_only_where_it_was_approved_to() {
     panic!("it was not turned down");
 }
 
+/// Work moves to another disk while a job runs: that one ends where it began.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn work_can_move_to_another_disk_without_losing_any() {
+    let host = Node::host(&lan()).await;
+    host.grant(|g| g.build = true).await;
+    let dir = host.project(&build("mkdir -p out; pwd > out/where; echo began; sleep 3; cat in.txt >> out/where"));
+    let first = id(&host.run(dir.to_str().unwrap()).await);
+    host.approve_all().await;
+    host.wait(&first, "running", |_, j| j[0].last_line == "began").await;
+    let other = host.dir.path().join("other disk");
+    std::fs::create_dir(&other).unwrap();
+    let to = |d: &std::path::Path| host.d.home.update(|c| Ok(c.work_dir = d.to_string_lossy().into_owned())).unwrap();
+    to(&other);
+    let second = id(&host.run(dir.to_str().unwrap()).await);
+    let mut said = vec![];
+    for work in [first, second] {
+        host.wait(&work, "success", |_, j| j[0].state == State::Succeeded).await;
+        let out = host.ask(Ask::Fetch { id: work, to: String::new() }).await.unwrap();
+        said.push(std::fs::read_to_string(PathBuf::from(out["folder"].as_str().unwrap()).join("out/where")).unwrap());
+    }
+    assert!(said.iter().all(|s| s.ends_with("hello\n")), "{said:?}");
+    assert!(!said[0].contains("other disk") && said[1].contains("other disk"), "{said:?}");
+    // Both cleaned up after themselves.
+    for d in [&other, &host.d.home.path("work")] {
+        assert_eq!(std::fs::read_dir(d.join("jobs")).unwrap().count(), 0);
+    }
+    // Unplugged: nothing is sent there, and the page says why.
+    to(&host.dir.path().join("unplugged"));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let work = id(&host.run(dir.to_str().unwrap()).await);
+    host.wait(&work, "a reason", |_, j| j[0].why.iter().any(|w| w.contains("硬碟不見") || w.contains("disk for work is gone"))).await;
+    to(&other);
+    host.wait(&work, "success", |_, j| j[0].state == State::Succeeded).await;
+}
+
 /// Small things that could leave a person stuck.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -603,7 +639,7 @@ async fn a_new_computer_finds_the_others_by_itself() {
     assert_eq!(state["adding"], Value::Null);
     assert!(n.ask(Ask::State).await.unwrap()["near"].is_null());
 
-    // An owner device that is not the host can do the same.
+    // A control computer that is not the host can do the same.
     let laptop = Node::member(&at, &host, "laptop", true).await;
     laptop.ask(Ask::PairOpen).await.unwrap();
     let m = Node::new(&at);
@@ -875,7 +911,7 @@ async fn one_yes_brings_every_machine_to_the_new_version_in_turn() {
     laptop.ask(Ask::UpdateLook).await.unwrap();
     let u = laptop.ask(Ask::State).await.unwrap()["updates"].clone();
     assert_eq!((&u["offer"]["version"], &u["wanted"]), (&json!("9.0.0"), &Value::Null));
-    // Showing it changes nothing anywhere, and only an owner device may agree.
+    // Showing it changes nothing anywhere, and only a control computer may agree.
     nothing_comes(&pc, &p, "nobody has agreed").await;
     assert!(pc.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.is_err() && host.ask(Ask::UpdateAll { version: "9.0.0".into() }).await.is_err());
     assert!(laptop.ask(Ask::UpdateAll { version: "9.0.1".into() }).await.is_err(), "another version than the one shown");
@@ -1232,7 +1268,7 @@ async fn the_first_laptop_comes_in_with_a_phone_from_home() {
     let right = fresh(&key).await;
     laptop.by_phone(&picture, &["000 000", &right]).await.unwrap();
 
-    // It is an owner device in every way: it lets the next one in with nobody at the host.
+    // It is a control computer in every way: it lets the next one in with nobody at the host.
     let me = laptop.devices().await.into_iter().find(|d| d.name == "laptop").unwrap();
     assert!(me.owner && me.submit);
     let pc = Node::member(&lan(), &laptop, "pc", false).await;

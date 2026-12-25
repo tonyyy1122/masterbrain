@@ -5,6 +5,7 @@ mod claude;
 mod config;
 mod daemon;
 mod develop;
+mod disks;
 mod dotnet;
 mod git;
 mod hub;
@@ -109,7 +110,7 @@ enum Command {
     Merge {
         id: String,
     },
-    /// Make a one-time code for a new machine and confirm it (owner device)
+    /// Make a one-time code for a new machine and confirm it (control computer)
     Pair,
     /// Join a host with a pairing code, or with its 8 lines of digits and a phone
     Join {
@@ -120,16 +121,16 @@ enum Command {
     },
     /// Show paired computers
     Devices,
-    /// Remove a computer by its name (owner device)
+    /// Remove a computer by its name (control computer)
     Remove {
         name: String,
     },
-    /// Look at tasks waiting for approval and decide (owner device)
+    /// Look at tasks waiting for approval and decide (control computer)
     Approve,
     /// Cancel everything and stop handing out work
     StopAll,
     Resume,
-    /// Look for a new version and bring every computer to it (owner device)
+    /// Look for a new version and bring every computer to it (control computer)
     Update,
     /// Open the page where a new version is signed. Only for whoever publishes
     /// masterbrain, so the usual page and the usual help do not mention it.
@@ -218,8 +219,8 @@ async fn run(command: Command) -> Result<()> {
                 println!(
                     "{}",
                     t!(
-                        "等你核准：在管理裝置的頁面上核准，或執行 masterbrain approve",
-                        "waiting for your approval: on the page of an owner device, or with masterbrain approve"
+                        "等你核准：在指揮電腦的頁面上核准，或執行 masterbrain approve",
+                        "waiting for your approval: on the page of a control computer, or with masterbrain approve"
                     )
                 );
             }
@@ -574,7 +575,7 @@ async fn pair(home: &Home) -> Result<()> {
         if p.is_object() {
             println!("{}", t!("{}（{}）想加入，核對碼 {}", "{} ({}) wants to join, check number {}", text(&p["name"]), text(&p["os"]), text(&p["check"])));
             let ok = yes(&t!("新電腦上顯示的是同一個數字嗎？", "Does the new machine show the same number?"))?;
-            let owner = ok && yes(&t!("也讓它當管理裝置（可以加電腦、核准任務）？", "Make it an owner device too (may add machines and approve tasks)?"))?;
+            let owner = ok && yes(&t!("也讓它當指揮電腦（可以加電腦、核准任務）？", "Make it a control computer too (may add machines and approve tasks)?"))?;
             daemon::call(home, &Ask::PairAnswer { id: text(&p["id"]), yes: ok, owner, check: text(&p["check"]) }).await?;
             return Ok(());
         }

@@ -86,15 +86,13 @@ function careful(label, sure, act) {
   return box;
 }
 
-/** The pairing code on show, if any. */
-let code = null;
 const shown = {};
 /** Redraws a part only when what it shows has changed, and never while someone is typing in it. */
 function part(id, data, draw) {
   const now = JSON.stringify([zh, data]);
   if (shown[id] === now) return;
   const box = $(id);
-  if (box.dataset.busy || (box.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== "checkbox")) return;
+  if (box.dataset.busy || (box.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !/checkbox|radio/.test(document.activeElement.type))) return;
   shown[id] = now;
   let kids;
   try {
@@ -109,6 +107,8 @@ function part(id, data, draw) {
 
 const list = (a) => a.join(zh ? "、" : ", ");
 const gb = (mb) => (mb / 1024).toFixed(1) + " GB";
+/** "C:" rather than "C:\\", as people say it. */
+const diskName = (path) => path.replace(/^([A-Z]:)\\$/i, "$1");
 const osName = (o) => ({ windows: "Windows", macos: "Mac", linux: "Linux" })[o] || o;
 function ago(s) {
   s = Math.max(0, Math.round(s));
@@ -131,72 +131,54 @@ const pick = (m, k) => (m[k] ? m[k][zh ? 0 : 1] : k);
 
 function meter(used, total, limit) {
   const pc = (x) => Math.min(100, (100 * x) / Math.max(1, total)) + "%";
-  const i = el("i"), b = el("b");
+  const i = el("i"), b = limit === undefined ? null : el("b");
   i.style.width = pc(used);
-  b.style.left = `calc(${pc(limit)} - 1px)`;
-  return el("div", { class: "bar", role: "img", "aria-label": `${Math.round((100 * used) / Math.max(1, total))}%` }, i, b);
+  if (b) b.style.left = `calc(${pc(limit)} - 1px)`;
+  return el("div", { class: "bar", role: "img", "aria-label": `${Math.round((100 * used) / Math.max(1, total))}%` }, i, b || "");
 }
 
 // ---- Parts ----
 
+/** Asks to join, with whatever says where: a code found nearby, or what was typed. */
+async function join(code) {
+  const byPhone = !/MB2-/i.test(code) && code.replace(/[\s-]/g, "").length > 15;
+  const r = await ask("join", { code, name: $("join-name").value, relay: $("join-relay").value });
+  return T(`已加入 ${r.host}。`, `Joined ${r.host}.`) + (byPhone ? "" : T("接著在下面選這台電腦可以做什麼。", " Next, choose below what this computer may do."));
+}
+
 function setup() {
-  if (S.role !== "new" || S.joining?.phone) return null;
+  if (S.role !== "new" || S.joining) return null;
   const name = el("input", { type: "text", value: S.name });
-  const name2 = el("input", { type: "text", value: S.name });
-  const code = el("textarea", { rows: 8, spellcheck: false, placeholder: T("MB2-...，或照片裡的 8 行數字", "MB2-..., or the 8 lines of digits from the picture") });
-  const relay = el("input", { type: "text", placeholder: "https://..." });
-  const wait = el("div");
+  const code = el("textarea", { rows: 2, class: "short", spellcheck: false, placeholder: "482 913 057" });
   return [
     el("h2", {}, T("這台電腦要當什麼？", "What is this computer for?")),
     el("div", { class: "two" },
       el("div", { class: "card" },
-        el("h3", {}, T("當主機", "Be the host")),
-        p(T("負責記錄和分配工作。選一台能一直開著的電腦，Windows 或 Mac 都可以，放家裡或辦公室都行。", "Keeps the list and hands out work. Choose a computer that can stay on; Windows or Mac, at home or at the office.")),
-        el("label", {}, T("電腦名稱", "Computer name"), name),
-        button(T("設為主機", "Make it the host"), () => ask("setup_host", { name: name.value, relay: "" }), "main")),
+        el("h3", {}, T("加入已經設定好的電腦", "Join your other computers")),
+        p(T("在指揮電腦或主機的頁面按「加一台電腦」，它就會出現在這裡。", "Press “Add a computer” on the page of a control computer or the host, and it shows up here.")),
+        el("div", { id: "near" }),
+        el("label", {}, T("這台電腦的名稱", "Name of this computer"), el("input", { type: "text", id: "join-name", value: S.name })),
+        el("details", {}, el("summary", {}, T("不在同一個網路，或這裡找不到它？", "On another network, or not found here?")),
+          el("label", {}, T("輸入那台電腦顯示的 9 位數", "Type the 9 digits that the other computer shows"), code),
+          dim(T("也可以貼上長的配對碼，或用手機設定主機時照片裡的 8 行數字。", "The long pairing code works too, and so do the 8 lines of digits from the picture if you set up the host with your phone.")),
+          el("details", {}, el("summary", { class: "dim small" }, T("主機用自己架的中繼站？", "Does the host use a relay of its own?")),
+            el("label", {}, T("中繼站位址", "Relay address"), el("input", { type: "text", id: "join-relay", placeholder: "https://..." }))),
+          button(T("加入", "Join"), () => join(code.value), "main"))),
       el("div", { class: "card" },
-        el("h3", {}, T("加入主機", "Join a host")),
-        p(T("在管理裝置（一開始就是主機）的頁面按「加一台電腦」，把配對碼貼到這裡。不同網路也可以。", "Press “Add a computer” on the page of an owner device (at first, the host) and paste the code here. It also works from another network.")),
-        p(T("用手機設定過主機的話，就貼上照片裡的 8 行數字。", "If you set up the host with your phone, paste the 8 lines of digits from the picture.")),
-        el("label", {}, T("電腦名稱", "Computer name"), name2),
-        el("label", {}, T("配對碼或主機的身分碼", "Pairing code, or the host’s code"), code),
-        el("details", {}, el("summary", { class: "dim small" }, T("主機用自己架的中繼站？", "Does the host use a relay of its own?")),
-          el("label", {}, T("中繼站位址（只有貼照片裡的數字時要填）", "Relay address (only needed with the digits from a picture)"), relay)),
-        button(T("加入", "Join"), async () => {
-          $("setup").dataset.busy = "1";
-          wait.replaceChildren(p(T("正在連主機…", "Reaching the host…")));
-          const byPhone = !/MB2-/i.test(code.value);
-          const joined = ask("join", { code: code.value, name: name2.value, relay: relay.value });
-          let over = false;
-          joined.catch(() => {}).then(() => (over = true));
-          (async () => {
-            let j;
-            while (!over && !(j = (await ask("state").catch(() => null))?.joining)) await new Promise((r) => setTimeout(r, 500));
-            if (over || !j) return;
-            if (j.phone) {
-              // From here on it is drawn from the state, so it is still there after a reload.
-              delete $("setup").dataset.busy;
-              return void refresh(true);
-            }
-            const same = button(T("數字一樣", "Same number"), async () => {
-              await ask("join_confirm", { yes: true });
-              wait.replaceChildren(el("div", { class: "number" }, j.check), p(T("好，等產生配對碼的那台電腦也按同意。", "Good. Now agree on the computer that made the code, too.")));
-            }, "main");
-            const differs = button(T("不一樣，停止", "Different, stop"), () => ask("join_confirm", { yes: false }), "danger");
-            wait.replaceChildren(p(T("核對碼", "Check number")), el("div", { class: "number" }, j.check),
-              p(T("看產生配對碼的那台電腦，顯示的要是同一個數字。兩邊都要按。", "Look at the computer that made the code. It has to show the same number. Confirm on both.")),
-              el("div", { class: "row" }, same, differs));
-          })();
-          try {
-            const r = await joined;
-            return T(`已加入 ${r.host}。`, `Joined ${r.host}.`) + (byPhone ? "" : T("接著在下面選這台電腦可以做什麼。", " Next, choose below what this computer may do."));
-          } finally {
-            delete $("setup").dataset.busy;
-            wait.replaceChildren();
-          }
-        }, "main"),
-        wait)),
+        el("h3", {}, T("第一台：設為主機", "The first one: make it the host")),
+        p(T("主機把工作分給有空的電腦，自己也可以工作。選一台能一直開著的電腦，Windows 或 Mac 都可以，放家裡或辦公室都行。", "The host hands work to whichever computer has room, and can do work itself. Choose one that can stay on; Windows or Mac, at home or at the office.")),
+        el("label", {}, T("這台電腦的名稱", "Name of this computer"), name),
+        button(T("設為主機", "Make it the host"), () => ask("setup_host", { name: name.value, relay: "" })))),
   ];
+}
+
+/** On a new computer: who around here is taking in a new one. */
+function near() {
+  const all = S.near || [];
+  if (!all.length) return el("div", { class: "found dim" }, el("span", { class: "dot" }), T("正在同一個網路裡找…", "Looking on this network…"));
+  return all.map((o) => el("div", { class: "found row" },
+    el("div", { class: "grow" }, el("b", {}, o.by), dim(o.by === o.host ? T("主機", "host") : T(`主機是 ${o.host}`, `its host is ${o.host}`))),
+    button(T("加入", "Join"), () => join(o.code), "main")));
 }
 
 /** A field for the six digits of an authenticator. */
@@ -207,10 +189,23 @@ function digitsField(label, act) {
   return [el("label", {}, T("手機上的 6 位數", "The 6 digits on your phone"), el("div", { class: "row" }, i, go))];
 }
 
-/** On the laptop, once the host has answered: it wants the digits on the phone. */
+/** On the new computer, from the press on "Join" until it is in. */
 function joining() {
-  const j = S.joining?.phone;
-  if (!j) return null;
+  if (!S.joining) return null;
+  const j = S.joining.phone;
+  if (!j) {
+    const { check, by, confirmed } = S.joining;
+    const there = by || T("另一台電腦", "the other computer");
+    const stop = (label) => button(label, () => ask("join_confirm", { yes: false }), check ? "danger" : "");
+    if (!check) return el("div", { class: "card ask" }, p(by ? T(`正在連 ${by}…`, `Reaching ${by}…`) : T("正在連線…", "Connecting…")), stop(T("取消", "Cancel")));
+    return el("div", { class: "card ask" },
+      el("h3", {}, confirmed ? T(`好，現在到 ${there} 選這個數字`, `Good. Now pick this number on ${there}`) : T(`${there} 上有這個數字嗎？`, `Does ${there} show this number?`)),
+      el("div", { class: "number" }, check),
+      confirmed
+        ? p(T("那邊選好，這台就加入了。", "Once it is picked there, this computer is in."))
+        : [p(T(`看 ${there} 的 masterbrain 頁面，那邊會列出數字。`, `Look at the masterbrain page on ${there}. The numbers are listed there.`)),
+          el("div", { class: "row" }, button(T("有，一樣", "Yes, it is there"), () => ask("join_confirm", { yes: true }), "main"), stop(T("沒有，停止", "No, stop")))]);
+  }
   const off = Math.round(Math.abs(j.ahead) / 60);
   return el("div", { class: "card ask" },
     el("h3", {}, T(`連上主機 ${j.host} 了`, `Connected to the host ${j.host}`)),
@@ -226,14 +221,14 @@ function joining() {
       button(T("不加入了", "Stop"), () => ask("phone_digits", { digits: "" }))]);
 }
 
-/** On a new owner device: the one thing left to do. */
+/** On a new control computer: the one thing left to do. */
 function last() {
   const host = S.devices?.find((d) => d.id === S.host_id);
   if (!host?.owner || S.is_host || localStorage.getItem("host-may-decide") === host.id) return null;
   return el("div", { class: "card ask" },
     el("h3", {}, T("還有一步：讓主機不能核准", "One more step: take approving from the host")),
-    p(T("主機整天開著，不常有人看著。現在它還能核准任何任務，也能加管理裝置。拿掉之後，就算它被入侵，也不能叫其他電腦執行你沒核准過的東西。", "The host is on all day with nobody watching. For now it may still approve any task and add owner devices. Without that, someone who breaks into it cannot make your computers run anything you have not approved.")),
-    p(T("代價是：之後這台電腦若遺失，又沒有別的管理裝置，主機也幫不上忙，要全部重新設定。", "The price: if this computer is then lost and there is no other owner device, the host cannot help, and everything has to be set up again.")),
+    p(T("主機整天開著，不常有人看著。現在它還能核准任何任務，也能加指揮電腦。拿掉之後，就算它被入侵，也不能叫其他電腦執行你沒核准過的東西。", "The host is on all day with nobody watching. For now it may still approve any task and add control computers. Without that, someone who breaks into it cannot make your computers run anything you have not approved.")),
+    p(T("代價是：之後這台電腦若遺失，又沒有別的指揮電腦，主機也幫不上忙，要全部重新設定。", "The price: if this computer is then lost and there is no other control computer, the host cannot help, and everything has to be set up again.")),
     el("div", { class: "row" },
       button(T("讓主機不能核准", "Take approving from the host"), () => ask("device", { id: host.id, owner: false, submit: false }), "main"),
       button(T("先不要", "Not now"), () => { localStorage.setItem("host-may-decide", host.id); shown.last = ""; })));
@@ -306,7 +301,7 @@ function phone() {
           button(T("再看一次身分碼", "Show the code again"), async () => { wizard = await ask("phone_code"); }),
           careful(T("重新來過", "Start over"), T("新的確認之後，舊的照片和 Authenticator 裡的那一筆就失效。", "Once the new one is confirmed, the old picture and the entry in the authenticator stop working."), async () => { wizard = await ask("phone_start"); }),
           careful(T("關掉入口", "Close it"), T("照片會失效。", "The picture stops working."), () => ask("phone_close")))]
-      : [p(T("筆電不在身邊時用這個：現在用手機掃碼、拍照，回家再用手機上的 6 位數把筆電加成管理裝置。不用另外裝 App，有 Authenticator 就行。", "For when the laptop is not here: scan and take a picture with your phone now, and at home use the 6 digits on the phone to make the laptop an owner device. All it needs is an authenticator app.")),
+      : [p(T("筆電不在身邊時用這個：現在用手機掃碼、拍照，回家再用手機上的 6 位數把筆電加成指揮電腦。不用另外裝 App，有 Authenticator 就行。", "For when the laptop is not here: scan and take a picture with your phone now, and at home use the 6 digits on the phone to make the laptop a control computer. All it needs is an authenticator app.")),
         said && dim(said), start(past ? T("重新開一次", "Open it again") : T("開始", "Start"), S.devices.length === 1 ? "main" : "")]);
 }
 
@@ -324,17 +319,45 @@ function notice() {
 }
 
 function pending() {
-  if (S.pending?.length) code = null; // it has been used
-  return (S.pending || []).map((d) =>
-    el("div", { class: "card ask" },
+  return (S.pending || []).map((d) => {
+    const role = (value, checked, title, why) => el("label", { class: "check top" }, el("input", { type: "radio", name: "role-" + d.id, value, checked }), el("span", {}, el("b", {}, title), dim(why)));
+    const box = el("div", { class: "card ask" },
       el("h3", {}, T(`${d.name}（${osName(d.os)}）想加入`, `${d.name} (${osName(d.os)}) wants to join`)),
-      el("div", { class: "number" }, d.check),
-      p(T("新電腦上顯示的是同一個數字才按同意。不是你自己在加電腦，就按拒絕。", "Agree only if the new computer shows the same number. If you are not adding a computer yourself, refuse.")),
-      el("div", { class: "row" },
-        button(T("數字一樣，讓它工作", "Same number, let it work"), () => ask("pair_answer", { id: d.id, yes: true, owner: false }), "main"),
-        button(T("同意，並當管理裝置", "Agree, as an owner device"), () => ask("pair_answer", { id: d.id, yes: true, owner: true })),
-        button(T("拒絕", "Refuse"), () => ask("pair_answer", { id: d.id, yes: false, owner: false }), "danger")),
-      dim(T("管理裝置可以加電腦、移除電腦、派工作和核准任務，適合你隨身的筆電。其他電腦一開始只執行工作。", "An owner device may add and remove computers, send work and approve tasks; it suits the laptop you carry. Other computers only do work at first."))));
+      p(T("1. 它要當什麼？之後可以改。", "1. What is it for? You can change this later.")),
+      role("work", true, T("工作電腦", "Work computer"), T("幫忙編譯和測試。", "Builds and tests for you.")),
+      role("control", false, T("指揮電腦", "Control computer"), T("你坐在前面用的那台，例如隨身的筆電。能下指令、按同意、加減電腦。", "The one you sit at, such as the laptop you carry. It gives orders, agrees to things, and adds and removes computers.")),
+      p(T(`2. 按下 ${d.name} 現在顯示的數字，它就加入。`, `2. Press the number that ${d.name} shows now, and it is in.`)),
+      el("div", { class: "row" }, d.choices.map((n) => button(n, () => ask("pair_answer", { id: d.id, yes: true, owner: box.querySelector("input:checked").value === "control", check: n }), "pick"))),
+      el("div", { class: "row acts" }, button(T("都不是，或不是我在加電腦", "None of these, or I am not adding a computer"), () => ask("pair_answer", { id: d.id, yes: false, owner: false }), "danger")));
+    return box;
+  });
+}
+
+/** On a control computer: taking in a new one. */
+function adding() {
+  const a = S.adding;
+  if (!S.devices || S.pending?.length) return null;
+  const start = (kind) => button(T("加一台電腦", "Add a computer"), () => ask("pair_open"), kind);
+  if (!a) {
+    if (S.devices.length > 1) return null;
+    return el("div", { class: "card ask" }, el("h3", {}, T("接著，加上你的其他電腦", "Next, add your other computers")),
+      p(T("在這裡按「加一台電腦」，再到另一台電腦打開 masterbrain。", "Press “Add a computer” here, then open masterbrain on the other one.")), start("main"));
+  }
+  const left = Math.max(1, Math.ceil((a.expires - Date.now() / 1000) / 60));
+  return el("div", { class: "card ask" },
+    el("h3", {}, T("等新電腦加入…", "Waiting for the new computer…")),
+    p(T("在新電腦上打開 masterbrain：", "Open masterbrain on the new computer:")),
+    el("ul", {},
+      el("li", {}, el("b", {}, T("同一個網路：", "On the same network: ")), T(`它會自己找到「${S.name}」，按旁邊的「加入」。`, `it finds “${S.name}” by itself. Press Join next to it.`)),
+      el("li", {}, el("b", {}, T("不同的網路：", "On another network: ")),
+        a.number ? T("在那邊輸入這個數字", "type this number there") : a.wait ? T("數字準備中…", "getting a number ready…") : T("中繼站關掉了，所以連不到", "not possible, because relays are off"),
+        a.number && el("div", { class: "number" }, a.number),
+        a.number && S.relay && dim(T(`也要在那邊填中繼站位址：${S.relay}`, `Also type the relay address there: ${S.relay}`)))),
+    p(T("連上之後，兩邊會顯示數字給你核對。", "Once it is connected, both show a number for you to compare.")),
+    el("details", {}, el("summary", { class: "dim small" }, T("新電腦還是 0.4 版？用長的配對碼", "Is the new computer still on 0.4? Use the long pairing code")),
+      el("pre", { class: "code" }, a.code),
+      button(T("複製", "Copy"), () => navigator.clipboard.writeText(a.code).then(() => T("已複製", "Copied")))),
+    el("div", { class: "row acts" }, dim(T(`還有 ${left} 分鐘，只能加一台`, `${left} min left, for one computer`)), el("span", { class: "grow" }), button(T("取消", "Cancel"), () => ask("pair_close"))));
 }
 
 function taskText(t) {
@@ -524,6 +547,7 @@ function machines() {
         el("div", { class: "small" }, T(`還能派 ${gb(m.available_mb)}`, `${gb(m.available_mb)} left to hand out`), m.jobs_mb ? T(`，工作預留 ${gb(m.jobs_mb)}`, `, ${gb(m.jobs_mb)} reserved by jobs`) : ""),
         el("div", { class: "small" }, T(`處理器：${Math.round(r.cpu_busy * 100)}%（${r.cpus} 核心），上限 ${g.cpu_percent}%`, `Processor: ${Math.round(r.cpu_busy * 100)}% of ${r.cpus} cores, limit ${g.cpu_percent}%`)),
         meter(r.cpu_busy, 1, g.cpu_percent / 100),
+        r.disks?.length > 0 && el("div", { class: "small" }, T("硬碟：", "Disks: ") + list(r.disks.map((d) => T(`${diskName(d.path)} 剩 ${gb(d.free_mb)}`, `${diskName(d.path)} ${gb(d.free_mb)} free`) + (d.work && r.disks.length > 1 ? T("（放工作）", " (for work)") : "")))),
         dim(can.length ? T("可以做：", "May do: ") + list(can) : T("還沒允許它做任何工作", "Not allowed to do any work yet")),
         (r.vms || []).filter((v) => v.running || v.test).map(vmLine));
     })),
@@ -556,16 +580,91 @@ function vmForm(file) {
   return box;
 }
 
+/** A command to paste into a terminal. */
+function command(text) {
+  return el("div", { class: "row" }, el("code", { class: "code grow" }, text), button(T("複製", "Copy"), () => navigator.clipboard.writeText(text).then(() => T("已複製", "Copied"))));
+}
+
+/** What is still missing before Claude Code can write code on this computer. */
+function claudeHere(os) {
+  const c = S.claude, win = os === "windows";
+  const again = T("好了之後，按上面的「重新檢查」。", "Then press “Check again” above.");
+  if (!c && S.check.tools.claude) return dim(T("正在看它的 Claude Code…", "Looking at its Claude Code…"));
+  if (!c) {
+    return el("details", { class: "small" }, el("summary", {}, T("怎麼讓它找到 Claude Code？", "How do I get Claude Code found?")),
+      p(T("在這台裝了 Claude 桌面版的話，打開它的 Code 分頁用一次，讓它下載好。", "If Claude Desktop is on this computer, open its Code tab once so that it downloads what it needs.")),
+      p(win ? T("或打開 PowerShell，貼上這一行：", "Or open PowerShell and paste this line:") : T("或打開終端機，貼上這一行：", "Or open a terminal and paste this line:")),
+      command(win ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash"), p(again));
+  }
+  const said = [dim(c.desktop ? T(`找到 Claude 桌面版帶的 Claude Code，${c.version}`, `Found the Claude Code that comes with Claude Desktop, ${c.version}`) : T(`找到 Claude Code，${c.version}`, `Found Claude Code, ${c.version}`))];
+  if (c.problem) said.push(el("div", { class: "amber small" }, c.problem));
+  if (c.signed_in === false) {
+    const plain = !/\s/.test(c.path);
+    const run = !c.desktop ? "claude" : plain ? c.path : win ? `& "${c.path}"` : `"${c.path}"`;
+    said.push(el("div", { class: "amber small" }, T("它在這台還沒登入，所以寫不了程式碼。打開 PowerShell 或終端機，貼上這一行，再照畫面登入：", "It is not signed in on this computer, so it cannot write code. Open PowerShell or a terminal, paste this line and follow what it says:")), command(`${run} auth login`), dim(again));
+  }
+  return said;
+}
+
+/** Every disk of this computer, and which one the work goes on. */
+function disks() {
+  const all = S.disks || [];
+  if (!all.length) return null;
+  const several = all.filter((d) => !d.no).length > 1;
+  return el("div", { class: "card" },
+    el("h3", {}, T("硬碟", "Disks")),
+    dim(several ? T("選一顆放工作。編譯和測試時的檔案會放在那裡，做完就刪掉。", "Choose the one for work. The files of builds and tests go there, and are deleted afterwards.") : T("編譯和測試時的檔案會放在這裡，做完就刪掉。", "The files of builds and tests go here, and are deleted afterwards.")),
+    !all.some((d) => d.work) && el("div", { class: "red" }, T(`放工作的硬碟不見了（${S.work_dir}），所以這台不接工作。接回來，或選另一顆。`, `The disk for work is gone (${S.work_dir}), so this computer takes no work. Connect it again, or choose another.`)),
+    all.map((d) => {
+      const i = el("input", { type: "radio", name: "work-disk", checked: d.work, disabled: !!d.no || !several && d.work });
+      i.addEventListener("change", async () => {
+        try {
+          await ask("work_disk", { path: d.path });
+          say(T(`新的工作會放在 ${diskName(d.path)}。正在跑的會在原來那顆做完。`, `New work goes on ${diskName(d.path)}. What is running now finishes where it is.`));
+        } catch (e) { say(e.message, true); }
+        refresh(true);
+      });
+      return el("label", { class: "check top disk" }, i, el("div", { class: "grow" },
+        el("div", { class: "row" }, el("b", {}, diskName(d.path)), d.label && d.label !== d.path && el("span", {}, d.label), d.work && el("span", { class: "badge blue" }, T("工作放這裡", "Work goes here")), el("span", { class: "grow" }),
+          el("span", { class: "small" + (d.free_mb < 10240 ? " amber" : "") }, T(`剩 ${gb(d.free_mb)}，共 ${gb(d.total_mb)}`, `${gb(d.free_mb)} free of ${gb(d.total_mb)}`))),
+        meter(d.total_mb - d.free_mb, d.total_mb),
+        d.no ? dim(T("不能放工作：", "Not for work: ") + d.no) : d.removable && dim(T("這顆可以拔掉。拔掉的時候，這台就不接工作。", "This one can be unplugged. While it is, this computer takes no work."))));
+    }));
+}
+
+/** Giving orders from Claude, and what to say to it. */
+function ai() {
+  const project = Object.keys(S.projects)[0];
+  const say2 = [
+    T("用 masterbrain 看我每台電腦現在忙不忙", "Use masterbrain to see how busy my computers are"),
+    project && T(`用 masterbrain 編譯 ${project}`, `Build ${project} with masterbrain`),
+    project && T(`用 masterbrain 開一個任務，讓別台電腦修好 ${project} 的登入錯誤`, `Start a masterbrain task that has another computer fix the login error in ${project}`),
+  ].filter(Boolean);
+  return el("div", { class: "card" },
+    el("h3", {}, T("用 Claude 下指令", "Give orders from Claude")),
+    p(T("接上之後，在 Claude 裡用講的就好。它會把編譯和測試送到有空的電腦，做完告訴你結果。在你平常跟 Claude 說話的那台接就行，通常是指揮電腦。", "Once connected, just tell Claude. It sends builds and tests to a computer with room and tells you how they went. Connect it where you talk to Claude, usually the control computer.")),
+    el("div", { class: "two" },
+      el("div", {}, el("b", {}, T("Claude 桌面版", "Claude Desktop")), dim(T("在聊天視窗裡說。", "Say it in the chat window.")),
+        button(T("接上 Claude 桌面版", "Connect Claude Desktop"), () => ask("connect_claude_desktop").then((r) => T(`Claude 桌面版會問你要不要安裝，按「安裝」。沒有跳出來的話，把這個檔案拖進 Claude 的視窗：${r.path}`, `Claude Desktop will ask whether to install it; press Install. If nothing opens, drag this file into Claude’s window: ${r.path}`)))),
+      el("div", {}, el("b", {}, "Claude Code"), " ", S.claude?.connected && el("span", { class: "green small" }, T("✓ 已接上", "✓ Connected")), dim(T("在指令視窗打 claude 之後說，桌面版的 Code 分頁也是用這個。", "Say it after typing claude in a terminal. The Code tab of Claude Desktop uses this one too.")),
+        button(S.claude?.connected ? T("再接一次", "Connect it again") : T("接上 Claude Code", "Connect Claude Code"), () => ask("connect_claude_code").then(() => T("已接上。重新打開 Claude Code 就能用。", "Connected. Open Claude Code again to use it."))))),
+    p(T("接好後，這樣跟它說：", "Then tell it, for example:")),
+    say2.map(command),
+    !project && dim(T("要編譯或測試，先在下面加入專案。", "To build or test, add a project below first.")),
+    dim(T("第一次跑某個任務時，指揮電腦的頁面會先給你看完整的命令，等你核准才開始。", "The first time a task runs, the page of a control computer shows you the whole commands and waits for your approval.")));
+}
+
 function here() {
   if (S.role === "new" || !S.check) return null;
   const c = S.check, g = structuredClone(S.grants), v = c.vmware;
+  if (!c.total_mb) return [el("h2", {}, T("這台電腦", "This computer")), dim(T("正在檢查…", "Having a look…"))];
   const tools = Object.keys(c.tools || {});
   const line = (ok, text) => el("li", {}, el("span", { class: ok ? "green" : "amber" }, ok ? "✓ " : "– "), text);
   const save = () => ask("grants", { grants: g });
   const box = (k, text, why) => {
     const i = el("input", { type: "checkbox", checked: g[k], disabled: !!why && !g[k] });
     i.addEventListener("change", async () => { g[k] = i.checked; try { await save(); } catch (e) { say(e.message, true); } refresh(true); });
-    return el("label", { class: "check" }, i, text, why && dim(why));
+    return el("label", { class: "check top" }, i, el("span", {}, text, why && dim(why)));
   };
   const num = (k) => {
     const i = el("input", { type: "number", min: 10, max: 95, value: g[k] });
@@ -583,19 +682,18 @@ function here() {
           line(true, `${c.os_version || osName(c.os)}, ${c.arch}`),
           line(c.total_mb >= 8000, T(`記憶體 ${gb(c.total_mb)}，現在剩 ${gb(c.free_mb)}`, `${gb(c.total_mb)} memory, ${gb(c.free_mb)} free now`)),
           line(true, T(`處理器 ${c.cpus} 核心`, `${c.cpus} processor cores`)),
-          line(c.disk_free_mb > 10240, T(`硬碟剩 ${gb(c.disk_free_mb)}`, `${gb(c.disk_free_mb)} of disk space left`)),
           line(tools.length > 0, T("編譯工具：", "Build tools: ") + (list(tools) || T("沒找到", "none found"))),
           c.os === "windows" && !tools.includes("msbuild") && line(false, T("沒找到 MSBuild。舊版 .NET Framework 專案需要 Visual Studio 或 Build Tools。", "MSBuild was not found. Old .NET Framework projects need Visual Studio or its Build Tools.")),
-          !v && line(false, T("沒找到 VMware", "VMware was not found")),
           v && line(v.ready, `${v.product} ${v.version}` + (v.ready ? T(`，找到 ${c.vms.length} 個虛擬機`, `, ${c.vms.length} VMs found`) : "")),
           v && !v.ready && el("li", { class: "red" }, T("VMware 說：", "VMware says: ") + v.problem))),
       el("div", { class: "card" },
         el("h3", {}, T("它可以做什麼", "What it may do")),
         dim(T("沒勾的都不會派給它。", "Whatever is not ticked is never sent to it.")),
-        S.host_id && dim(T("這台是管理裝置。在這裡跑的編譯和測試，程式裡若有壞東西，就能拿到你的核准權。能讓別台跑，就別勾。", "This is an owner device. A bad program in a build or test that runs here could approve things as you. Leave these off if another computer can do it.")),
+        S.host_id && dim(T("這台是指揮電腦。在這裡跑的編譯和測試，程式裡若有壞東西，就能拿到你的核准權。能讓別台跑，就別勾。", "This is a control computer. A bad program in a build or test that runs here could approve things as you. Leave these off if another computer can do it.")),
         box("build", T("編譯", "Builds")), box("test", T("測試", "Tests")),
-        box("vmtest", T("在 VMware 裡測試", "Tests in VMware"), !v ? T("沒有 VMware", "no VMware") : !tests.length ? T("先在下面標記測試虛擬機", "mark a test VM below first") : ""),
-        box("develop", T("開 Claude Code 改程式碼", "Claude Code sessions that edit code"), tools.includes("claude") ? "" : T("沒有裝 Claude Code", "Claude Code is not installed")),
+        box("vmtest", T("在 VMware 虛擬機裡測試", "Tests in a VMware VM"), !v ? T("這台沒有 VMware。目前還不支援 Hyper-V。", "There is no VMware here. Hyper-V is not supported yet.") : !tests.length ? T("先在下面標記測試虛擬機", "mark a test VM below first") : ""),
+        box("develop", T("用這台的 Claude Code 改程式碼", "Editing code with the Claude Code on this computer"), tools.includes("claude") ? "" : T("這台沒找到 Claude Code", "Claude Code was not found here")),
+        claudeHere(c.os),
         el("div", { class: "row" }, T("總記憶體最多用到", "Total memory in use, at most"), num("memory_percent"), "%"),
         el("div", { class: "row" }, T("處理器最多用到", "Processor in use, at most"), num("cpu_percent"), "%"),
         dim(T("包含系統、其他程式和開著的虛擬機。會超過的工作就排隊或換一台。", "Counts the system, other programs and VMs that are on. A job that would pass it waits or goes elsewhere.")))),
@@ -604,11 +702,8 @@ function here() {
       tests.map((t) => el("div", { class: "vm" }, el("div", { class: "row" }, el("b", {}, t.name), dim(T(`測試用，快照：${t.snapshot}`, `for testing, snapshot: ${t.snapshot}`)), careful(T("取消標記", "Unmark"), "", () => ask("vm_remove", { name: t.name }))))),
       (S.vm_files || []).filter(([, f]) => !marked.has(f)).map(vmForm),
       !(S.vm_files || []).length && dim(T("沒有找到虛擬機。", "No virtual machines were found."))),
-    el("div", { class: "card" },
-      el("h3", {}, T("接上 AI", "Connect your AI")),
-      el("div", { class: "row" },
-        button(T("接上 Claude 桌面版", "Connect Claude Desktop"), () => ask("connect_claude_desktop").then((r) => T(`Claude 桌面版會問你要不要安裝，按「安裝」。沒有跳出來的話，把這個檔案拖進 Claude 的視窗：${r.path}`, `Claude Desktop will ask whether to install it; press Install. If nothing opens, drag this file into Claude’s window: ${r.path}`)), "main"),
-        button(T("接上 Claude Code", "Connect Claude Code"), () => ask("connect_claude_code").then(() => T("已接上。重新打開 Claude Code 就能用。", "Connected. Open Claude Code again to use it."))))),
+    disks(),
+    ai(),
     el("div", { class: "card" },
       el("h3", {}, T("其他", "Other")),
       (() => {
@@ -629,7 +724,7 @@ function projects() {
   if (S.role === "new") return null;
   const path = el("input", { type: "text", placeholder: T("例如 D:\\code\\erp", "for example D:\\code\\erp") });
   const box = el("div");
-  const add = button(T("看看這個資料夾", "Look at this folder"), async () => {
+  const look = async () => {
     const r = await ask("project_look", { path: path.value });
     const text = el("textarea", { value: r.text, rows: 18, spellcheck: false });
     $("projects").dataset.busy = "1";
@@ -646,43 +741,52 @@ function projects() {
         close();
         return T(`已加入 ${v.project}`, `Added ${v.project}`);
       }, "main"), no));
-  });
+  };
+  // Goes through the folders of this computer, one level at a time.
+  const browse = async (at) => {
+    const v = await ask("folders", { path: at });
+    const close = el("button", { type: "button" }, T("關閉", "Close"));
+    close.addEventListener("click", () => box.replaceChildren());
+    box.replaceChildren(el("div", { class: "browse" },
+      el("div", { class: "row" }, el("b", { class: "grow code" }, v.path || T("選一個地方開始", "Choose where to start")),
+        v.path && button(T("上一層", "Up"), () => browse(v.up || "")), close),
+      el("div", { class: "folders" },
+        v.folders.map((f) => button([f.name, f.project && el("span", { class: "badge green" }, T("專案", "project"))].filter(Boolean), () => browse(f.path), "folder")),
+        !v.folders.length && dim(T("裡面沒有其他資料夾。", "There are no folders in it."))),
+      v.more && dim(T("只列出前 500 個。找不到的話，把路徑貼在上面。", "Only the first 500 are listed. If yours is missing, paste its path above.")),
+      v.path && el("div", { class: "row acts" }, button(T("就用這個資料夾", "Use this folder"), () => { path.value = v.path; return look(); }, "main"), v.project && dim(T("看起來是一個專案", "It looks like a project")))));
+  };
   return [
     el("h2", {}, T("這台電腦上的專案", "Projects on this computer")),
+    p(T("專案就是放程式碼的資料夾。加入之後，才能從這台把它送到別的電腦編譯和測試，也才能在 Claude 裡用名字叫它。沒有程式碼的電腦不用加。", "A project is a folder with your code. Once it is added, this computer can send it to the others to be built and tested, and Claude knows it by its name. A computer without code needs none.")),
     ...Object.entries(S.projects).map(([name, dir]) => el("div", { class: "card row" }, el("b", {}, name), dim(dir), el("span", { class: "grow" }),
       button(T("編譯和測試", "Build and test"), () => ask("run", { target: name }).then(sent)),
       careful(T("移除", "Remove"), T("只從清單移除，不會刪檔案。", "Only takes it off the list; no files are deleted."), () => ask("project_remove", { name })))),
-    el("div", { class: "card" }, el("label", {}, T("加入專案：貼上資料夾的完整路徑", "Add a project: paste the folder’s full path"), path), add, box),
+    el("div", { class: "card" }, el("h3", {}, T("加入專案", "Add a project")),
+      el("div", { class: "row" }, button(T("選資料夾…", "Choose a folder…"), () => browse(""), "main"), dim(T("或貼上完整路徑：", "or paste its full path:")), el("div", { class: "grow" }, path), button(T("看看這個資料夾", "Look at this folder"), look)), box),
   ];
 }
 
 function devices() {
   if (!S.devices) return null;
-  const left = code ? code.expires - Date.now() / 1000 : 0;
-  if (left <= 0) code = null;
   return [
-    el("h2", {}, T("配對過的裝置", "Paired devices")),
+    el("h2", {}, T("配對過的電腦", "Paired computers")),
     ...S.devices.map((d) => {
       const isHost = d.id === S.host_id;
       const others = S.devices.some((o) => o.owner && o.id !== d.id);
       const set = (owner, submit) => ask("device", { id: d.id, owner, submit });
       return el("div", { class: "card" }, el("div", { class: "row" },
-        el("b", {}, d.name), dim(`${osName(d.os)} · ${d.id.slice(0, 10)}`), d.owner && el("span", { class: "badge blue" }, T("管理裝置", "Owner")), isHost && el("span", { class: "badge" }, T("主機", "Host")),
-        !d.owner && dim(d.submit ? T("能派工作", "may send work") : d.work ? T("只執行工作", "only works") : T("只傳話", "only passes things on")), el("span", { class: "grow" }),
+        el("b", {}, d.name), dim(`${osName(d.os)} · ${d.id.slice(0, 10)}`), d.owner && el("span", { class: "badge blue" }, T("指揮電腦", "Control computer")), isHost && el("span", { class: "badge" }, T("主機", "Host")),
+        !d.owner && dim(!d.work ? T("只傳話，不做工作", "only passes things on") : d.submit ? T("工作電腦，也能送出工作", "work computer, may send work too") : T("工作電腦", "work computer")), el("span", { class: "grow" }),
         d.owner
-          ? others && careful(isHost ? T("讓主機不能核准", "Take approving from the host") : T("改為一般電腦", "Make it a plain computer"),
-              isHost ? T("之後主機只傳話和分配，自己不執行工作、也不派工作。其他管理裝置全部遺失的話，要重新設定。", "The host then only passes things on: it does no work and sends none. If all other owner devices are lost, you have to set up again.") : T("它就不能再核准。", "It can no longer approve."), () => set(false, false))
-          : careful(T("設為管理裝置", "Make it an owner device"), T("它就能核准任何任務。", "It can then approve anything."), () => set(true, true)),
-        !d.owner && !isHost && button(d.submit ? T("改為只執行工作", "Let it only do work") : T("讓它也能派工作", "Let it send work too"), () => set(false, !d.submit)),
+          ? others && careful(isHost ? T("讓主機不能核准", "Take approving from the host") : T("改為工作電腦", "Make it a work computer"),
+              isHost ? T("之後主機只傳話和分配，自己不做工作、也不送出工作。其他指揮電腦全部遺失的話，要重新設定。", "The host then only passes things on: it does no work and sends none. If all other control computers are lost, you have to set up again.") : T("它就不能再核准。", "It can no longer approve."), () => set(false, false))
+          : careful(T("設為指揮電腦", "Make it a control computer"), T("它就能核准任何任務。", "It can then approve anything."), () => set(true, true)),
+        !d.owner && !isHost && button(d.submit ? T("不讓它送出工作", "Stop it sending work") : T("讓它也能送出工作", "Let it send work too"), () => set(false, !d.submit)),
         !isHost && (!d.owner || others) && careful(T("移除", "Remove"), T("會馬上斷線，它上面的工作會中斷。", "It is cut off at once and its jobs are interrupted."), () => ask("remove_device", { id: d.id }))),
         isHost && d.owner && others && dim(T("主機整天開著，不常有人看著。拿掉它的核准權，就算它被入侵，也不能叫其他電腦執行沒核准過的東西。", "The host is on all day with nobody watching. Without the right to approve, it cannot make the others run anything new even if someone breaks into it.")));
     }),
-    el("div", { class: "card" },
-      button(T("加一台電腦", "Add a computer"), async () => { code = await ask("pair_open"); }, "main"),
-      code && el("div", {},
-        p(T("在新電腦打開 masterbrain，選「加入主機」，貼上這串配對碼。10 分鐘內有效，只能用一次。請在這一頁等它出現。", "Open masterbrain on the new computer, choose “Join a host” and paste this code. It works once, for 10 minutes. Wait for it on this page.")),
-        el("pre", { class: "code" }, code.code),
-        button(T("複製", "Copy"), () => navigator.clipboard.writeText(code.code).then(() => T("已複製", "Copied"))))),
+    S.devices.length > 1 && !S.adding && el("div", { class: "card" }, button(T("加一台電腦", "Add a computer"), async () => { await ask("pair_open"); scrollTo({ top: 0, behavior: "smooth" }); }, "main")),
   ];
 }
 
@@ -823,7 +927,7 @@ function updateSetting() {
   const i = el("input", { type: "checkbox", checked: u.on });
   i.addEventListener("change", async () => { try { await ask("settings", { updates: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
   return [
-    el("label", { class: "check" }, i, T("我在管理裝置上同意新版後，讓這台自動換", "Change to a new version here once I agree to it on an owner device")),
+    el("label", { class: "check" }, i, T("我在指揮電腦上同意新版後，讓這台自動換", "Change to a new version here once I agree to it on a control computer")),
     S.devices && el("div", { class: "row" }, dim(T(`版本 ${S.version}`, `Version ${S.version}`) + (u.looked ? T(`，${ago(Date.now() / 1000 - u.looked)}前查過`, `, looked ${ago(Date.now() / 1000 - u.looked)} ago`) : "")), button(T("現在查有沒有新版", "Look for a new version now"), async () => {
       await ask("update_look");
       localStorage.removeItem("not-now");
@@ -851,20 +955,26 @@ function draw() {
   }
   part("updates", [S.updates?.offer, S.updates?.wanted, S.updates?.mine, S.role, !!S.devices, later(), o?.machines.map((m) => [m.id, m.online, m.resources.version, m.resources.update])], updates);
   if (publishing) return;
-  part("setup", [S.role, S.name, !!S.joining?.phone], setup);
-  part("joining", S.joining?.phone, joining);
+  part("setup", [S.role, S.name, !!S.joining], setup);
+  if (!$("near")) delete shown.near;
+  else {
+    if (!$("near").firstChild) delete shown.near;
+    part("near", S.near, near);
+  }
+  part("joining", S.joining, joining);
   part("last", [S.devices?.find((d) => d.id === S.host_id)?.owner, S.is_host], last);
   part("phone", [S.phone, wizard, S.reachable, S.autostart, S.devices?.map((d) => [d.id, d.owner])], phone);
+  part("adding", [S.adding, S.devices?.length, S.pending?.length, S.relay, S.adding && Math.floor(tick / 6)], adding);
   part("pending", S.pending, pending);
   part("approvals", S.approvals, approvals);
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);
   const going = o?.jobs.some((j) => j.state === "running" || j.state === "kept");
   part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
-  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.jobs_mb]), Math.floor(tick / 12)], machines);
+  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb]), Math.floor(tick / 12)], machines);
   const c = S.check;
-  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.disk_free_mb >> 10, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
-  part("devices", [S.devices, S.host_id, code?.code], devices);
+  part("devices", [S.devices, S.host_id, !!S.adding], devices);
   // On its own, so that it does not redraw a question that is being answered.
   part("behind", S.behind, behind);
 }

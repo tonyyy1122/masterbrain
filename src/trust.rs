@@ -4,7 +4,7 @@
 //! controls it must not control the others through it. So there are three kinds
 //! of signed notes, and every machine checks them for itself:
 //!
-//! - A **rule** is written by an owner device: this machine joins, that task is
+//! - A **rule** is written by a control computer: this machine joins, that task is
 //!   approved. Each names the one before it, so the list can only grow at its
 //!   end, and a machine never goes back to an older one.
 //! - An **order** is written by the machine that sends work: these tasks, on
@@ -176,7 +176,7 @@ impl Rules {
     pub fn add(&mut self, s: &Signed) -> Result<Change> {
         let r: Rule = s.open()?;
         ensure!(r.seq == self.seq + 1 && r.prev == self.head, "this rule does not follow the last one");
-        ensure!(self.owner(&s.by), t!("只有管理裝置能改", "only an owner device may change this"));
+        ensure!(self.owner(&s.by), t!("只有指揮電腦能改", "only a control computer may change this"));
         let mut next = self.clone();
         match &r.change {
             Change::Start { .. } => bail!("a second start"),
@@ -195,7 +195,7 @@ impl Rules {
             }
             Change::Unapprove { key } => drop(next.approved.remove(key).context("no such approval")?),
         }
-        ensure!(next.members.values().any(|m| m.owner), t!("至少要留一台管理裝置", "at least one owner device has to stay"));
+        ensure!(next.members.values().any(|m| m.owner), t!("至少要留一台指揮電腦", "at least one control computer has to stay"));
         (next.seq, next.head) = (r.seq, s.hash::<Rule>());
         *self = next;
         Ok(r.change)
@@ -216,7 +216,7 @@ impl Rules {
     /// An order from a machine that may send work, and not too old if `time` is given.
     pub fn check_order(&self, s: &Signed, time: Option<u64>) -> Result<Order> {
         let o: Order = s.open()?;
-        ensure!(self.may_send(&s.by), t!("送出這個工作的電腦沒有派工作的權限", "the machine that sent this work may not send any"));
+        ensure!(self.may_send(&s.by), t!("送出這個工作的電腦沒有送出工作的權限", "the machine that sent this work may not send any"));
         ensure!(o.group == self.group, "that order is for another group of machines");
         ensure!(!o.chain.is_empty() && o.chain.len() <= 20, "nothing to run");
         if let Some(time) = time {
@@ -231,12 +231,12 @@ impl Rules {
         Ok(o)
     }
 
-    /// One step of an order, if an owner device has approved exactly that.
+    /// One step of an order, if a control computer has approved exactly that.
     pub fn check_step<'a>(&self, o: &'a Order, index: usize) -> Result<&'a ChainItem> {
         let item = o.chain.get(index).context("no such step")?;
         ensure!(
             self.approved.contains_key(&approval_key(&o.project, &item.name, &item.task)),
-            t!("沒有管理裝置核准過這個任務，這台電腦不執行", "no owner device has approved this task, so this machine will not run it")
+            t!("沒有指揮電腦核准過這個任務，這台電腦不執行", "no control computer has approved this task, so this machine will not run it")
         );
         Ok(item)
     }

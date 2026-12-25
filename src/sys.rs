@@ -1,7 +1,9 @@
 //! Looks at this machine: memory, processor, disk and build tools.
 
-use crate::config::Config;
+use crate::config::{Config, Home};
+use crate::disks::Disk;
 use crate::proto::{Resources, VERSION};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -16,16 +18,20 @@ pub struct Sampler {
     last: Instant,
     tools: BTreeMap<String, String>,
     tools_at: Option<Instant>,
+    /// As last seen, with their names.
+    pub disks: Vec<Disk>,
+    /// Filled in a little later, because asking it takes a moment.
+    pub claude: std::sync::Arc<std::sync::Mutex<Option<ClaudeCode>>>,
 }
 
 impl Sampler {
     pub fn new() -> Sampler {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
-        Sampler { sys, busy: None, last: Instant::now(), tools: BTreeMap::new(), tools_at: None }
+        Sampler { sys, busy: None, last: Instant::now(), tools: BTreeMap::new(), tools_at: None, disks: vec![], claude: Default::default() }
     }
 
-    pub fn read(&mut self, config: &Config, work_dir: &Path) -> Resources {
+    pub fn read(&mut self, config: &Config, home: &Home) -> Resources {
         self.sys.refresh_memory();
         self.sys.refresh_cpu_usage();
         let now = (self.sys.global_cpu_usage() / 100.0).clamp(0.0, 1.0);
@@ -40,8 +46,20 @@ impl Sampler {
         // Tools can be installed or removed while running.
         if self.tools_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
             self.tools = find_tools(config);
+            match self.tools.get("claude").cloned() {
+                None => *self.claude.lock().unwrap() = None,
+                Some(p) => {
+                    let to = self.claude.clone();
+                    std::thread::spawn(move || {
+                        let found = look_at_claude(&p);
+                        *to.lock().unwrap() = Some(found);
+                    });
+                }
+            }
             self.tools_at = Some(Instant::now());
         }
+        let (disks, disk_free_mb) = crate::disks::survey(home, config);
+        self.disks = disks;
         Resources {
             os: std::env::consts::OS.into(),
             os_version: System::long_os_version().unwrap_or_default(),
@@ -50,7 +68,8 @@ impl Sampler {
             free_mb: self.sys.available_memory() / 1024 / 1024,
             cpus: self.sys.cpus().len() as u32,
             cpu_busy: busy,
-            disk_free_mb: disk_free(work_dir),
+            disk_free_mb,
+            disks: self.disks.iter().map(|d| d.info.clone()).collect(),
             tools: self.tools.clone(),
             vmware: None,
             vms: vec![],
@@ -85,9 +104,140 @@ fn extra_dirs() -> Vec<PathBuf> {
         v.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/share/dotnet"].map(PathBuf::from));
     }
     if let Some(h) = home {
-        v.extend([".local/bin", ".dotnet", ".cargo/bin"].map(|d| h.join(d)));
+        v.extend([".local/bin", ".dotnet", ".cargo/bin", ".claude/local"].map(|d| h.join(d)));
+    }
+    if cfg!(windows) {
+        let at = |k: &str, d: &str| std::env::var_os(k).map(|p| PathBuf::from(p).join(d));
+        v.extend(at("APPDATA", "npm"));
+        v.extend(at("LOCALAPPDATA", r"Microsoft\WinGet\Links"));
+        v.extend(changed_path());
     }
     v
+}
+
+/// The PATH as Windows has it now. This program was told about it when it started,
+/// which can be before something was installed.
+fn changed_path() -> Vec<PathBuf> {
+    static LAST: std::sync::Mutex<Option<(Instant, Vec<PathBuf>)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = last.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(20)) {
+        return v.clone();
+    }
+    let read = |key: &str| {
+        let out = quiet("reg").args(["query", key, "/v", "Path"]).output().ok().filter(|o| o.status.success());
+        out.map(|o| path_value(&crate::runner::decode(&o.stdout), |k| std::env::var(k).ok())).unwrap_or_default()
+    };
+    let mut all = read(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    all.extend(read(r"HKCU\Environment"));
+    *last = Some((Instant::now(), all.clone()));
+    all
+}
+
+/// The folders in what `reg query` prints about a PATH.
+fn path_value(said: &str, var: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let Some(value) = said.lines().find_map(|l| l.split_once("REG_EXPAND_SZ").or_else(|| l.split_once("REG_SZ"))) else { return vec![] };
+    let filled = |d: &str| {
+        // Every other piece between percent signs is the name of a variable.
+        let parts: Vec<&str> = d.split('%').collect();
+        if parts.len() % 2 == 0 {
+            return None;
+        }
+        parts.iter().enumerate().map(|(i, p)| if i % 2 == 0 { Some(p.to_string()) } else { var(p) }).collect::<Option<String>>()
+    };
+    value.1.trim().split(';').map(|d| d.trim().trim_matches('"')).filter(|d| !d.is_empty()).filter_map(filled).map(PathBuf::from).collect()
+}
+
+// ---- Claude Code ----
+
+/// Claude Code as found on this machine, for its own page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ClaudeCode {
+    pub path: String,
+    /// It is the copy inside the Claude desktop app.
+    pub desktop: bool,
+    pub version: String,
+    /// What is wrong with the version, if something is.
+    pub problem: String,
+    /// Unknown if it did not say.
+    pub signed_in: Option<bool>,
+    /// It knows masterbrain's tools.
+    pub connected: bool,
+}
+
+/// The person's own Claude Code, or else the one that the desktop app brings.
+pub fn claude() -> Option<PathBuf> {
+    which("claude").or_else(|| desktop_claude(&desktop_dirs()))
+}
+
+/// Where the desktop app keeps it. The app from the Microsoft Store has a private
+/// place for what it believes to be the usual one.
+fn desktop_dirs() -> Vec<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    if cfg!(windows) {
+        let mut v: Vec<PathBuf> = var("APPDATA").map(|p| p.join(r"Claude\claude-code")).into_iter().collect();
+        let store = var("LOCALAPPDATA").and_then(|p| std::fs::read_dir(p.join("Packages")).ok());
+        let ours = store.into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("Claude_"));
+        v.extend(ours.map(|e| e.path().join(r"LocalCache\Roaming\Claude\claude-code")));
+        v
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support/Claude/claude-code")).into_iter().collect()
+    } else {
+        vec![]
+    }
+}
+
+/// The newest version there. On a Mac it is an app, one folder further down.
+fn desktop_claude(dirs: &[PathBuf]) -> Option<PathBuf> {
+    let number = |p: &Path| -> Option<Vec<u32>> { p.file_name()?.to_str()?.split('.').map(|n| n.parse().ok()).collect() };
+    let inside = |v: &Path| {
+        let direct = [v.join("claude.exe"), v.join("claude.app/Contents/MacOS/claude")];
+        let below = std::fs::read_dir(v).into_iter().flatten().flatten().map(|e| e.path().join("claude.app/Contents/MacOS/claude"));
+        direct.into_iter().chain(below).find(|p| p.is_file())
+    };
+    let versions = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
+    versions.filter_map(|v| Some((number(&v)?, inside(&v)?))).max().map(|(_, p)| p)
+}
+
+fn look_at_claude(path: &str) -> ClaudeCode {
+    let run = |args: &[&str]| {
+        let mut c = quiet(path);
+        c.args(args);
+        for (k, _) in std::env::vars().filter(|(k, _)| k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_")) {
+            c.env_remove(k);
+        }
+        within(c, Duration::from_secs(15)).unwrap_or_default()
+    };
+    let version = run(&["--version"]).trim().to_string();
+    let status: serde_json::Value = serde_json::from_str(&run(&["auth", "status"])).unwrap_or_default();
+    let home = std::env::var_os("USERPROFILE").filter(|_| cfg!(windows)).or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let settings = home.and_then(|h| std::fs::read(h.join(".claude.json")).ok()).and_then(|r| serde_json::from_slice::<serde_json::Value>(&r).ok());
+    ClaudeCode {
+        path: path.into(),
+        desktop: desktop_dirs().iter().any(|d| Path::new(path).starts_with(d)),
+        problem: crate::develop::check_version(&version).err().map(|e| e.to_string()).unwrap_or_default(),
+        version,
+        signed_in: status["loggedIn"].as_bool(),
+        connected: settings.is_some_and(|s| s["mcpServers"]["masterbrain"].is_object()),
+    }
+}
+
+/// What a program prints, unless it takes too long.
+fn within(mut c: std::process::Command, limit: Duration) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut raw = vec![];
+        let _ = std::io::Read::read_to_end(&mut out, &mut raw);
+        let _ = tell.send(raw);
+    });
+    let raw = told.recv_timeout(limit).ok();
+    if raw.is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    raw.map(|r| crate::runner::decode(&r))
 }
 
 /// The PATH for looking up and running tools.
@@ -109,6 +259,11 @@ pub fn which(name: &str) -> Option<PathBuf> {
 
 fn find_tools(config: &Config) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = TOOLS.iter().filter_map(|t| Some((t.to_string(), which(t)?.to_string_lossy().into_owned()))).collect();
+    if !out.contains_key("claude")
+        && let Some(p) = claude()
+    {
+        out.insert("claude".into(), p.to_string_lossy().into_owned());
+    }
     // The msbuild that Mono installs elsewhere cannot build what this is for.
     if cfg!(windows) {
         if let Some(p) = visual_studio_msbuild() {
@@ -186,13 +341,65 @@ impl Drop for Awake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{temp, write};
+
+    #[test]
+    fn the_desktop_apps_own_claude_code_is_found() {
+        let (roaming, store, mac) = (temp(), temp(), temp());
+        write(roaming.path(), "2.1.9/claude.exe", "");
+        write(roaming.path(), "2.1.99/claude.exe", "");
+        // Still being downloaded.
+        write(roaming.path(), "2.1.300/claude.exe.part", "");
+        write(roaming.path(), "logs/claude.exe", "");
+        write(store.path(), "2.1.100/claude.exe", "");
+        write(mac.path(), "2.1.200/0f3a/claude.app/Contents/MacOS/claude", "");
+        let at = |d: &[&crate::testutil::Temp]| desktop_claude(&d.iter().map(|d| d.path().to_path_buf()).collect::<Vec<_>>());
+        assert!(at(&[&roaming]).unwrap().starts_with(roaming.path().join("2.1.99")));
+        assert!(at(&[&roaming, &store]).unwrap().starts_with(store.path().join("2.1.100")));
+        assert!(at(&[&mac]).unwrap().ends_with("0f3a/claude.app/Contents/MacOS/claude"));
+        assert!(at(&[]).is_none());
+    }
+
+    #[test]
+    fn a_path_that_was_changed_after_the_start_is_read() {
+        let said = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\Tools (x86)\\a;;%NOPE%\\x;\"D:\\b\"\r\n\r\n";
+        let var = |k: &str| (k == "USERPROFILE").then(|| "C:\\Users\\me".to_string());
+        assert_eq!(path_value(said, var), ["C:\\Users\\me\\bin", "C:\\Tools (x86)\\a", "D:\\b"].map(PathBuf::from));
+        assert!(path_value("ERROR", |_| None).is_empty());
+        if cfg!(windows) {
+            assert!(changed_path().iter().any(|p| p.is_dir()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_code_is_asked_whether_it_is_signed_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp();
+        let file = d.path().join("claude");
+        let look = |status: &str, version: &str| {
+            write(d.path(), "claude", &format!("#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{status}'; else echo '{version} (Claude Code)'; fi\n"));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            look_at_claude(&file.to_string_lossy())
+        };
+        let c = look(r#"{"loggedIn": true}"#, "2.1.357");
+        assert!(c.signed_in == Some(true) && c.problem.is_empty() && !c.desktop, "{c:?}");
+        let c = look(r#"{"loggedIn": false}"#, "2.1.3");
+        assert!(c.signed_in == Some(false) && !c.problem.is_empty(), "{c:?}");
+        // One that does not know the question is not called signed out.
+        assert_eq!(look("unknown command", "2.1.357").signed_in, None);
+        write(d.path(), "slow", "#!/bin/sh\nsleep 20\n");
+        std::fs::set_permissions(d.path().join("slow"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        assert!(within(quiet(d.path().join("slow")), Duration::from_millis(300)).is_none() && start.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn this_machine_can_be_read() {
-        let r = Sampler::new().read(&Config::default(), &std::env::temp_dir());
+        let r = Sampler::new().read(&Config::default(), &Home(std::env::temp_dir()));
         assert!(r.total_mb > 0 && r.free_mb > 0 && r.free_mb <= r.total_mb, "{r:?}");
         assert!(r.cpus > 0 && (0.0..=1.0).contains(&r.cpu_busy), "{r:?}");
-        assert!(r.disk_free_mb > 0, "{r:?}");
+        assert!(r.disk_free_mb > 0 && r.disks.iter().any(|d| d.work && d.total_mb >= d.free_mb), "{r:?}");
         assert!(!r.grants.any());
     }
 

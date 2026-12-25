@@ -1,3 +1,5 @@
-- Updates: agree once on an owner device, and every computer downloads the new version, checks its signature, and changes over when its work is done.
-- A new version that does not start or cannot connect is replaced by the old one again.
-- The host stays at the same port after a restart, so it is found again on a network without relays.
+- No more long pairing code: computers on the same network find each other, others need 9 digits, and then you compare one number.
+- Every disk is listed with what is free, and you can choose the one that work goes on.
+- Projects can be added by clicking through folders.
+- Claude Code is found however it was installed, also the one inside Claude Desktop, and you are told if it is not signed in.
+- Clearer names: control computer, host, work computer. The page explains how to give orders from Claude and what projects are for.

@@ -195,7 +195,7 @@ pub fn addr_of_text(a: &HostAddr) -> Result<EndpointAddr> {
 // ---- Pairing codes ----
 
 /// What a pairing code carries: whom to call, a one-time secret, and which rules
-/// to believe. The owner device that makes it keeps the secret from the host.
+/// to believe. The control computer that makes it keeps the secret from the host.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Code {
     pub host: HostAddr,
@@ -261,7 +261,7 @@ pub fn check_number(code: &Code, joiner: &str, theirs: &str, joiners: &str) -> R
 }
 
 /// Asks to join, shows the check number, and waits for the person's yes on the
-/// owner device. The rules that come back are checked against the code. `also` are
+/// control computer. The rules that come back are checked against the code. `also` are
 /// places on this network where the host may be too.
 pub async fn join(ep: &Endpoint, code: &Code, also: &[String], name: &str, show: impl FnOnce(String)) -> Result<(String, Rules)> {
     let mut at = code.host.clone();

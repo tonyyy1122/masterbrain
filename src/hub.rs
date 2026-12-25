@@ -398,7 +398,7 @@ impl Hub {
         let Inner { phone, rules, .. } = &mut *inner;
         ensure!(
             rules.owner(&self.id),
-            t!("這台主機已經不能核准，請用管理裝置加電腦", "this host may not approve any more; add computers from an owner device")
+            t!("這台主機已經不能核准，請用指揮電腦加電腦", "this host may not approve any more; add computers from a control computer")
         );
         f(phone, rules)
     }
@@ -534,7 +534,7 @@ impl Hub {
         let sends = inner.rules.may_send(who);
         let jobs = &inner.saved.jobs;
         let own = |id: &str| jobs.get(id).is_some_and(|j| j.machine == who || j.submitter == who);
-        let only_works = || t!("這台電腦只執行工作，不能派工作，也看不到別台的工作", "this machine only does work; it may not send any or see that of others");
+        let only_works = || t!("這台是工作電腦，不能送出工作，也看不到別台的工作", "this machine only does work; it may not send any or see that of others");
         match req {
             Request::Change { .. }
             | Request::Want { .. }
@@ -547,7 +547,7 @@ impl Hub {
             | Request::StopAll
             | Request::Resume
             | Request::Audit { .. } => {
-                ensure!(device.owner, t!("只有管理裝置能做這件事", "only an owner device may do this"));
+                ensure!(device.owner, t!("只有指揮電腦能做這件事", "only a control computer may do this"));
             }
             Request::Submit(_) | Request::StartWork { .. } | Request::Retry { .. } | Request::Keep { .. } => {
                 ensure!(sends, only_works());
@@ -584,7 +584,7 @@ impl Hub {
         read_json(&self.job_file(id, "result"))?.context("this job has no result")
     }
 
-    /// A rule that an owner device has signed takes effect.
+    /// A rule that a control computer has signed takes effect.
     fn change(&self, inner: &mut Inner, who: &str, who_name: &str, rule: Signed) -> Result<Reply> {
         ensure!(rule.by == who, "that rule is signed by another machine");
         let r: Rule = rule.open()?;
@@ -608,7 +608,7 @@ impl Hub {
                 if let Some(tell) = inner.pairing.pending.get_mut(&d.id).and_then(|j| j.answer.take()) {
                     let _ = tell.send(true);
                 }
-                // The phone is for the first owner device only, however that came in,
+                // The phone is for the first control computer only, however that came in,
                 // and only while the host itself may decide.
                 let end = if d.id == self.id {
                     (!d.owner).then_some((Why::Closed, None))
@@ -985,7 +985,7 @@ impl Hub {
         let ok = inner.rules.approved.contains_key(&job.approval);
         if let Some(job) = inner.saved.jobs.get_mut(id) {
             job.state = if ok { State::Queued } else { State::NeedsApproval };
-            job.reason = if ok { String::new() } else { t!("等你在管理裝置上核准", "waiting for your approval on an owner device") };
+            job.reason = if ok { String::new() } else { t!("等你在指揮電腦上核准", "waiting for your approval on a control computer") };
         }
         Ok(())
     }

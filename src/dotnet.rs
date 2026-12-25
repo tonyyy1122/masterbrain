@@ -109,7 +109,7 @@ pub fn template(dir: &Path) -> String {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "my-project".into());
     let q = |s: &str| toml::Value::String(s.to_string()).to_string();
     let head = t!(
-        "# masterbrain 的專案設定。改了任務以後，要在主機或管理裝置上重新核准。\nproject = {}\n",
+        "# masterbrain 的專案設定。改了任務以後，要在主機或指揮電腦上重新核准。\nproject = {}\n",
         "# masterbrain project settings. After a task is changed it has to be approved again.\nproject = {}\n",
         q(&name)
     );

@@ -31,7 +31,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "list_machines",
-            "The user's computers and test VMs with their free memory and CPU, what each may do, and the projects that can be sent.",
+            "The user's computers and test VMs with their free memory, CPU and disks, what each may do, and the projects that can be sent.",
             true,
             json!({}),
             json!([]),
@@ -230,7 +230,7 @@ async fn known(home: &Home, target: &str) -> Result<()> {
 fn sent_text(v: &Value) -> String {
     let mut out = format!("task {}: sent {} files ({} new)", v["work"].as_str().unwrap_or(""), v["files"], v["files_sent"]);
     if v["needs_approval"].as_bool() == Some(true) {
-        out += "\nWAITING FOR THE USER: these tasks are new or have changed. Ask the user to look at them and approve them on the masterbrain page of an owner device.";
+        out += "\nWAITING FOR THE USER: these tasks are new or have changed. Ask the user to look at them and approve them on the masterbrain page of a control computer.";
     }
     if let Some(h) = v["held_back"].as_array().filter(|h| !h.is_empty()) {
         out += &format!(
@@ -269,6 +269,9 @@ pub fn machines_text(o: &Overview, projects: &Value) -> String {
             r.cpus,
             if can.is_empty() { "nothing (the user has not allowed it any work)".into() } else { can.join(", ") }
         );
+        for d in &r.disks {
+            out += &format!("  disk {}: {} free of {}{}\n", d.path, gb(d.free_mb), gb(d.total_mb), if d.work { ", jobs run here" } else { "" });
+        }
         for v in &r.vms {
             out += &format!("  VM {}: {}, {}{}\n", v.name, gb(v.memory_mb), if v.running { "on" } else { "off" }, if v.test { ", test VM" } else { "" });
         }

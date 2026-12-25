@@ -71,7 +71,7 @@ pub fn desktop_bundle(home: &Home) -> Result<PathBuf> {
 
 pub fn add_to_claude_code(home: &Home) -> Result<String> {
     let exe = swap::installed(home)?;
-    let claude = sys::which("claude").context(t!("這台電腦沒有裝 Claude Code", "Claude Code is not installed on this machine"))?;
+    let claude = sys::claude().context(t!("這台電腦沒有裝 Claude Code", "Claude Code is not installed on this machine"))?;
     // Adding fails if it is there already, perhaps with an old path.
     let _ = sys::quiet(&claude).args(["mcp", "remove", "--scope", "user", "masterbrain"]).output();
     let out = sys::quiet(&claude).args(["mcp", "add", "--scope", "user", "masterbrain", "--"]).arg(&exe).arg("mcp").output()?;

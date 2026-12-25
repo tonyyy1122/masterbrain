@@ -33,8 +33,8 @@ The phone needs an authenticator app, such as Google's or Microsoft's.
 
 **At the laptop:**
 
-1. Open masterbrain, put the 8 lines under **Join a host** and press **Join**. You can type them from the picture, and are told which line has a mistake. Or press and hold the digits in the picture on the phone, copy them, and send them to the laptop.
-2. Type the 6 digits that the authenticator shows now and press **Join**. The laptop is now an owner device.
+1. Open masterbrain, open **On another network, or not found here?**, put the 8 lines there and press **Join**. You can type them from the picture, and are told which line has a mistake. Or press and hold the digits in the picture on the phone, copy them, and send them to the laptop.
+2. Type the 6 digits that the authenticator shows now and press **Join**. The laptop is now a control computer.
 3. Press **Take approving from the host**, as the page suggests.
 4. Delete the picture, and the digits you sent to the laptop.
 
@@ -42,20 +42,27 @@ The code is good for 14 days and for one laptop. Add other computers from the la
 
 - **The host cannot be reached:** it may be asleep or without a network. That does not count as a wrong try.
 - **After 10 wrong tries, when it has expired, or without the phone:** it has to be opened again at the host.
-- **The phone is lost before the laptop is in:** whoever finds it has to unlock it first. Go to the host soon, press **Close it**, and look through **Paired devices** for any that you do not recognise.
+- **The phone is lost before the laptop is in:** whoever finds it has to unlock it first. Go to the host soon, press **Close it**, and look through **Paired computers** for any that you do not recognise.
 - **The host uses a relay of its own:** its address is shown too. Take it down and enter it on the laptop under **Does the host use a relay of its own?**
 
 ## 3. Add the other computers
 
-1. On the host's page, press **Add a computer** and copy the code.
-2. On the new computer's page, under **Join a host**, paste the code and press **Join**.
-3. Both show the same number. Compare them, then press **Same number** on the new computer and **Same number, let it work** on the host.
+1. On the host's page, press **Add a computer**.
+2. Open masterbrain on the new computer:
+   - **On the same network,** it lists the host by itself. Press **Join** next to it.
+   - **On another network,** open **On another network, or not found here?**, type the 9 digits that the host shows and press **Join**.
+3. The new computer shows a number of 6 digits, and the host's page lists three numbers. If the same one is among them, press **Yes, it is there** on the new computer.
+4. On the host, choose whether it is a **Work computer** or a **Control computer**, then press that number.
 
-Add the laptop you carry first, with **Agree, as an owner device**. From then on you can add computers from the laptop, with nobody at the host. Agree on the same computer that made the code.
+Add the laptop you carry first, as a **Control computer**. From then on you can press **Add a computer** on the laptop, with nobody at the host. Pick the number on the same computer where you pressed it.
 
-Once the laptop is in, its page suggests taking approving away from the host. You can also find the host under **Paired devices** on its page and press **Take approving from the host** there. Then nobody who breaks into the host can make the others run what you have not approved.
+- **Not listed, though on the same network:** check that **Add a computer** is still open (10 minutes) and that the firewall lets masterbrain through. Networks in offices and hotels often keep computers from seeing each other; the 9 digits work there.
+- **The host uses a relay of its own:** with the 9 digits, enter its address too.
+- **The new computer is still on 0.4:** open **Use the long pairing code** on the host and copy all of it.
 
-Other computers only do work. To send work from one of them, press **Let it send work too**.
+Once the laptop is in, its page suggests taking approving away from the host. You can also find the host under **Paired computers** on its page and press **Take approving from the host** there. Then nobody who breaks into the host can make the others run what you have not approved.
+
+The others become work computers, which only do what they are given. To send work from one of them, press **Let it send work too**.
 
 Computers know each other by key and not by network address, so they reconnect by themselves after moving.
 
@@ -63,15 +70,23 @@ Computers know each other by key and not by network address, so they reconnect b
 
 On each computer's own page, look at **What was found** and tick the work it may do. Whatever is not ticked is never sent to it.
 
+To let Claude Code edit code on a computer, it has to be installed and signed in there. masterbrain looks for your own and otherwise uses the one that comes with Claude Desktop. If something is missing, the page says what to do.
+
+With several disks, choose the one for work under **Disks**. The files of builds and tests go there, where only your account can read them, and are deleted afterwards. When you change it, running work finishes where it is. Files that were received are also kept for 14 days in masterbrain's own folder, so that they need not be sent again.
+
 For VMware tests, press **Mark for testing** next to a VM. Testing reverts it to the snapshot and loses everything since, so never pick a VM you work in.
 
 ## 5. Add a project
 
-On the computer that holds the code, paste the folder's path under **Add a project** and press **Look at this folder**. masterbrain recognises .NET projects and proposes settings; look them over and press **Add**.
+A project is a folder with your code. A computer without code needs none.
 
-Before the first run, an owner device's page lists everything the task does and waits for your approval. What is approved is listed under **Approved tasks**, where you can take it back.
+On the computer that holds the code, press **Choose a folder…** under **Add a project**, go down to the folder and press **Use this folder**. You can also paste its path and press **Look at this folder**. masterbrain recognises .NET projects and proposes settings; look them over and press **Add**.
+
+Before the first run, a control computer's page lists everything the task does and waits for your approval. What is approved is listed under **Approved tasks**, where you can take it back.
 
 ## 6. Connect Claude
+
+Connect it where you talk to Claude, usually the control computer.
 
 - **Claude Desktop:** press **Connect Claude Desktop** on the page and then **Install** in Claude. In a chat, say “build my-erp with masterbrain”.
 - **Claude Code:** press **Connect Claude Code** and open it again. The Code tab in the desktop app uses this one too.
@@ -94,13 +109,13 @@ Before relying on it for daily work, run your own: `iroh-relay`, from the iroh p
 
 ### From 0.4 on
 
-1. When there is a new version, an owner device's page shows what changed and which computers it is for.
+1. When there is a new version, a control computer's page shows what changed and which computers it is for.
 2. Press **Update all**. Each computer downloads it, checks its signature, and changes over once its work is done. The host goes after the others, and the computer in front of you goes last.
 3. When that one changes over, the page loses its connection. Open masterbrain again.
 
 - **Computers that are off** update by themselves if they connect within 30 days. After that, press **Update all** again.
 - **Where it does not work,** the old version comes back by itself and the page says why. Press **Try again** once that is dealt with.
-- **To keep a computer as it is,** untick **Change to a new version here once I agree to it on an owner device** on its own page.
+- **To keep a computer as it is,** untick **Change to a new version here once I agree to it on a control computer** on its own page.
 - **On a Mac,** the system may ask again to find devices on local networks; press **Allow**. If nobody is there, it goes over the relay until then.
 - **The file you first downloaded** does not bring the old version back when you open it.
 

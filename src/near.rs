@@ -1,6 +1,6 @@
 //! Finding each other without copying a long code.
 //!
-//! While a pairing code is open, the owner device that made it hands it out in two
+//! While a pairing code is open, the control computer that made it hands it out in two
 //! ways: to anyone on the same network who asks, and to anyone who knows a short
 //! number. So the code is no secret from strangers on that network. It only says
 //! whom to call. What keeps a stranger out is the check number that both screens

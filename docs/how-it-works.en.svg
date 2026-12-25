@@ -1,29 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" width="920" height="360" role="img" aria-label="How masterbrain works" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430" role="img" aria-label="How masterbrain is built: the control computer hands projects and tasks to the host, the host gives them to a work computer with room or does them itself, and the results come back" font-family="system-ui,-apple-system,'PingFang TC','Microsoft JhengHei','Noto Sans CJK TC','WenQuanYi Zen Hei',sans-serif">
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5b6670"/></marker><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1a7f4b"/></marker></defs>
-<rect x="0.75" y="0.75" width="918.5" height="358.5" rx="14" fill="#f6f7f8" stroke="#dfe3e6" stroke-width="1.5"/>
-<rect x="28" y="105" width="176" height="110" rx="12" fill="#e8f0fe" stroke="#1f6feb" stroke-width="1.5"/>
-<text x="116" y="140" font-size="18" fill="#1c2024" font-weight="600" text-anchor="middle">Your laptop</text>
-<text x="116" y="167" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">You and Claude</text>
-<text x="116" y="188" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">write the code</text>
-<rect x="372" y="105" width="196" height="110" rx="12" fill="#fff" stroke="#1c2024" stroke-width="1.5"/>
-<text x="470" y="140" font-size="18" fill="#1c2024" font-weight="600" text-anchor="middle">The host</text>
-<text x="470" y="167" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">Stays on, and picks</text>
-<text x="470" y="188" font-size="15" fill="#4b555f" font-weight="400" text-anchor="middle">a computer with room</text>
-<path d="M206 142H368" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
-<text x="287" y="132" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">code + task</text>
-<path d="M370 180H208" stroke="#1a7f4b" stroke-width="2" fill="none" marker-end="url(#b)"/>
-<text x="287" y="200" font-size="13.5" fill="#1a7f4b" font-weight="400" text-anchor="middle">progress, errors, files</text>
-<rect x="664" y="30" width="228" height="72" rx="12" fill="#e9f6ef" stroke="#1a7f4b" stroke-width="1.5"/>
-<text x="778" y="61" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">Windows PC</text>
-<text x="778" y="83" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">builds the project</text>
-<path d="M570 140C616 140 616 66 660 66" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
-<rect x="664" y="122" width="228" height="72" rx="12" fill="#e9f6ef" stroke="#1a7f4b" stroke-width="1.5"/>
-<text x="778" y="153" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">PC with VMware</text>
-<text x="778" y="175" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">tests it in a clean VM</text>
-<path d="M570 160C616 160 616 158 660 158" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
-<rect x="664" y="214" width="228" height="72" rx="12" fill="#fff" stroke="#b6bfc7" stroke-width="1.5"/>
-<text x="778" y="245" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">Another PC or Mac</text>
-<text x="778" y="267" font-size="13.5" fill="#4b555f" font-weight="400" text-anchor="middle">does what it can, or stays free</text>
-<path d="M570 180C616 180 616 250 660 250" stroke="#b6bfc7" stroke-width="2" fill="none" stroke-dasharray="5 5"/>
-<text x="460" y="334" font-size="14" fill="#4b555f" font-weight="400" text-anchor="middle">Every line is encrypted. Each computer checks your approval itself before it runs anything.</text>
+<rect x="0.75" y="0.75" width="918.5" height="428.5" rx="14" fill="#f6f7f8" stroke="#dfe3e6" stroke-width="1.5"/>
+<rect x="28" y="70" width="196" height="238" rx="12" fill="#e8f0fe" stroke="#1f6feb" stroke-width="1.5"/>
+<text x="126" y="104" font-size="19" fill="#1c2024" font-weight="600" text-anchor="middle">Control computer</text>
+<text x="126" y="130" font-size="14.5" fill="#4b555f" text-anchor="middle">where you and Claude are,</text>
+<text x="126" y="151" font-size="14.5" fill="#4b555f" text-anchor="middle">such as your laptop</text>
+<rect x="46" y="172" width="160" height="50" rx="8" fill="#fff" stroke="#9dbff5" stroke-width="1.2"/>
+<text x="126" y="193" font-size="14.5" fill="#1c2024" font-weight="600" text-anchor="middle">Project</text>
+<text x="126" y="212" font-size="13" fill="#4b555f" text-anchor="middle">a folder with your code</text>
+<rect x="46" y="236" width="160" height="50" rx="8" fill="#fff" stroke="#9dbff5" stroke-width="1.2"/>
+<text x="126" y="257" font-size="14.5" fill="#1c2024" font-weight="600" text-anchor="middle">Your approval</text>
+<text x="126" y="276" font-size="13" fill="#4b555f" text-anchor="middle">nothing runs without it</text>
+<rect x="378" y="70" width="196" height="238" rx="12" fill="#fff" stroke="#1c2024" stroke-width="1.5"/>
+<text x="476" y="104" font-size="19" fill="#1c2024" font-weight="600" text-anchor="middle">Host</text>
+<text x="476" y="130" font-size="14.5" fill="#4b555f" text-anchor="middle">a computer that stays on</text>
+<text x="476" y="151" font-size="14.5" fill="#4b555f" text-anchor="middle">and finds one with room</text>
+<rect x="396" y="204" width="160" height="82" rx="10" fill="#e9f6ef" stroke="#1a7f4b" stroke-width="1.5"/>
+<text x="476" y="232" font-size="13.8" fill="#1c2024" font-weight="600" text-anchor="middle">Also a work computer</text>
+<text x="476" y="253" font-size="13" fill="#4b555f" text-anchor="middle">The host can do work</text>
+<text x="476" y="271" font-size="13" fill="#4b555f" text-anchor="middle">itself, if it has room</text>
+<path d="M476 160V200" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<path d="M226 140H374" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<text x="300" y="130" font-size="14" fill="#4b555f" text-anchor="middle">tasks</text>
+<path d="M376 236H230" stroke="#1a7f4b" stroke-width="2" fill="none" marker-end="url(#b)"/>
+<text x="302" y="256" font-size="13.5" fill="#1a7f4b" text-anchor="middle">progress, errors, files</text>
+<text x="780" y="50" font-size="19" fill="#1c2024" font-weight="600" text-anchor="middle">Work computers</text>
+<rect x="668" y="70" width="224" height="68" rx="12" fill="#e9f6ef" stroke="#1a7f4b" stroke-width="1.5"/>
+<text x="780" y="99" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">A Windows PC</text>
+<text x="780" y="121" font-size="13.5" fill="#4b555f" text-anchor="middle">builds the project</text>
+<path d="M576 130C622 130 622 104 664 104" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<rect x="668" y="155" width="224" height="68" rx="12" fill="#e9f6ef" stroke="#1a7f4b" stroke-width="1.5"/>
+<text x="780" y="184" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">One with virtual machines</text>
+<text x="780" y="206" font-size="13.5" fill="#4b555f" text-anchor="middle">tests in a clean VM</text>
+<path d="M576 189H664" stroke="#5b6670" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<rect x="668" y="240" width="224" height="68" rx="12" fill="#fff" stroke="#b6bfc7" stroke-width="1.5"/>
+<text x="780" y="269" font-size="16" fill="#1c2024" font-weight="600" text-anchor="middle">Other computers or Macs</text>
+<text x="780" y="291" font-size="13.5" fill="#4b555f" text-anchor="middle">do what they can, or rest</text>
+<path d="M576 248C622 248 622 274 664 274" stroke="#b6bfc7" stroke-width="2" fill="none" stroke-dasharray="5 5"/>
+<text x="460" y="356" font-size="14.5" fill="#4b555f" text-anchor="middle">One computer can be two of these. Two are enough: a laptop in control, and a host that also does the work.</text>
+<text x="460" y="386" font-size="14.5" fill="#4b555f" text-anchor="middle">Every connection is encrypted. Each computer checks your approval itself before it runs anything.</text>
 </svg>
