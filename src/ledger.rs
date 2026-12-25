@@ -101,10 +101,10 @@ pub fn os_name(os: &str) -> &str {
 
 fn kind_name(kind: Kind) -> String {
     match kind {
-        Kind::Build => t!("编译", "builds"),
-        Kind::Test => t!("测试", "tests"),
-        Kind::VmTest => t!("虚拟机测试", "VM tests"),
-        Kind::Develop => t!("开发", "development"),
+        Kind::Build => t!("編譯", "builds"),
+        Kind::Test => t!("測試", "tests"),
+        Kind::VmTest => t!("虛擬機測試", "VM tests"),
+        Kind::Develop => t!("開發", "development"),
     }
 }
 
@@ -118,16 +118,16 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
     let res = m.res;
     let needs = &task.needs;
     if !needs.machine.is_empty() && needs.machine != m.name {
-        return Fit::No(t!("这个任务指定在 {} 上跑", "this task is set to run on {}", needs.machine));
+        return Fit::No(t!("這個任務指定在 {} 上跑", "this task is set to run on {}", needs.machine));
     }
     if !m.online {
-        return Fit::Later(t!("没有连线，可能在休眠或关机", "offline, perhaps asleep or switched off"));
+        return Fit::Later(t!("沒有連線，可能在休眠或關機", "offline, perhaps asleep or switched off"));
     }
     if resting(res) {
-        return Fit::Later(t!("正在换成新版", "changing to a new version"));
+        return Fit::Later(t!("正在換成新版", "changing to a new version"));
     }
     if !res.grants.allows(task.kind) {
-        return Fit::No(t!("你还没有允许它做{}", "you have not allowed it to do {}", kind_name(task.kind)));
+        return Fit::No(t!("你還沒有允許它做{}", "you have not allowed it to do {}", kind_name(task.kind)));
     }
     // For a VM test the system that matters is the one inside the VM.
     if task.kind != Kind::VmTest && !needs.os.is_empty() && needs.os != res.os {
@@ -135,15 +135,15 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
     }
     let missing: Vec<&str> = needs.tools.iter().map(String::as_str).filter(|t| !res.tools.contains_key(*t)).collect();
     if !missing.is_empty() {
-        return Fit::No(t!("没有装 {}", "{} is not installed", missing.join(", ")));
+        return Fit::No(t!("沒有裝 {}", "{} is not installed", missing.join(", ")));
     }
     if res.disk_free_mb < needs.disk_mb.max(2048) {
-        return Fit::No(t!("硬盘只剩 {}", "only {} of disk space left", gb(res.disk_free_mb)));
+        return Fit::No(t!("硬碟只剩 {}", "only {} of disk space left", gb(res.disk_free_mb)));
     }
     if task.kind == Kind::Develop {
         let sessions = m.loads.iter().filter(|l| l.kind == Some(Kind::Develop)).count();
         if sessions >= res.grants.max_sessions as usize {
-            return Fit::Later(t!("已经在跑 {} 个开发工作，到上限了", "already running {} development sessions, the most allowed", sessions));
+            return Fit::Later(t!("已經在跑 {} 個開發工作，到上限了", "already running {} development sessions, the most allowed", sessions));
         }
     }
 
@@ -159,7 +159,7 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
 
     if need_mb > b.limit_mb {
         return Fit::No(t!(
-            "需要 {}，但它最多只能用 {}（总内存的 {}%）",
+            "需要 {}，但它最多只能用 {}（總記憶體的 {}%）",
             "needs {}, but at most {} may be used ({}% of its memory)",
             gb(need_mb),
             gb(b.limit_mb),
@@ -168,7 +168,7 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
     }
     if need_mb > b.available_mb {
         return Fit::Later(t!(
-            "内存不够：需要 {}，在 {}% 上限内只剩 {}",
+            "記憶體不夠：需要 {}，在 {}% 上限內只剩 {}",
             "not enough memory: needs {}, and under the {}% limit only {} is left",
             gb(need_mb),
             res.grants.memory_percent,
@@ -182,7 +182,7 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
         let alone = m.loads.is_empty() && res.cpu_busy * 100.0 < f32::from(res.grants.cpu_percent);
         if !alone {
             return Fit::Later(t!(
-                "处理器正忙：需要 {} 核，在 {}% 上限内只剩 {:.1} 核",
+                "處理器正忙：需要 {} 核心，在 {}% 上限內只剩 {:.1} 核心",
                 "processor busy: needs {} cores, and under the {}% limit only {:.1} are free",
                 need_cpus,
                 res.grants.cpu_percent,
@@ -203,12 +203,12 @@ fn pick_vm<'a>(m: &'a Machine, task: &Task) -> Result<&'a Vm, Fit> {
     let os = if task.needs.os.is_empty() { "windows" } else { &task.needs.os };
     let fits: Vec<&Vm> = m.res.vms.iter().filter(|v| v.test && (wanted.is_empty() || v.name == wanted) && v.guest_os == os).collect();
     if fits.is_empty() {
-        return Err(Fit::No(t!("没有符合的测试虚拟机", "no matching test VM")));
+        return Err(Fit::No(t!("沒有符合的測試虛擬機", "no matching test VM")));
     }
     let taken: HashSet<&str> = m.loads.iter().map(|l| l.vm.as_str()).collect();
     // A test VM that is on but not ours may have the person's work in it.
     let free = fits.iter().filter(|v| !v.running && !taken.contains(v.name.as_str())).min_by_key(|v| v.memory_mb);
-    free.copied().ok_or_else(|| Fit::Later(t!("测试虚拟机正在使用中", "the test VM is in use")))
+    free.copied().ok_or_else(|| Fit::Later(t!("測試虛擬機正在使用中", "the test VM is in use")))
 }
 
 /// Picks a machine: not busy first, then the most memory left, then the one that

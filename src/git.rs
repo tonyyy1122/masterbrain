@@ -70,7 +70,7 @@ fn main_branch(repo: &Path) -> Result<String> {
 pub fn start(repo: &Path, title: &str) -> Result<Place> {
     let top = PathBuf::from(
         git(repo, &["rev-parse", "--show-toplevel"])
-            .context(t!("这个文件夹不是 git 项目，不能开分支", "this folder is not a git project, so it cannot have branches"))?,
+            .context(t!("這個資料夾不是 git 專案，不能開分支", "this folder is not a git project, so it cannot have branches"))?,
     );
     let main = main_branch(&top)?;
     let tail = format!("{:04x}", rand::random::<u16>());
@@ -147,7 +147,7 @@ pub enum Merge {
 
 /// Merges the task's branch into the main one, or leaves everything as it was.
 pub fn merge(place: &Place) -> Result<Merge> {
-    ensure!(git(&place.folder, &["status", "--porcelain"])?.is_empty(), t!("任务文件夹里还有没提交的改动", "the task's folder still has uncommitted changes"));
+    ensure!(git(&place.folder, &["status", "--porcelain"])?.is_empty(), t!("任務資料夾裡還有沒提交的改動", "the task's folder still has uncommitted changes"));
     // Merge where the main branch is open, or in a passing folder if it is not open anywhere.
     let open = checked_out(&place.repo, &place.main)?;
     let (dir, passing) = match open {
@@ -155,7 +155,7 @@ pub fn merge(place: &Place) -> Result<Merge> {
             ensure!(
                 git(&d, &["status", "--porcelain", "--untracked-files=no"])?.is_empty(),
                 t!(
-                    "主分支的文件夹里有还没提交的改动（{}），先提交或收起来再合并",
+                    "主分支的資料夾裡有還沒提交的改動（{}），先提交或收起來再合併",
                     "the main branch's folder has uncommitted changes ({}); commit or stash them first",
                     d.display()
                 )
@@ -226,9 +226,9 @@ mod tests {
     #[test]
     fn two_tasks_do_not_disturb_each_other_and_both_come_back() {
         let (_d, r) = repo();
-        let (x, y) = (start(&r, "修复 登入!").unwrap(), start(&r, "修复 登入!").unwrap());
+        let (x, y) = (start(&r, "修復 登入!").unwrap(), start(&r, "修復 登入!").unwrap());
         assert_ne!(x.folder, y.folder);
-        assert!(x.branch.starts_with("masterbrain/修复-登入-"), "{}", x.branch);
+        assert!(x.branch.starts_with("masterbrain/修復-登入-"), "{}", x.branch);
         write(&x.folder, "a.txt", "two\n");
         write(&y.folder, "b.txt", "two\n");
         for p in [&x, &y] {

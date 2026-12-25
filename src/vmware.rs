@@ -198,7 +198,7 @@ fn verdict(out: &std::process::Output) -> Result<String> {
     if out.status.success() && !text.starts_with("Error:") {
         return Ok(text);
     }
-    bail!(if text.is_empty() { t!("vmrun 失败，代码 {:?}", "vmrun failed with code {:?}", out.status.code()) } else { text })
+    bail!(if text.is_empty() { t!("vmrun 失敗，代碼 {:?}", "vmrun failed with code {:?}", out.status.code()) } else { text })
 }
 
 fn parse_running(text: &str) -> Vec<PathBuf> {
@@ -243,8 +243,8 @@ impl Session {
             .test_vms
             .iter()
             .find(|v| v.name == name)
-            .with_context(|| t!("“{}”不是这台电脑上标记过的测试虚拟机", "\"{}\" is not marked as a test VM on this machine", name))?;
-        ensure!(!vm.snapshot.is_empty(), t!("“{}”没有指定快照", "\"{}\" has no snapshot chosen", name));
+            .with_context(|| t!("「{}」不是這台電腦上標記過的測試虛擬機", "\"{}\" is not marked as a test VM on this machine", name))?;
+        ensure!(!vm.snapshot.is_empty(), t!("「{}」沒有指定快照", "\"{}\" has no snapshot chosen", name));
         Ok(Session {
             vmware: find(config).context(t!("找不到 VMware 的 vmrun", "VMware's vmrun was not found"))?,
             vmx: vm.vmx.clone(),
@@ -276,7 +276,7 @@ impl Session {
         }
         c.args(args).kill_on_drop(true).stdin(std::process::Stdio::null());
         let out = tokio::select! {
-            r = tokio::time::timeout(Duration::from_secs(limit), c.output()) => r.map_err(|_| anyhow::anyhow!("{}", t!("vmrun {} 超过时间没有回应", "vmrun {} did not answer in time", args[0])))??,
+            r = tokio::time::timeout(Duration::from_secs(limit), c.output()) => r.map_err(|_| anyhow::anyhow!("{}", t!("vmrun {} 超過時間沒有回應", "vmrun {} did not answer in time", args[0])))??,
             _ = crate::runner::raised(self.cancel.clone()) => bail!(CANCELLED),
         };
         verdict(&out).with_context(|| args[0].to_string())
@@ -302,26 +302,26 @@ impl Session {
         ensure!(
             !self.vmware.running()?.iter().any(|p| same(p) == same(Path::new(&self.vmx))),
             t!(
-                "测试虚拟机已经开着。为了不丢掉里面的东西，没有还原它；请先关机。",
+                "測試虛擬機已經開著。為了不丟掉裡面的東西，沒有還原它；請先關機。",
                 "the test VM is already on. It was not reverted, so nothing in it is lost; turn it off first."
             )
         );
         self.touched.store(true, std::sync::atomic::Ordering::Relaxed);
-        (report.step)(t!("还原快照", "revert to snapshot"), 1, total);
+        (report.step)(t!("還原快照", "revert to snapshot"), 1, total);
         self.vmrun(false, 600, &["revertToSnapshot", &self.vmx, &self.snapshot]).await?;
-        say(t!("已还原到快照 {}", "reverted to snapshot {}", self.snapshot));
+        say(t!("已還原到快照 {}", "reverted to snapshot {}", self.snapshot));
 
-        (report.step)(t!("开机", "start the VM"), 2, total);
+        (report.step)(t!("開機", "start the VM"), 2, total);
         // Programs with windows need a desktop to appear on.
         self.vmrun(false, 300, &["start", &self.vmx, if opts.interactive { "gui" } else { "nogui" }]).await?;
         self.wait_for_tools().await?;
-        say(t!("虚拟机已就绪", "the VM is ready"));
+        say(t!("虛擬機已就緒", "the VM is ready"));
 
-        (report.step)(t!("放入文件", "copy files in"), 3, total);
+        (report.step)(t!("放入檔案", "copy files in"), 3, total);
         self.make_dir(GUEST_DIR).await?;
         for (i, c) in opts.copy_in.iter().enumerate() {
             let n = self.copy_in(dir, c, i).await?;
-            say(t!("放入 {} 个文件：{} → {}", "{} files in: {} -> {}", n, c.from, c.to));
+            say(t!("放入 {} 個檔案：{} → {}", "{} files in: {} -> {}", n, c.from, c.to));
         }
 
         let mut code = 0;
@@ -351,7 +351,7 @@ impl Session {
                     Some(n) => code = n,
                     None => return Err(e),
                 }
-                say(t!("步骤“{}”失败，代码 {}", "step \"{}\" failed with code {}", s.name, code));
+                say(t!("步驟「{}」失敗，代碼 {}", "step \"{}\" failed with code {}", s.name, code));
                 break;
             }
         }
@@ -365,7 +365,7 @@ impl Session {
         if opts.screenshot {
             let to = dir.join(SCREENSHOT);
             if let Err(e) = self.vmrun(true, 120, &["captureScreen", &self.vmx, &to.to_string_lossy()]).await {
-                say(t!("截图失败：{:#}", "the screenshot failed: {:#}", e));
+                say(t!("截圖失敗：{:#}", "the screenshot failed: {:#}", e));
             }
         }
         Ok(code)
@@ -387,7 +387,7 @@ impl Session {
                 match self.vmrun(true, 60, &probe).await {
                     Ok(_) => return Ok(()),
                     Err(e) if format!("{e:#}").contains("Invalid user name or password") => {
-                        bail!(t!("测试虚拟机的账号或密码不对", "the test VM's user name or password is wrong"))
+                        bail!(t!("測試虛擬機的帳號或密碼不對", "the test VM's user name or password is wrong"))
                     }
                     Err(_) => {}
                 }
@@ -397,21 +397,21 @@ impl Session {
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
-        bail!(t!("等了 5 分钟，虚拟机里的 VMware Tools 还没准备好", "VMware Tools in the VM was not ready after 5 minutes"))
+        bail!(t!("等了 5 分鐘，虛擬機裡的 VMware Tools 還沒準備好", "VMware Tools in the VM was not ready after 5 minutes"))
     }
 
     /// Packs the matching files into one archive, because `vmrun` copies one file
     /// at a time and slowly.
     async fn copy_in(&self, dir: &Path, c: &crate::proto::Copy, i: usize) -> Result<usize> {
         let (pack, n) = pack(dir, &c.from, i)?;
-        ensure!(n > 0, t!("没有符合 {} 的文件可以放进虚拟机", "no files match {} to copy into the VM", c.from));
+        ensure!(n > 0, t!("沒有符合 {} 的檔案可以放進虛擬機", "no files match {} to copy into the VM", c.from));
         let to = if c.to.contains(':') { c.to.replace('/', r"\") } else { format!(r"{GUEST_DIR}\{}", c.to.replace('/', r"\")) };
         let there = format!(r"{GUEST_DIR}\in{i}.tar.gz");
         self.vmrun(true, 1800, &["CopyFileFromHostToGuest", &self.vmx, &pack.to_string_lossy(), &there]).await?;
         self.make_dir(&to).await?;
         self.vmrun(true, 1800, &["runProgramInGuest", &self.vmx, r"C:\Windows\System32\tar.exe", "-xf", &there, "-C", &to])
             .await
-            .context(t!("在虚拟机里解开文件", "unpacking files in the VM"))?;
+            .context(t!("在虛擬機裡解開檔案", "unpacking files in the VM"))?;
         Ok(n)
     }
 }
@@ -471,8 +471,8 @@ mod tests {
 
     #[test]
     fn reads_a_vmx() {
-        let v = parse_vmx(".encoding = \"UTF-8\"\r\ndisplayName = \"ERP 测试机\"\r\nmemsize = \"8192\"\r\nnumvcpus = \"4\"\r\nguestOS = \"windows9-64\"\r\n");
-        assert_eq!(v, Vmx { name: "ERP 测试机".into(), memory_mb: 8192, cpus: 4, os: "windows".into() });
+        let v = parse_vmx(".encoding = \"UTF-8\"\r\ndisplayName = \"ERP 測試機\"\r\nmemsize = \"8192\"\r\nnumvcpus = \"4\"\r\nguestOS = \"windows9-64\"\r\n");
+        assert_eq!(v, Vmx { name: "ERP 測試機".into(), memory_mb: 8192, cpus: 4, os: "windows".into() });
         assert_eq!(parse_vmx("guestOS = \"arm-windows11-64\"").os, "windows");
         assert_eq!(parse_vmx("guestOS = \"ubuntu-64\"").os, "linux");
     }

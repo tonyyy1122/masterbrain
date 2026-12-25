@@ -243,7 +243,7 @@ async fn only_owner_devices_may_let_others_in_or_approve() {
     let plain = Node::member(&lan(), &host, "plain", false).await;
     for req in [Request::Approvals, Request::StopAll, Request::Resume, Request::Audit { last: 1 }] {
         let e = plain.d.live_link().await.call(&req).await.unwrap_err().to_string();
-        assert!(e.contains("owner") || e.contains("管理装置"), "{e}");
+        assert!(e.contains("owner") || e.contains("管理裝置"), "{e}");
     }
     let me = plain.id_of("plain").await;
     for ask in [
@@ -429,7 +429,7 @@ async fn a_task_runs_only_where_it_was_approved_to() {
     hub.hand_out_to(&jobs[0].id, "evil", &pc.id_of("pc").await);
     for _ in 0..200 {
         if let Some(e) = pc.d.live_worker().await.turned_down("evil") {
-            assert!(e.contains("approved to run here") || e.contains("核准的不是在这里"), "{e}");
+            assert!(e.contains("approved to run here") || e.contains("核准的不是在這裡"), "{e}");
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

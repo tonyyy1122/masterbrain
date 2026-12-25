@@ -27,25 +27,25 @@ By contributing you agree that your work is under the [Apache License 2.0](LICEN
 
 ## 中文
 
-现在最有用的，是有人在真的几台电脑上试过，然后告诉我们结果，成功或卡住都好。请[开一个 issue](https://github.com/tonyyy1122/masterbrain/issues/new/choose)，中文、英文都可以。
+現在最有用的，是有人在真的幾台電腦上試過，然後告訴我們結果，成功或卡住都好。請[開一個 issue](https://github.com/tonyyy1122/masterbrain/issues/new/choose)，中文、英文都可以。
 
 ### 改程式
 
-比小修正大的改动，请先开一个 issue 讨论做法，免得白花时间。
+比小修正大的改動，請先開一個 issue 討論做法，免得白花時間。
 
 ```
 cargo build
 cargo test
 ```
 
-- 需要 Rust 1.91 以上。没装 `dotnet` 或 MSBuild 的电脑，会跳过真的编译 .NET 的测试；每个 pull request 都会在 GitHub 上跑这些测试。
-- 使用者看得到的文字，中文和英文写在一起：Rust 用 `t!`，`assets/app.js` 用 `T`。只会一种的话，写那一种，再说明一下。
-- 改了使用者会做或会看到的东西，也请改 `docs/` 里的说明，可以的话两种语言都改。
-- 新版要能和前一版一起用。会影响到的文件写在[发布说明](docs/releasing.md)。
-- 改到配对、核准、签名或更新时，要有测试证明该挡的有挡住，[安全说明](docs/security.zh.md)也要保持正确。
+- 需要 Rust 1.91 以上。沒裝 `dotnet` 或 MSBuild 的電腦，會跳過真的編譯 .NET 的測試；每個 pull request 都會在 GitHub 上跑這些測試。
+- 使用者看得到的文字，中文和英文寫在一起：Rust 用 `t!`，`assets/app.js` 用 `T`。只會一種的話，寫那一種，再說明一下。
+- 改了使用者會做或會看到的東西，也請改 `docs/` 裡的說明，可以的話兩種語言都改。
+- 新版要能和前一版一起用。會影響到的檔案寫在[發布說明](docs/releasing.md)。
+- 改到配對、核准、簽名或更新時，要有測試證明該擋的有擋住，[安全說明](docs/security.zh.md)也要保持正確。
 
-在 pull request 里写清楚：使用者会感觉到什么不同，你测了什么、没测什么。
+在 pull request 裡寫清楚：使用者會感覺到什麼不同，你測了什麼、沒測什麼。
 
-不要把钥匙、配对码、密码，或不能公开的程式码放进 issue 或 pull request。
+不要把鑰匙、配對碼、密碼，或不能公開的程式碼放進 issue 或 pull request。
 
-你贡献的内容和其他部分一样，用 [Apache License 2.0](LICENSE) 授权。
+你貢獻的內容和其他部分一樣，用 [Apache License 2.0](LICENSE) 授權。

@@ -302,10 +302,10 @@ impl Worker {
         let vm_ok = item.task.vm.as_ref().is_none_or(|v| v.name.is_empty() || v.name == a.vm);
         ensure!(
             me.work && os_ok && vm_ok && (needs.machine.is_empty() || needs.machine == me.name),
-            t!("这个任务核准的不是在这里跑", "this task was not approved to run here")
+            t!("這個任務核准的不是在這裡跑", "this task was not approved to run here")
         );
         // And this machine's own settings have the last word.
-        ensure!(config.grants.allows(item.task.kind), t!("这台电脑没有允许做这种工作", "this machine is not allowed to do this kind of work"));
+        ensure!(config.grants.allows(item.task.kind), t!("這台電腦沒有允許做這種工作", "this machine is not allowed to do this kind of work"));
         project::check_task(&item.name, &item.task)?;
         let Reply::Source { files, results } = self.link.call(&Request::Source { id: a.id.clone() }).await? else { bail!("unexpected reply") };
         let files = rules.files_for(&a.order, &order, a.index, files, &results)?;
@@ -321,7 +321,7 @@ impl Worker {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
         self.store.lay_out(&files, dir)?;
-        log.say(t!("收到 {} 个文件", "got {} files", files.len()));
+        log.say(t!("收到 {} 個檔案", "got {} files", files.len()));
         match a.task.kind {
             Kind::Build | Kind::Test => self.run_steps(a, dir, log, cancel).await,
             Kind::VmTest => self.run_in_vm(a, config, dir, log, cancel, keep).await,
@@ -363,12 +363,12 @@ impl Worker {
                 End::Exit(code) => {
                     return Ok(Finish {
                         exit_code: code,
-                        error: t!("步骤“{}”失败，代码 {}", "step \"{}\" failed with code {}", s.name, code),
+                        error: t!("步驟「{}」失敗，代碼 {}", "step \"{}\" failed with code {}", s.name, code),
                         ..Default::default()
                     });
                 }
                 End::Cancelled => return Ok(Finish { cancelled: true, ..Default::default() }),
-                End::TimedOut => bail!(t!("超过时间上限，已停止", "stopped: it went past its time limit")),
+                End::TimedOut => bail!(t!("超過時間上限，已停止", "stopped: it went past its time limit")),
             }
         }
         Ok(Finish { ok: true, outputs: self.gather(dir, &a.task.outputs, log)?, ..Default::default() })
@@ -397,7 +397,7 @@ impl Worker {
     fn gather(&self, dir: &Path, globs: &[String], log: &JobLog) -> Result<Vec<FileRef>> {
         let out = project::collect(dir, globs, &self.store)?;
         if !globs.is_empty() {
-            log.say(t!("带回 {} 个文件", "bringing back {} files", out.len()));
+            log.say(t!("帶回 {} 個檔案", "bringing back {} files", out.len()));
         }
         Ok(out)
     }
@@ -417,9 +417,9 @@ impl Worker {
         let report = vmware::Report { log: &move |s| l1.say(s), step: &move |s, i, n| l2.step(s, i, n) };
         let ran = vm.test(&a.task, dir, &report).await;
         if ran.is_ok() && *keep.borrow() && !*cancel.borrow() {
-            log.say(t!("虚拟机留着没关，用完按取消", "the VM is left on; cancel when you are done with it"));
+            log.say(t!("虛擬機留著沒關，用完按取消", "the VM is left on; cancel when you are done with it"));
             log.kept.send_replace(true);
-            log.step(t!("虚拟机留给你使用", "the VM is yours to use"), 1, 1);
+            log.step(t!("虛擬機留給你使用", "the VM is yours to use"), 1, 1);
             runner::raised(cancel.clone()).await;
             vm.off().await;
             // The test itself was over; letting go of the VM does not undo its result.
@@ -439,18 +439,18 @@ impl Worker {
         let mut globs = a.task.outputs.clone();
         globs.push(vmware::SCREENSHOT.into());
         globs.extend(a.task.vm.iter().flat_map(|v| &v.copy_out).map(|c| c.to.clone()));
-        let error = if code == 0 { String::new() } else { t!("虚拟机里的测试失败，代码 {}", "the test in the VM failed with code {}", code) };
+        let error = if code == 0 { String::new() } else { t!("虛擬機裡的測試失敗，代碼 {}", "the test in the VM failed with code {}", code) };
         Ok(Finish { ok: code == 0, exit_code: code, error, outputs: self.gather(dir, &globs, log)?, ..Default::default() })
     }
 
     async fn run_session(&self, a: &Checked, dir: &Path, before: &[FileRef], log: &Arc<JobLog>, cancel: watch::Receiver<bool>) -> Result<Finish> {
-        let program = self.latest().tools.get("claude").cloned().context(t!("没有装 Claude Code", "Claude Code is not installed"))?;
+        let program = self.latest().tools.get("claude").cloned().context(t!("沒有裝 Claude Code", "Claude Code is not installed"))?;
         let version = tokio::process::Command::from(crate::sys::quiet(&program)).arg("--version").output().await?;
         develop::check_version(&String::from_utf8_lossy(&version.stdout))?;
         // Read the project's own rules before the session can touch them.
         let rules = Project::load(dir).unwrap_or_default();
 
-        log.step(t!("Claude 正在改代码", "Claude is editing the code"), 1, 1);
+        log.step(t!("Claude 正在改程式碼", "Claude is editing the code"), 1, 1);
         let cmd = develop::command(&program, dir, &a.task.develop.clone().unwrap_or_default(), &a.instruction);
         let last = Mutex::new((String::new(), None));
         let end = self
@@ -467,10 +467,10 @@ impl Worker {
         let summary: Vec<String> = said.lines().filter(|l| !l.trim().is_empty()).take(20).map(|l| log.redact.lock().unwrap().line(l)).collect();
         match end {
             End::Cancelled => return Ok(Finish { cancelled: true, ..Default::default() }),
-            End::TimedOut => bail!(t!("超过时间上限，已停止", "stopped: it went past its time limit")),
+            End::TimedOut => bail!(t!("超過時間上限，已停止", "stopped: it went past its time limit")),
             End::Exit(code) if code != 0 || ok != Some(true) => {
                 let error = t!(
-                    "Claude 没有做完：{}",
+                    "Claude 沒有做完：{}",
                     "Claude did not finish: {}",
                     if said.is_empty() { log.text().lines().last().unwrap_or("").to_string() } else { said }
                 );
@@ -482,9 +482,9 @@ impl Worker {
         // Files the scan would hold back were never sent, so they cannot be missing.
         let (outputs, deleted, refused) = develop::changes(before, after.files);
         for r in &refused {
-            log.say(t!("没有采用对 {} 的改动，因为它会影响权限或设置", "the change to {} was not taken, because it affects permissions or settings", r));
+            log.say(t!("沒有採用對 {} 的改動，因為它會影響權限或設定", "the change to {} was not taken, because it affects permissions or settings", r));
         }
-        log.say(t!("改了 {} 个文件，删除 {} 个", "{} files changed, {} removed", outputs.len(), deleted.len()));
+        log.say(t!("改了 {} 個檔案，刪除 {} 個", "{} files changed, {} removed", outputs.len(), deleted.len()));
         Ok(Finish { ok: true, outputs, deleted, summary, ..Default::default() })
     }
 }
@@ -509,7 +509,7 @@ impl JobLog {
         JobLog {
             id,
             all: Default::default(),
-            at: Mutex::new((t!("准备文件", "getting files"), 0, 0)),
+            at: Mutex::new((t!("準備檔案", "getting files"), 0, 0)),
             kept: watch::channel(false).0,
             done: watch::channel(false).0,
             gauge: Gauge::default(),

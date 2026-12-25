@@ -1,24 +1,24 @@
-name: I tried it / 我试过了
-description: How it went on your computers, whether it worked or not. / 在你的电脑上用起来如何，成功或卡住都可以。
+name: I tried it / 我試過了
+description: How it went on your computers, whether it worked or not. / 在你的電腦上用起來如何，成功或卡住都可以。
 body:
   - type: textarea
     id: computers
     attributes:
-      label: Your computers / 你的电脑
-      description: Which is the host, which do the work, and their systems. / 哪台是主机，哪些干活，各是什么系统。
+      label: Your computers / 你的電腦
+      description: Which is the host, which do the work, and their systems. / 哪台是主機，哪些執行工作，各是什麼系統。
     validations:
       required: true
   - type: textarea
     id: did
     attributes:
-      label: What you ran / 你跑了什么
-      description: For example .NET Framework with MSBuild, or a test in VMware. / 例如用 MSBuild 编译 .NET Framework，或在 VMware 里测试。
+      label: What you ran / 你跑了什麼
+      description: For example .NET Framework with MSBuild, or a test in VMware. / 例如用 MSBuild 編譯 .NET Framework，或在 VMware 裡測試。
     validations:
       required: true
   - type: textarea
     id: result
     attributes:
-      label: How it went / 结果如何
-      description: What worked, what did not, and what was hard to understand. / 哪些成功、哪些卡住、哪里看不懂。
+      label: How it went / 結果如何
+      description: What worked, what did not, and what was hard to understand. / 哪些成功、哪些卡住、哪裡看不懂。
     validations:
       required: true

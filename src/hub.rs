@@ -177,7 +177,7 @@ impl Hub {
             // Jobs from before orders were signed cannot be run by anyone.
             for j in inner.saved.jobs.values_mut().filter(|j| !j.state.done() && !hub.job_file(&j.id, "order").exists()) {
                 (j.state, j.finished) = (State::Cancelled, now());
-                j.error = t!("更新之后要重新送一次", "send it again after the update");
+                j.error = t!("更新之後要重新送一次", "send it again after the update");
             }
             hub.save(&inner);
         }
@@ -313,7 +313,7 @@ impl Hub {
         // The key was proven in the handshake. If it is not on the list, not a
         // single request is read.
         if !self.lock().rules.members.contains_key(&id) {
-            self.audit_stranger(&id, "refused", t!("没配对的电脑想连线", "an unpaired machine tried to connect"));
+            self.audit_stranger(&id, "refused", t!("沒配對的電腦想連線", "an unpaired machine tried to connect"));
             conn.close(403u32.into(), b"not paired");
             return;
         }
@@ -382,7 +382,7 @@ impl Hub {
         let reply = if yes {
             Reply::Paired { host_name: self.name.clone(), rules }
         } else {
-            Reply::Error { message: t!("主机没有同意这台电脑加入", "the host did not let this machine join") }
+            Reply::Error { message: t!("主機沒有同意這台電腦加入", "the host did not let this machine join") }
         };
         write_msg(&mut tx, &reply).await?;
         tx.finish()?;
@@ -398,7 +398,7 @@ impl Hub {
         let Inner { phone, rules, .. } = &mut *inner;
         ensure!(
             rules.owner(&self.id),
-            t!("这台主机已经不能核准，请用管理装置加电脑", "this host may not approve any more; add computers from an owner device")
+            t!("這台主機已經不能核准，請用管理裝置加電腦", "this host may not approve any more; add computers from an owner device")
         );
         f(phone, rules)
     }
@@ -469,7 +469,7 @@ impl Hub {
             let say = inner.phone.wrong();
             drop(inner);
             let left = if let PhoneSay::Wrong { left, .. } = say { left } else { 0 };
-            self.audit(&short(id), "phone_wrong", t!("还能试 {} 次，共 {} 次", "{} of {} tries left", left, TRIES));
+            self.audit(&short(id), "phone_wrong", t!("還能試 {} 次，共 {} 次", "{} of {} tries left", left, TRIES));
             return Ok(say);
         };
         let name = free_name(&inner.rules, id, &clean_name(&t.name));
@@ -534,7 +534,7 @@ impl Hub {
         let sends = inner.rules.may_send(who);
         let jobs = &inner.saved.jobs;
         let own = |id: &str| jobs.get(id).is_some_and(|j| j.machine == who || j.submitter == who);
-        let only_works = || t!("这台电脑只干活，不能派工作，也看不到别台的工作", "this machine only does work; it may not send any or see that of others");
+        let only_works = || t!("這台電腦只執行工作，不能派工作，也看不到別台的工作", "this machine only does work; it may not send any or see that of others");
         match req {
             Request::Change { .. }
             | Request::Want { .. }
@@ -547,7 +547,7 @@ impl Hub {
             | Request::StopAll
             | Request::Resume
             | Request::Audit { .. } => {
-                ensure!(device.owner, t!("只有管理装置能做这件事", "only an owner device may do this"));
+                ensure!(device.owner, t!("只有管理裝置能做這件事", "only an owner device may do this"));
             }
             Request::Submit(_) | Request::StartWork { .. } | Request::Retry { .. } | Request::Keep { .. } => {
                 ensure!(sends, only_works());
@@ -627,7 +627,7 @@ impl Hub {
                 inner.seen.remove(&id);
                 inner.heard.remove(&id);
                 for j in inner.saved.jobs.values_mut().filter(|j| j.machine == id && j.state.active()) {
-                    interrupt(j, t!("那台电脑已被移除", "that machine was removed"));
+                    interrupt(j, t!("那台電腦已被移除", "that machine was removed"));
                 }
                 self.fail_followers(inner);
             }
@@ -658,7 +658,7 @@ impl Hub {
     fn refuse(&self, inner: &mut Inner, key: &str) {
         for j in inner.saved.jobs.values_mut().filter(|j| j.approval == key && matches!(j.state, State::Queued | State::NeedsApproval)) {
             (j.state, j.finished) = (State::Cancelled, now());
-            j.error = t!("这个任务没有获得核准", "this task was not approved");
+            j.error = t!("這個任務沒有獲得核准", "this task was not approved");
         }
         self.fail_followers(inner);
     }
@@ -727,7 +727,7 @@ impl Hub {
                 let mut first = true;
                 for j in &work.jobs {
                     let Some(job) = inner.saved.jobs.get_mut(j) else { continue };
-                    ensure!(job.state.done() || job.state == State::Waiting, t!("还在进行中", "it is still going"));
+                    ensure!(job.state.done() || job.state == State::Waiting, t!("還在進行中", "it is still going"));
                     if job.state == State::Succeeded {
                         continue;
                     }
@@ -752,7 +752,7 @@ impl Hub {
                 let job = ids
                     .iter()
                     .find(|i| inner.saved.jobs.get(*i).is_some_and(|j| j.task.kind == Kind::VmTest && !j.state.done()))
-                    .with_context(|| t!("没有还在进行的虚拟机测试", "there is no VM test still going"))?
+                    .with_context(|| t!("沒有還在進行的虛擬機測試", "there is no VM test still going"))?
                     .clone();
                 self.audit(&who_name, "keep_vm", &job);
                 if let Some(j) = inner.saved.jobs.get_mut(&job) {
@@ -902,7 +902,7 @@ impl Hub {
     }
 
     fn submit(&self, inner: &mut Inner, who: &str, who_name: &str, s: Submit) -> Result<Reply> {
-        ensure!(!inner.saved.stopped, t!("现在是“全部停止”，先按恢复", "everything is stopped; resume first"));
+        ensure!(!inner.saved.stopped, t!("現在是「全部停止」，先按恢復", "everything is stopped; resume first"));
         ensure!(s.order.by == who, "that order is signed by another machine");
         ensure!(s.order.body.len() <= 256 * 1024 && s.title.len() <= 1000, "too much at once");
         let order = inner.rules.check_order(&s.order, Some(now()))?;
@@ -921,9 +921,9 @@ impl Hub {
         let work_id = if s.work.is_empty() { new_id() } else { s.work.clone() };
         let work = match inner.saved.works.get(&work_id) {
             Some(w) => {
-                ensure!(w.submitter == who, t!("这个任务是在另一台电脑上开的", "that work was started on another machine"));
-                ensure!(w.merged.is_none(), t!("它已经合并了", "it is already merged"));
-                ensure!(w.jobs.iter().all(|j| inner.saved.jobs.get(j).is_none_or(|j| j.state.done())), t!("上一轮还在进行中", "the last round is still going"));
+                ensure!(w.submitter == who, t!("這個任務是在另一台電腦上開的", "that work was started on another machine"));
+                ensure!(w.merged.is_none(), t!("它已經合併了", "it is already merged"));
+                ensure!(w.jobs.iter().all(|j| inner.saved.jobs.get(j).is_none_or(|j| j.state.done())), t!("上一輪還在進行中", "the last round is still going"));
                 w.clone()
             }
             None => {
@@ -985,7 +985,7 @@ impl Hub {
         let ok = inner.rules.approved.contains_key(&job.approval);
         if let Some(job) = inner.saved.jobs.get_mut(id) {
             job.state = if ok { State::Queued } else { State::NeedsApproval };
-            job.reason = if ok { String::new() } else { t!("等你在管理装置上核准", "waiting for your approval on an owner device") };
+            job.reason = if ok { String::new() } else { t!("等你在管理裝置上核准", "waiting for your approval on an owner device") };
         }
         Ok(())
     }
@@ -1024,7 +1024,7 @@ impl Hub {
                 if let Some(j) = inner.saved.jobs.get_mut(&id) {
                     j.state = State::Cancelled;
                     j.finished = now();
-                    j.error = t!("前一步没有成功", "the step before it did not succeed");
+                    j.error = t!("前一步沒有成功", "the step before it did not succeed");
                 }
             }
         }
@@ -1054,7 +1054,7 @@ impl Hub {
                 j.state = State::Queued;
                 changed = true;
             } else if j.delivered {
-                interrupt(j, t!("那台电脑重新启动或关过 masterbrain", "that machine restarted, or masterbrain was closed on it"));
+                interrupt(j, t!("那台電腦重新啟動或關過 masterbrain", "that machine restarted, or masterbrain was closed on it"));
                 changed = true;
             }
         }
@@ -1223,17 +1223,17 @@ impl Hub {
                     job.state = State::Running;
                     job.started = now();
                     (job.reason, job.why) = (String::new(), vec![]);
-                    job.step = t!("准备文件", "getting files");
+                    job.step = t!("準備檔案", "getting files");
                     (job.machine, job.machine_name, job.vm) = (p.machine, machine_name, p.vm);
                     (job.reserved_mb, job.reserved_cpus) = (p.reserve_mb, p.cpus);
                 }
                 Err((why, could_wait)) => {
                     job.reason = if why.is_empty() {
-                        t!("没有电脑在线上", "no machine is online")
+                        t!("沒有電腦在線上", "no machine is online")
                     } else if could_wait {
-                        t!("排队：现在没有电脑有空位", "queued: no machine has room right now")
+                        t!("排隊：現在沒有電腦有空位", "queued: no machine has room right now")
                     } else {
-                        t!("没有一台电脑能接：要先改设置", "no machine can take it until a setting changes")
+                        t!("沒有一台電腦能接：要先改設定", "no machine can take it until a setting changes")
                     };
                     job.why = why;
                 }
@@ -1259,7 +1259,7 @@ impl Hub {
                 j.finished = time;
                 changed = true;
             } else if quiet > GIVE_UP_AFTER {
-                interrupt(j, t!("和那台电脑失去联系太久", "that machine has been out of reach for too long"));
+                interrupt(j, t!("和那台電腦失去聯絡太久", "that machine has been out of reach for too long"));
                 changed = true;
             }
         }
@@ -1368,7 +1368,7 @@ fn advice(peaks: &[u64], reserved: u64) -> String {
         return String::new();
     }
     t!(
-        "最近 {} 次最多用了 {} MB，建议把 memory_mb 设成 {}（现在是 {}）",
+        "最近 {} 次最多用了 {} MB，建議把 memory_mb 設成 {}（現在是 {}）",
         "the last {} runs used up to {} MB; consider setting memory_mb to {} (now {})",
         peaks.len(),
         top,
@@ -1455,7 +1455,7 @@ fn blank_job(id: &str, work: &str, project: &str, name: String, task: Task, appr
 }
 
 fn gone() -> String {
-    t!("它已经没有在等了", "it is no longer waiting")
+    t!("它已經沒有在等了", "it is no longer waiting")
 }
 
 fn short(id: &str) -> String {

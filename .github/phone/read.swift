@@ -23,7 +23,7 @@ default:
         .cropped(to: size.insetBy(dx: -50, dy: -50))
     let r = VNRecognizeTextRequest()
     r.recognitionLevel = .accurate
-    r.recognitionLanguages = ["zh-Hans", "en-US"]
+    r.recognitionLanguages = ["zh-Hant", "en-US"]
     out = r
 }
 let picture = CIContext().createCGImage(image, from: image.extent)!

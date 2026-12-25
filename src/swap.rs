@@ -117,7 +117,7 @@ fn files(home: &Home) -> Result<Lock> {
 
 /// Held by the one that runs in the background. The one before may still be going.
 pub fn running(home: &Home) -> Result<Lock> {
-    lock(home, "running.lock", Duration::from_secs(15))?.with_context(|| t!("masterbrain 已经在执行", "masterbrain is already running"))
+    lock(home, "running.lock", Duration::from_secs(15))?.with_context(|| t!("masterbrain 已經在執行", "masterbrain is already running"))
 }
 
 /// Held by an old version for as long as it watches the new one.
@@ -231,7 +231,7 @@ fn repair(home: &Home, starting: bool) -> Result<State> {
     {
         t.starts += 1;
         if t.starts > STARTS {
-            files_back(home, &mut s, t!("启动几次都没有成功", "it was started several times and never came up"), false)?;
+            files_back(home, &mut s, t!("啟動幾次都沒有成功", "it was started several times and never came up"), false)?;
         }
     }
     // On a full disk this is worked out again the next time.
@@ -248,7 +248,7 @@ fn repair(home: &Home, starting: bool) -> Result<State> {
 pub fn check_place(home: &Home) -> Result<()> {
     let _lock = files(home)?;
     let s = repair(home, false)?;
-    ensure!(s.version == VERSION, t!("masterbrain 已经换成 {}，请再打开一次", "masterbrain is {} now; open it again", s.version));
+    ensure!(s.version == VERSION, t!("masterbrain 已經換成 {}，請再打開一次", "masterbrain is {} now; open it again", s.version));
     Ok(())
 }
 
@@ -333,7 +333,7 @@ pub fn watch(home: &Home, mut child: std::process::Child, limit: Duration) -> Re
         match child.try_wait()? {
             // Closed by the person.
             Some(code) if code.success() => return Ok(false),
-            Some(code) => break (t!("新版打不开（{}）", "the new version does not run ({})", code), false),
+            Some(code) => break (t!("新版打不開（{}）", "the new version does not run ({})", code), false),
             None if start.elapsed() > limit => break (no_connection(), true),
             None => std::thread::sleep(Duration::from_millis(200)),
         }
@@ -346,7 +346,7 @@ pub fn watch(home: &Home, mut child: std::process::Child, limit: Duration) -> Re
 }
 
 pub fn no_connection() -> String {
-    t!("新版连不上其他电脑", "the new version could not connect to the other computers")
+    t!("新版連不上其他電腦", "the new version could not connect to the other computers")
 }
 
 /// Starts the copy that runs, on its own, so it outlives whatever called it.
@@ -436,7 +436,7 @@ pub async fn turn(home: &Home, by_person: bool, stop: impl AsyncFnOnce()) -> Res
     }
     ensure!(
         !me.to_string_lossy().contains("/AppTranslocation/"),
-        t!("请先把 masterbrain 拖进“应用程序”文件夹，再从那里打开", "move masterbrain to the Applications folder first, then open it from there")
+        t!("請先把 masterbrain 拖進「應用程式」資料夾，再從那裡打開", "move masterbrain to the Applications folder first, then open it from there")
     );
     if by_person && takes_over(&read(home), &me, &current(home), true) {
         stop().await;

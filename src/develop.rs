@@ -80,7 +80,7 @@ pub fn check_version(text: &str) -> Result<()> {
     let have = (nums.first().copied().unwrap_or(0), nums.get(1).copied().unwrap_or(0), nums.get(2).copied().unwrap_or(0));
     ensure!(
         have >= OLDEST,
-        t!("Claude Code 版本太旧（{}），请在那台电脑执行 claude update", "Claude Code is too old ({}); run claude update on that machine", text.trim())
+        t!("Claude Code 版本太舊（{}），請在那台電腦執行 claude update", "Claude Code is too old ({}); run claude update on that machine", text.trim())
     );
     Ok(())
 }

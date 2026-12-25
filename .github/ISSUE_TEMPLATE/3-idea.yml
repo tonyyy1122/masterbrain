@@ -4,10 +4,10 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: What are you trying to do? / 你想做到什么？
+      label: What are you trying to do? / 你想做到什麼？
     validations:
       required: true
   - type: textarea
     id: idea
     attributes:
-      label: How could masterbrain help? / masterbrain 可以怎么帮忙？
+      label: How could masterbrain help? / masterbrain 可以怎麼幫忙？

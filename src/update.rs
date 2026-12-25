@@ -86,10 +86,10 @@ impl Decided {
     /// Takes this one in place of the one before, if it is newer.
     pub fn take(&mut self, note: Signed, rules: &Rules) -> Result<Wanted> {
         ensure!(note.body.len() <= MAX_LIST * 2, "too much at once");
-        ensure!(rules.owner(&note.by), t!("只有管理装置能决定更新", "only an owner device may decide about updates"));
+        ensure!(rules.owner(&note.by), t!("只有管理裝置能決定更新", "only an owner device may decide about updates"));
         let w: Wanted = note.open()?;
         ensure!(w.group == rules.group, "that decision is for another group of machines");
-        ensure!(w.at <= now() + CLOCK_SLACK, t!("决定更新的时间在未来，这台电脑的时间可能不对", "that decision is from the future; the clock of this machine may be wrong"));
+        ensure!(w.at <= now() + CLOCK_SLACK, t!("決定更新的時間在未來，這台電腦的時間可能不對", "that decision is from the future; the clock of this machine may be wrong"));
         ensure!(w.seq > self.highest(rules), "that decision is older than the last one");
         if self.group != w.group {
             *self = Decided { group: w.group.clone(), ..Default::default() };
@@ -145,7 +145,7 @@ impl Updates {
             let mut tries = if kept.trouble.note == note { kept.trouble.tries } else { 0 };
             // One that does not even start will not do so the next time.
             tries = if b.again { tries + 1 } else { TRIES };
-            let error = t!("{} 没有成功，已换回 {}：{}", "{} did not work, so this is {} again: {}", b.version, VERSION, b.why);
+            let error = t!("{} 沒有成功，已換回 {}：{}", "{} did not work, so this is {} again: {}", b.version, VERSION, b.why);
             kept.trouble = Trouble { note, tries, fetches: 0, not_before: now() + PAUSE.as_secs() * 3 * u64::from(tries), error };
         }
         let u = Updates {
@@ -238,9 +238,9 @@ impl Updates {
             return nothing;
         }
         let cannot = if now() > w.at + LIFETIME {
-            Some(t!("上次的同意超过 30 天了，请再按一次更新", "the last yes was more than 30 days ago; agree again"))
+            Some(t!("上次的同意超過 30 天了，請再按一次更新", "the last yes was more than 30 days ago; agree again"))
         } else if newer(&r.oldest, VERSION) {
-            Some(t!("差太多版，要在这台电脑上手动装一次", "too many versions apart; install it by hand on this machine once"))
+            Some(t!("差太多版，要在這台電腦上手動裝一次", "too many versions apart; install it by hand on this machine once"))
         } else {
             r.part().err().map(|e| format!("{e:#}"))
         };
@@ -302,7 +302,7 @@ impl Updates {
                 let r = Release::open(&s, &release::keys())?;
                 ensure!(
                     !k.seen.get(&s.by).is_some_and(|v| newer(v, &r.version)),
-                    t!("下载页给的版本 {} 比之前看过的旧，没有采用", "the download page shows {}, which is older than what it showed before; not taken", r.version)
+                    t!("下載頁給的版本 {} 比之前看過的舊，沒有採用", "the download page shows {}, which is older than what it showed before; not taken", r.version)
                 );
                 k.seen.insert(s.by.clone(), r.version);
                 k.offer = Some(s);
@@ -326,9 +326,9 @@ impl Updates {
 
     pub fn offer(&self, version: &str) -> Result<Signed> {
         let k = self.kept.lock().unwrap();
-        let s = k.offer.clone().with_context(|| t!("现在没有新版", "there is no new version just now"))?;
+        let s = k.offer.clone().with_context(|| t!("現在沒有新版", "there is no new version just now"))?;
         let r = Release::open(&s, &release::keys())?;
-        ensure!(r.version == version, t!("下载页刚换了别的版本，请再看一次", "the download page has changed; look again"));
+        ensure!(r.version == version, t!("下載頁剛換了別的版本，請再看一次", "the download page has changed; look again"));
         Ok(s)
     }
 
@@ -338,10 +338,10 @@ impl Updates {
         let key = release::read_secret(secret)?;
         ensure!(
             release::keys().contains(&key.public().to_string()),
-            t!("这把钥匙不是 masterbrain 认得的那一把", "masterbrain does not know this key")
+            t!("這把鑰匙不是 masterbrain 認得的那一把", "masterbrain does not know this key")
         );
         let mut k = self.kept.lock().unwrap();
-        let body = k.draft.clone().filter(|d| release::number(d) == number).with_context(|| t!("要签的版本变了，请再看一次", "the version to sign has changed; look again"))?;
+        let body = k.draft.clone().filter(|d| release::number(d) == number).with_context(|| t!("要簽的版本變了，請再看一次", "the version to sign has changed; look again"))?;
         let r = Release::read_all(&body)?;
         k.seen.insert(key.public().to_string(), r.version.clone());
         // Exactly what was shown, not something that only means the same.
@@ -397,14 +397,14 @@ impl Updates {
         let room = crate::sys::disk_free(dir);
         ensure!(
             room == 0 || room > (part.size - have) / 1024 / 1024 + 200,
-            t!("硬盘空间不够，只剩 {} MB", "not enough disk space: {} MB left", room)
+            t!("硬碟空間不夠，只剩 {} MB", "not enough disk space: {} MB left", room)
         );
         if have < part.size {
             self.load(r, part, &at, have).await?;
         }
         if !is_file(&at, part).await? {
             let _ = std::fs::remove_file(&at);
-            bail!(t!("下载的文件和签名的不一样，没有采用", "the file that came is not the one that was signed; not taken"));
+            bail!(t!("下載的檔案和簽名的不一樣，沒有採用", "the file that came is not the one that was signed; not taken"));
         }
         swap::may_run(&at)?;
         let _ = std::fs::remove_file(&next);
@@ -415,7 +415,7 @@ impl Updates {
         let said = out.context("no answer").and_then(|o| Ok(String::from_utf8_lossy(&o?.stdout).trim().to_string()));
         if !said.as_ref().is_ok_and(|s| *s == format!("masterbrain {}", r.version)) {
             let _ = std::fs::remove_file(&next);
-            bail!(t!("新版在这台电脑上打不开：{:?}", "the new version does not run on this machine: {:?}", said));
+            bail!(t!("新版在這台電腦上打不開：{:?}", "the new version does not run on this machine: {:?}", said));
         }
         Ok(())
     }
@@ -427,7 +427,7 @@ impl Updates {
             req = req.header("Range", format!("bytes={have}-"));
         }
         let mut res = req.send().await.map_err(|e| e.without_url())?;
-        ensure!(res.status().is_success(), t!("下载页回答 {}", "the download page answered {}", res.status()));
+        ensure!(res.status().is_success(), t!("下載頁回答 {}", "the download page answered {}", res.status()));
         // It may answer with all of it although only the rest was asked for.
         if res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             have = 0;
@@ -438,13 +438,13 @@ impl Updates {
             if have > part.size {
                 drop(f);
                 let _ = std::fs::remove_file(at);
-                bail!(t!("下载的文件比签名的大，没有采用", "the file is larger than the one that was signed; not taken"));
+                bail!(t!("下載的檔案比簽名的大，沒有採用", "the file is larger than the one that was signed; not taken"));
             }
             f.write_all(&c).await?;
             self.show("loading", &r.version, u8::try_from(have * 100 / part.size).unwrap_or(100), "");
         }
         f.sync_all().await?;
-        ensure!(have == part.size, t!("下载到一半断了", "the download was cut short"));
+        ensure!(have == part.size, t!("下載到一半斷了", "the download was cut short"));
         Ok(())
     }
 

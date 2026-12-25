@@ -54,7 +54,7 @@ fn digits(key: &[u8], step: u64) -> String {
 
 /// Six digits as typed.
 pub fn six(typed: &str) -> Result<String> {
-    clean(typed).filter(|d| d.len() == 6).with_context(|| t!("请输入 Authenticator 上的 6 位数", "type the 6 digits that the authenticator shows"))
+    clean(typed).filter(|d| d.len() == 6).with_context(|| t!("請輸入 Authenticator 上的 6 位數", "type the 6 digits that the authenticator shows"))
 }
 
 /// What the app scans.
@@ -140,10 +140,10 @@ pub fn read_code(text: &str) -> Result<(String, [u8; 8])> {
         if lines.len() == LINES
             && let Some(i) = lines.iter().position(|l| l.len() != 16)
         {
-            bail!(t!("第 {} 行有 {} 个数字，应该是 16 个", "line {} has {} digits; it should have 16", i + 1, lines[i].len()));
+            bail!(t!("第 {} 行有 {} 個數字，應該是 16 個", "line {} has {} digits; it should have 16", i + 1, lines[i].len()));
         }
         bail!(t!(
-            "这不是完整的身份码：找到 {} 个数字，应该是 8 行、共 128 个",
+            "這不是完整的身分碼：找到 {} 個數字，應該是 8 行、共 128 個",
             "that is not a whole host code: it has {} digits and should have 8 lines, 128 in all",
             all.len()
         ));
@@ -159,7 +159,7 @@ pub fn read_code(text: &str) -> Result<(String, [u8; 8])> {
     }
     ensure!(
         wrong.is_empty(),
-        t!("第 {} 行和主机画面上的不一样，请对照照片改过来", "line {} is not what the host showed; compare it with the picture", wrong.join(", "))
+        t!("第 {} 行和主機畫面上的不一樣，請對照照片改過來", "line {} is not what the host showed; compare it with the picture", wrong.join(", "))
     );
     let id = EndpointId::from_bytes(raw[..32].try_into()?).map_err(|_| anyhow!("bad machine id"))?;
     Ok((id.to_string(), raw[32..].try_into()?))
@@ -300,18 +300,18 @@ impl Entry {
     /// Opens, once the digits show that the app really has the key and that the
     /// two clocks agree. At home it would be too late to find out.
     pub fn confirm(&mut self, typed: &str, rules: &Rules, now: u64) -> Result<()> {
-        let key = self.draft.with_context(|| t!("请从头再来一次", "start again"))?;
+        let key = self.draft.with_context(|| t!("請從頭再來一次", "start again"))?;
         let (typed, step) = (six(typed)?, now / STEP);
         let is = |s: u64| same_text(&digits(&key, s), &typed);
         let Some(used) = (step - 1..=step + 1).find(|s| is(*s)) else {
             if let Some(far) = (2..=120).find(|d| is(step - d) || is(step + d)) {
                 bail!(t!(
-                    "手机和这台电脑的时间差了约 {} 分钟。请在两边都打开“自动设置时间”，再试一次。",
+                    "手機和這台電腦的時間差了約 {} 分鐘。請在兩邊都打開「自動設定時間」，再試一次。",
                     "the clocks of the phone and this computer differ by about {} minutes; have both set the time automatically and try again",
                     far.div_ceil(2)
                 ));
             }
-            bail!(t!("数字不对。请等下一组数字出现再输入一次。", "those digits are not right; wait for the next ones and try again"));
+            bail!(t!("數字不對。請等下一組數字出現再輸入一次。", "those digits are not right; wait for the next ones and try again"));
         };
         let secret: [u8; 8] = rand::random();
         self.saved.open = Some(Open {
@@ -359,7 +359,7 @@ impl Entry {
     /// The code to take a picture of.
     pub fn code(&mut self, host: &str, now: u64) -> Result<Vec<String>> {
         self.expire(now);
-        let o = self.saved.open.as_ref().with_context(|| t!("手机入口没有开", "setting up by phone is not open"))?;
+        let o = self.saved.open.as_ref().with_context(|| t!("手機入口沒有開", "setting up by phone is not open"))?;
         write_code(host, &secret::open(&o.secret)?.try_into().map_err(|_| anyhow!(FILE))?)
     }
 
@@ -525,7 +525,7 @@ impl<'a> Caller<'a> {
     async fn dial(ep: &Endpoint, host: &HostAddr, secret: &[u8]) -> Result<(Connection, PhoneSay)> {
         let conn = timeout(Duration::from_secs(40), ep.connect(addr_of_text(host)?, ALPN_PHONE)).await.ok().and_then(Result::ok).with_context(|| {
             t!(
-                "连不到主机。它可能在休眠、关机或没有网络，也要是 0.3 以上的版本。这次不算输错，晚点可以再试。",
+                "連不到主機。它可能在休眠、關機或沒有網路，也要是 0.3 以上的版本。這次不算輸錯，晚點可以再試。",
                 "could not reach the host. It may be asleep, off or without a network, and it has to be version 0.3 or later. This does not count as a wrong try; you can try again later."
             )
         })?;
@@ -538,7 +538,7 @@ impl<'a> Caller<'a> {
         match talk.await {
             Ok(say) => Ok((conn, say)),
             Err(_) => bail!(t!(
-                "主机不认得这个身份码。它可能是旧的：主机上重新开过手机入口的话，要用新的那一张照片。",
+                "主機不認得這個身分碼。它可能是舊的：主機上重新開過手機入口的話，要用新的那一張照片。",
                 "the host does not know that code. It may be an old one: if setting up by phone was opened again at the host, use the newer picture."
             )),
         }
@@ -604,7 +604,7 @@ impl<'a> Caller<'a> {
                 let rules = known.then(|| Rules::read(&rules).ok()).flatten();
                 let rules = rules.filter(|r| r.host == self.host.id && r.owner(&me) && addr.id == self.host.id).with_context(|| {
                     t!(
-                        "这台主机证明不了它认得你的手机，没有加入。请确认身份码是从你自己的主机拍的。",
+                        "這台主機證明不了它認得你的手機，沒有加入。請確認身分碼是從你自己的主機拍的。",
                         "this host could not prove that it knows your phone, so this computer did not join. Check that the code is from your own host."
                     )
                 })?;
@@ -619,16 +619,16 @@ fn closed(why: Why, at: u64, name: &str) -> String {
     let ago = now().saturating_sub(at) / 60;
     match why {
         Why::Used => t!(
-            "这个入口已经用过了：{} 在 {} 分钟前加入。如果那不是你的电脑，请尽快到主机的页面移除它。",
+            "這個入口已經用過了：{} 在 {} 分鐘前加入。如果那不是你的電腦，請盡快到主機的頁面移除它。",
             "this code has been used: {} joined {} minutes ago. If that is not your computer, remove it on the host's page as soon as you can.",
             name,
             ago
         ),
         Why::Locked => {
-            t!("输错太多次，入口已经关掉。要到主机上重新开一次。", "there were too many wrong digits, so this is closed; it has to be opened again at the host")
+            t!("輸錯太多次，入口已經關掉。要到主機上重新開一次。", "there were too many wrong digits, so this is closed; it has to be opened again at the host")
         }
-        Why::Expired => t!("身份码过期了。要到主机上重新开一次。", "the code has expired; it has to be opened again at the host"),
-        Why::Closed => t!("主机上已经关掉这个入口。", "this was closed at the host"),
+        Why::Expired => t!("身分碼過期了。要到主機上重新開一次。", "the code has expired; it has to be opened again at the host"),
+        Why::Closed => t!("主機上已經關掉這個入口。", "this was closed at the host"),
     }
 }
 
@@ -674,7 +674,7 @@ pub mod tests {
         assert_eq!(read_code(&text.replace(' ', "")).unwrap(), want);
         assert_eq!(read_code(&text.replace(' ', "\r\n")).unwrap(), want);
         // With what stood around it on the screen, and typical misreadings.
-        let read = format!("masterbrain\n主机的身份码\n10:42\n{}\nLOCK", text.replace('0', "O").replace("11", "l1").replace('5', "S"));
+        let read = format!("masterbrain\n主機的身分碼\n10:42\n{}\nLOCK", text.replace('0', "O").replace("11", "l1").replace('5', "S"));
         if lines.iter().all(|l| clean(&l.replace('0', "O").replace("11", "l1").replace('5', "S")).is_some()) {
             assert_eq!(read_code(&read).unwrap(), want);
         }

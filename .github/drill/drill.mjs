@@ -53,7 +53,7 @@ createServer((q, r) => {
 function publish(version) {
   const file = readFileSync(join(dir, version));
   const part = { name: "masterbrain-test", size: file.length, sha256: sha(file).toString("hex") };
-  site["/latest/download/release.json"] = JSON.stringify({ version, at: Math.floor(Date.now() / 1000), oldest: "0.4.0", zh: "- 测试", en: "- a test", files: { [platform]: part } });
+  site["/latest/download/release.json"] = JSON.stringify({ version, at: Math.floor(Date.now() / 1000), oldest: "0.4.0", zh: "- 測試", en: "- a test", files: { [platform]: part } });
   site[`/download/v${version}/masterbrain-test`] = file;
 }
 
