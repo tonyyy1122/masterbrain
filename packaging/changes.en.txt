@@ -2,6 +2,7 @@
 - Every disk is listed with what is free, and you can choose the one that work goes on.
 - Every computer can be set up from a control computer: what it does, how much of it may be used, and which disk the work goes on. Computers you already have need one tick on their own page first.
 - A host that may not approve can go on building and testing, if you want that.
+- Tests can run in Hyper-V VMs too, not only in VMware.
 - Projects can be added by clicking through folders.
 - Claude Code is found however it was installed, also the one inside Claude Desktop, and you are told if it is not signed in.
 - Clearer names: control computer, host, work computer. The page explains how to give orders from Claude and what projects are for.
