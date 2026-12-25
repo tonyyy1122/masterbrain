@@ -53,8 +53,7 @@ impl Page {
                     let n = s.read(&mut raw).await.unwrap_or(0);
                     let head = String::from_utf8_lossy(&raw[..n]).into_owned();
                     let path = head.split(' ').nth(1).unwrap_or("").to_string();
-                    let from: usize =
-                        head.to_lowercase().split("range: bytes=").nth(1).and_then(|r| r.split('-').next()?.parse().ok()).unwrap_or(0);
+                    let from: usize = head.to_lowercase().split("range: bytes=").nth(1).and_then(|r| r.split('-').next()?.parse().ok()).unwrap_or(0);
                     p.asked.lock().unwrap().push(head);
                     let found = p.files.lock().unwrap().get(&path).cloned();
                     let (code, body) = match found {

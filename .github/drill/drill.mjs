@@ -154,7 +154,7 @@ async function pair(m, owner) {
   const check = await until("the number", async () => (await m.ask("state")).joining?.check);
   const p = await until("the other number", async () => (await host.ask("pair_pending")).pending.find((p) => p.check === check));
   await m.ask("join_confirm", { yes: true });
-  await host.ask("pair_answer", { id: p.id, yes: true, owner });
+  await host.ask("pair_answer", { id: p.id, yes: true, owner, check: p.check });
   await joined;
 }
 

@@ -323,10 +323,7 @@ impl Worker {
         let files = rules.files_for(&a.order, &order, a.index, files, &results)?;
         let a = &Checked { id: a.id.clone(), task: item.task.clone(), vm: a.vm.clone(), instruction: order.instruction.clone() };
 
-        ensure!(
-            crate::disks::ready(config, &self.home.work_dir(config)),
-            t!("放工作的硬碟不見了：{}", "the disk for work is gone: {}", config.work_dir)
-        );
+        ensure!(crate::disks::ready(config, &self.home.work_dir(config)), t!("放工作的硬碟不見了：{}", "the disk for work is gone: {}", config.work_dir));
         std::fs::create_dir_all(dir)?;
         let mut tries = 0;
         while let Err(e) =

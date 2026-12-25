@@ -36,12 +36,12 @@ When you fetch results or merge, your computer checks signatures too, and does n
 
 What keeps strangers out is the 6-digit number that you compare on both computers, not the pairing code.
 
-- **Usually there is nothing to see.** While nobody has pressed **Add a computer**, others on the same network do not see your computers, and a stranger who asks to join is not listened to.
+- **Usually there is nothing to see.** While nobody has pressed **Add a computer**, others on the same network do not see your computers, and a stranger who asks to join is not listened to. A computer that is not set up asks the network who is adding one while its page is open; its name is not in that.
 - **For the 10 minutes after that,** anyone on the same network can see the names of that computer and the host, the host's public key and its network addresses, and can ask to join. Only the first one is heard, and you decide whether it gets in.
-- **How the number is made.** Each side adds a random value. With the keys of both computers and the list to believe, they make up the 6 digits. The values are fixed before they are shown, so someone in between cannot try until the numbers match: each time, they have one chance in a million.
-- **You have to look.** The host lists three numbers. Pick a wrong one and the computer is not let in. The new computer needs your yes too, so that it does not join a false host.
+- **How the number is made.** Each side adds a random value. With the keys of both computers and the list to believe, they make up the 6 digits. The values are fixed before they are shown, so someone in between cannot try until the numbers match. Each time, they have one chance in a million to get in, and three to lead the new computer to a false host, because the other side lists three numbers.
+- **You have to look.** The computer where you pressed **Add a computer** lists three numbers. Pick a wrong one and the computer is not let in. The new computer needs your yes too, so that it does not join a false host.
 - **The 9 digits only find the other computer.** They stand for a throwaway key that iroh's public lookup knows it by. Whoever knows them is where someone on the same network is, and still has to get past the 6 digits.
-- **If someone else gets in first,** you see a name you do not know or a number that does not match. Press **None of these** and start again.
+- **If someone else gets in first,** you see a name you do not know, a number that does not match, or that someone “connected and left again”. Press **None of these** and start again.
 
 ## Adding the first laptop with a phone
 

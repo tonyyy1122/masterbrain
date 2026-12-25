@@ -342,11 +342,11 @@ impl Hub {
         let commit: String = req.commit.chars().take(64).collect();
         let (send_nonce, nonce) = oneshot::channel();
         let (send_answer, answer) = oneshot::channel();
-        {
+        let code = {
             let mut inner = self.lock();
             let at = inner.pairing.codes.iter().position(|(g, until)| *g == req.gate && *until > now()).context("unknown or expired code")?;
             // Works once, whatever the person answers.
-            inner.pairing.codes.remove(at);
+            let code = inner.pairing.codes.remove(at);
             let info = PendingPair {
                 id: id.into(),
                 name: clean_name(&req.name),
@@ -357,7 +357,8 @@ impl Hub {
             };
             // A second try by the same machine takes the place of its first one.
             inner.pairing.pending.insert(id.into(), Joining { info, nonce: Some(send_nonce), answer: Some(send_answer) });
-        }
+            code
+        };
         let talk = async {
             let nonce = tokio::time::timeout(Duration::from_secs(50), nonce).await??;
             write_msg(&mut tx, &Reply::PairNonce { nonce }).await?;
@@ -374,8 +375,12 @@ impl Hub {
         };
         let rules = {
             let mut inner = self.lock();
-            if inner.pairing.pending.get(id).is_some_and(|j| j.info.commit == commit) {
-                inner.pairing.pending.remove(id);
+            if inner.pairing.pending.get(id).is_some_and(|j| j.info.commit == commit)
+                && let Some(gone) = inner.pairing.pending.remove(id)
+                && gone.nonce.is_some()
+            {
+                // It left before the control computer had anything to do with it.
+                inner.pairing.codes.push(code);
             }
             inner.saved.rules.clone()
         };
@@ -1060,7 +1065,11 @@ impl Hub {
         }
         self.fail_followers(inner);
         self.schedule(inner);
-        let mut out = SyncReply { rules: inner.rules.seq, wanted: inner.saved.decided.note.as_ref().map(crate::update::name_of).unwrap_or_default(), ..Default::default() };
+        let mut out = SyncReply {
+            rules: inner.rules.seq,
+            wanted: inner.saved.decided.note.as_ref().map(crate::update::name_of).unwrap_or_default(),
+            ..Default::default()
+        };
         for id in &active {
             match inner.saved.jobs.get(id) {
                 Some(j) if j.machine == who && j.state.active() => {

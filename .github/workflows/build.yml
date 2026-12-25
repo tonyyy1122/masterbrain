@@ -66,6 +66,25 @@ jobs:
           "$program" machines 2>&1 | tee said.txt || true
           grep -q "not set up yet" said.txt
           "$program" stop
+      # Two real programs find each other on this machine's own network, and are
+      # paired by pressing the buttons. No relay is needed for that.
+      - name: Pair in Chrome on one network
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          case "$RUNNER_OS" in
+            Windows) export CHROME="C:/Program Files/Google/Chrome/Application/chrome.exe"; program=dist/masterbrain.exe ;;
+            Linux) export CHROME=google-chrome; program=dist/masterbrain ;;
+            macOS) program=$(find try -type f -path '*/Contents/MacOS/*') ;;
+          esac
+          node .github/phone/pair.mjs "$PWD/$program" pair-pictures near
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: pair-pictures-${{ runner.os }}
+          path: pair-pictures/*
+          if-no-files-found: ignore
+          retention-days: 14
       # The same as the job "phone", without reading the pictures. Over the public relays too.
       - name: Press the buttons in Chrome (Linux)
         if: runner.os == 'Linux'
@@ -73,7 +92,9 @@ jobs:
         timeout-minutes: 5
         env:
           CHROME: google-chrome
-        run: node .github/phone/page.mjs "$PWD/dist/masterbrain" - pictures
+        run: |
+          node .github/phone/page.mjs "$PWD/dist/masterbrain" - pictures
+          node .github/phone/pair.mjs "$PWD/dist/masterbrain" pictures
       # The steps of release.yml that can be tried without publishing anything.
       - name: Try the list for a release (Linux)
         if: runner.os == 'Linux'

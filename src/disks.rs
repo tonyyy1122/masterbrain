@@ -44,6 +44,20 @@ fn unprotected(fs: &str) -> bool {
     ["fat", "fat32", "exfat", "vfat", "msdos"].contains(&fs.to_lowercase().as_str())
 }
 
+/// Mac disks outside the computer are often told to take everyone for the owner.
+#[cfg(target_os = "macos")]
+fn open_to_all(path: &str) -> bool {
+    const IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+    let Ok(path) = std::ffi::CString::new(path) else { return true };
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    let failed = unsafe { libc::statfs(path.as_ptr(), &mut s) } != 0;
+    failed || s.f_flags & IGNORE_OWNERSHIP != 0
+}
+#[cfg(not(target_os = "macos"))]
+fn open_to_all(_: &str) -> bool {
+    false
+}
+
 /// The disk that a path is on, by its place in the list.
 fn disk_of<'a>(path: &Path, disks: impl Iterator<Item = &'a str>) -> Option<usize> {
     let path = path.ancestors().find_map(|a| std::fs::canonicalize(a).ok()).unwrap_or_else(|| path.to_path_buf());
@@ -66,6 +80,11 @@ pub fn survey(home: &Home, config: &Config) -> (Vec<Disk>, u64) {
                 t!("只能讀，不能寫", "read-only")
             } else if unprotected(&fs) {
                 t!("格式是 {}，保護不了裡面的檔案", "formatted as {}, which cannot protect the files on it", fs)
+            } else if open_to_all(&d.mount_point().to_string_lossy()) {
+                t!(
+                    "它設成忽略擁有權，保護不了裡面的檔案。在 Finder 選它，按「取得資訊」，取消最下面的「忽略此卷宗的擁有權」就可以",
+                    "it ignores ownership, so it cannot protect the files on it. Select it in Finder, choose Get Info, and untick “Ignore ownership on this volume” at the bottom"
+                )
             } else {
                 String::new()
             };
@@ -115,7 +134,7 @@ pub fn choose(home: &Home, path: &str, me: &str) -> Result<()> {
         String::new()
     } else {
         ensure!(d.no.is_empty(), t!("這顆不能放工作：{}", "work cannot go on that disk: {}", d.no));
-        folder_on(Path::new(path), me)?.to_string_lossy().into_owned()
+        folder_on(Path::new(path), me, &config)?.to_string_lossy().into_owned()
     };
     home.update(|c| {
         if c.work_dir != to {
@@ -131,16 +150,23 @@ pub fn choose(home: &Home, path: &str, me: &str) -> Result<()> {
 }
 
 /// A folder on that disk which only this user can get into.
-fn folder_on(disk: &Path, me: &str) -> Result<PathBuf> {
+fn folder_on(disk: &Path, me: &str, config: &Config) -> Result<PathBuf> {
+    // What is there counts as ours only if this machine remembers making it. Anyone
+    // could have put a folder of that name on a disk that others use too.
+    let ours = |d: &Path| std::iter::once(&config.work_dir).chain(&config.old_work_dirs).any(|o| Path::new(o) == d);
     for n in 1..10 {
         let dir = disk.join(if n == 1 { FOLDER.into() } else { format!("{FOLDER}-{n}") });
-        match std::fs::symlink_metadata(&dir) {
-            // Someone else's, perhaps of another user of this computer.
-            Ok(m) if !m.is_dir() || std::fs::read_to_string(dir.join(MARK)).ok().is_none_or(|t| t.trim() != me) => continue,
-            Ok(_) => {}
-            Err(_) => std::fs::create_dir(&dir).with_context(|| t!("不能在 {} 建立資料夾", "cannot make a folder on {}", disk.display()))?,
+        if let Ok(m) = std::fs::symlink_metadata(&dir) {
+            if m.is_dir() && ours(&dir) {
+                protect(&dir)?;
+                return Ok(dir);
+            }
+            continue;
         }
+        std::fs::create_dir(&dir).with_context(|| t!("不能在 {} 建立資料夾", "cannot make a folder on {}", disk.display()))?;
         protect(&dir)?;
+        // Nobody else was quicker.
+        ensure!(std::fs::read_dir(&dir)?.next().is_none(), "{} is in use", dir.display());
         std::fs::write(dir.join(MARK), format!("{me}\n"))?;
         return Ok(dir);
     }
@@ -175,19 +201,25 @@ pub fn clean(home: &Home) {
     for d in all {
         let _ = std::fs::remove_dir_all(d.join("jobs"));
     }
-    for d in config.old_work_dirs.iter().map(PathBuf::from).filter(|d| d.join(MARK).is_file()) {
+    if config.old_work_dirs.is_empty() {
+        return;
+    }
+    let left = |d: &str| {
+        let d = Path::new(d);
         // Goes only if nothing else is in it.
-        let _ = std::fs::remove_file(d.join(MARK));
-        let _ = std::fs::remove_dir(&d);
-    }
-    if !config.old_work_dirs.is_empty() {
-        // One that is unplugged is looked at again next time.
-        let left: Vec<String> = config.old_work_dirs.iter().filter(|d| !Path::new(d).parent().is_some_and(Path::is_dir)).cloned().collect();
-        let _ = home.update(|c| {
-            c.old_work_dirs = left;
-            Ok(())
-        });
-    }
+        let only_mark = std::fs::read_dir(d).is_ok_and(|l| l.flatten().all(|e| e.file_name() == MARK));
+        if only_mark {
+            let _ = std::fs::remove_file(d.join(MARK));
+            let _ = std::fs::remove_dir(d);
+        }
+        // One that is still there, or on a disk that is unplugged, is looked at again next time.
+        d.exists() || !d.parent().is_some_and(Path::is_dir)
+    };
+    let left: Vec<String> = config.old_work_dirs.iter().filter(|d| left(d)).cloned().collect();
+    let _ = home.update(|c| {
+        c.old_work_dirs = left;
+        Ok(())
+    });
 }
 
 // ---- Looking through folders ----
@@ -237,7 +269,8 @@ fn hidden(e: &std::fs::DirEntry) -> bool {
 pub fn folders(home: &Home, path: &str) -> Result<Folders> {
     if path.is_empty() {
         let user = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).filter(|p| p.is_dir());
-        let mut list: Vec<Folder> = user.iter().map(|u| Folder { name: t!("我的資料夾", "My folder"), path: u.to_string_lossy().into_owned(), project: false }).collect();
+        let mut list: Vec<Folder> =
+            user.iter().map(|u| Folder { name: t!("我的資料夾", "My folder"), path: u.to_string_lossy().into_owned(), project: false }).collect();
         for d in survey(home, &home.load()?).0 {
             let name = if d.label.is_empty() { d.info.path.clone() } else { format!("{}  {}", d.info.path, d.label) };
             list.push(Folder { name, path: d.info.path, project: false });
@@ -294,11 +327,12 @@ mod tests {
         let (d, disk) = (temp(), temp());
         let home = Home::at(d.path().into()).unwrap();
         // Another user's folder is not touched, nor is a file in the way.
-        write(disk.path(), "masterbrain-work/.masterbrain", "someone else");
+        write(disk.path(), "masterbrain-work/.masterbrain", "me");
         write(disk.path(), "masterbrain-work-2", "a file");
-        let dir = folder_on(disk.path(), "me").unwrap();
+        let dir = folder_on(disk.path(), "me", &Config::default()).unwrap();
         assert!(dir.ends_with("masterbrain-work-3"));
-        assert_eq!(folder_on(disk.path(), "me").unwrap(), dir);
+        let known = Config { work_dir: dir.to_string_lossy().into_owned(), ..Default::default() };
+        assert_eq!(folder_on(disk.path(), "me", &known).unwrap(), dir);
         write(&dir, "jobs/x/out.txt", "still writable");
         #[cfg(unix)]
         {
@@ -320,6 +354,12 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        // Something of the person's own keeps it there.
+        write(&dir, "notes.txt", "mine");
+        clean(&home);
+        assert!(dir.join("notes.txt").exists() && dir.join(MARK).exists() && !dir.join("jobs").exists());
+        assert_eq!(home.load().unwrap().old_work_dirs.len(), 2);
+        std::fs::remove_file(dir.join("notes.txt")).unwrap();
         clean(&home);
         assert!(!dir.exists() && disk.path().join("masterbrain-work").exists());
         assert_eq!(home.load().unwrap().old_work_dirs, [gone]);

@@ -69,7 +69,10 @@ impl Node {
                 if let (Some(p), true) = (pending.get(0), here.is_string()) {
                     assert_eq!(p["check"], here, "both screens must show the same number");
                     self.ask(Ask::JoinConfirm { yes: true }).await?;
-                    return by.ask(Ask::PairAnswer { id: p["id"].as_str().unwrap().into(), yes, owner, check: p["check"].as_str().unwrap().into() }).await.map(drop);
+                    return by
+                        .ask(Ask::PairAnswer { id: p["id"].as_str().unwrap().into(), yes, owner, check: p["check"].as_str().unwrap().into() })
+                        .await
+                        .map(drop);
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -243,7 +246,7 @@ async fn only_owner_devices_may_let_others_in_or_approve() {
     let plain = Node::member(&lan(), &host, "plain", false).await;
     for req in [Request::Approvals, Request::StopAll, Request::Resume, Request::Audit { last: 1 }] {
         let e = plain.d.live_link().await.call(&req).await.unwrap_err().to_string();
-        assert!(e.contains("owner") || e.contains("指揮電腦"), "{e}");
+        assert!(e.contains("control computer") || e.contains("指揮電腦"), "{e}");
     }
     let me = plain.id_of("plain").await;
     for ask in [
@@ -669,6 +672,54 @@ async fn closing_a_code_ends_it_everywhere() {
     assert!(n.ask(Ask::JoinConfirm { yes: true }).await.is_err());
     let code = host.code().await;
     n.join(&host, &code, "pc", true, false).await.unwrap();
+}
+
+/// Someone who comes and goes does not leave the person waiting for nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_connects_and_leaves_is_noticed() {
+    let host = Node::host(&lan()).await;
+    let code = host.code().await;
+    let gate = Code::decode(&code).unwrap().gate();
+    // Gone before the control computer looked: the code is still good.
+    let guest = net::endpoint(iroh::SecretKey::generate(), &lan(), false).await.unwrap();
+    let addr = Code::decode(&code).unwrap().host;
+    let conn = guest.connect(net::addr_of_text(&addr).unwrap(), ALPN_PAIR).await.unwrap();
+    let (mut tx, _rx) = conn.open_bi().await.unwrap();
+    // Not with the hash of a value, so whether it is looked at does not matter here.
+    let req = PairRequest { gate, name: "guest".into(), os: "linux".into(), commit: "00".repeat(32) };
+    net::write_msg(&mut tx, &req).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    conn.close(0u32.into(), b"");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let state = host.ask(Ask::State).await.unwrap();
+    assert!(!state["adding"].is_null() || state["left"] == "guest", "{state}");
+
+    // Stops after it has shown a number: the person is told, and can start again.
+    let code = host.code().await;
+    assert!(host.ask(Ask::State).await.unwrap()["left"].is_null());
+    let n = Node::new(&lan());
+    let stop = async {
+        while host.ask(Ask::PairPending).await.unwrap()["pending"] == json!([]) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // Even after a yes there is a way out.
+        n.ask(Ask::JoinConfirm { yes: true }).await.unwrap();
+        assert_eq!(n.ask(Ask::State).await.unwrap()["joining"]["confirmed"], true);
+        n.ask(Ask::JoinConfirm { yes: false }).await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() }), stop);
+    assert!(joined.is_err());
+    for _ in 0..100 {
+        let s = host.ask(Ask::State).await.unwrap();
+        if s["left"] == "pc" {
+            assert_eq!(s["pending"], json!([]));
+            let code = host.code().await;
+            n.join(&host, &code, "pc", true, false).await.unwrap();
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("nobody was told");
 }
 
 /// Pressing the wrong number, as someone does who did not look, lets nobody in.
@@ -1255,7 +1306,10 @@ impl Node {
         self.ask(Ask::State).await.unwrap()["phone"].clone()
     }
     fn all_files(&self) -> String {
-        ["phone.json", "host.json", "config.json", "audit.log", "updates.json"].iter().filter_map(|f| std::fs::read_to_string(self.d.home.path(f)).ok()).collect()
+        ["phone.json", "host.json", "config.json", "audit.log", "updates.json"]
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(self.d.home.path(f)).ok())
+            .collect()
     }
 }
 

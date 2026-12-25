@@ -220,6 +220,8 @@ struct Candidate {
     /// The check number among others, for the person to pick it out: someone who
     /// only presses "same" without looking would let anyone in.
     choices: Vec<String>,
+    /// The person has let it in, so it does not leave when it stops waiting.
+    welcome: bool,
 }
 
 /// Three numbers in some order, one of them the right one.
@@ -252,6 +254,9 @@ struct Pairing {
     codes: HashMap<String, OpenCode>,
     candidates: BTreeMap<String, Candidate>,
     adding: Option<Adding>,
+    /// Someone used the code and went away again. The person has to hear of it,
+    /// because the code is gone too.
+    left: Option<String>,
     watching: bool,
 }
 
@@ -261,7 +266,8 @@ struct Joining {
     check: String,
     /// Where the same number has to show, if that is known.
     by: String,
-    answer: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// What the person here says about the number. A no counts until the very end.
+    answer: Option<tokio::sync::watch::Sender<Option<bool>>>,
     /// With a phone instead of a pairing code.
     phone: Option<ByPhone>,
 }
@@ -628,6 +634,7 @@ impl Daemon {
             let mut p = self.pairing.lock().unwrap();
             // The one before, which nobody has used, stops working.
             p.codes.retain(|_, c| c.used.is_some());
+            p.left = None;
             p.adding = Some(Adding { code: text.clone(), until, number: number.clone(), ready, _tasks: tasks });
             p.codes.insert(code.gate(), OpenCode { code, until, used: None });
             !std::mem::replace(&mut p.watching, true)
@@ -664,7 +671,17 @@ impl Daemon {
         let mut send = vec![];
         {
             let mut p = self.pairing.lock().unwrap();
-            p.candidates.retain(|id, c| pending.iter().any(|n| n.id == *id && n.commit == c.info.commit));
+            let mut left = None;
+            p.candidates.retain(|id, c| {
+                let there = pending.iter().any(|n| n.id == *id && n.commit == c.info.commit);
+                if !there && !c.welcome {
+                    left = Some(c.info.name.clone());
+                }
+                there
+            });
+            if left.is_some() && p.adding.is_none() {
+                p.left = left;
+            }
             let Pairing { codes, candidates, adding, .. } = &mut *p;
             for n in pending {
                 let Some(open) = codes.get_mut(&n.gate) else { continue };
@@ -677,7 +694,7 @@ impl Daemon {
                         send.push(Request::PairNonce { id: n.id.clone(), nonce: nonce.clone() });
                         // Names are shown to the person and signed, so keep them plain whoever sent them.
                         let info = PendingPair { name: crate::hub::clean_name(&n.name), os: crate::hub::clean_name(&n.os), ..n };
-                        candidates.insert(info.id.clone(), Candidate { info, nonce, check: None, choices: vec![] });
+                        candidates.insert(info.id.clone(), Candidate { info, nonce, check: None, choices: vec![], welcome: false });
                     }
                     Some(c) if c.check.is_none() && !n.reveal.is_empty() => {
                         if crate::trust::sha(&n.reveal) == c.info.commit {
@@ -700,7 +717,10 @@ impl Daemon {
 
     fn pair_pending(&self) -> Vec<Value> {
         let p = self.pairing.lock().unwrap();
-        p.candidates.values().filter_map(|c| Some(json!({ "id": c.info.id, "name": c.info.name, "os": c.info.os, "check": c.check.as_ref()?, "choices": c.choices }))).collect()
+        p.candidates
+            .values()
+            .filter_map(|c| Some(json!({ "id": c.info.id, "name": c.info.name, "os": c.info.os, "check": c.check.as_ref()?, "choices": c.choices })))
+            .collect()
     }
 
     async fn join(&self, text: &str, name: &str, relay: &str) -> Result<Value> {
@@ -711,11 +731,12 @@ impl Daemon {
         }
         let mut config = self.home.load()?;
         ensure!(config.role != Role::Host, t!("這台電腦是主機，不能加入別的主機", "this machine is a host and cannot join another"));
-        let (answer, sure) = tokio::sync::oneshot::channel();
+        let (answer, mut sure) = tokio::sync::watch::channel(None);
         let found = self.looking.known(text);
         // One that nobody has said yes to makes room for the next try.
-        let before = self.joining.lock().unwrap().as_mut().and_then(|j| j.answer.take());
-        if before.is_some_and(|a| a.send(false).is_ok()) {
+        let before = self.joining.lock().unwrap().as_ref().and_then(|j| j.answer.clone()).filter(|a| a.borrow().is_none());
+        if let Some(a) = before {
+            a.send_replace(Some(false));
             for _ in 0..80 {
                 if self.joining.lock().unwrap().is_none() {
                     break;
@@ -760,13 +781,18 @@ impl Daemon {
         };
         // Without a yes here too, someone who had swapped the code could take this
         // machine in while the real host knows nothing of it.
-        let sure = async {
-            match tokio::time::timeout(Duration::from_secs(12 * 60), sure).await {
-                Ok(Ok(true)) => Ok(()),
-                _ => bail!(t!("沒有加入：你沒有確認數字一樣", "did not join: you did not confirm that the numbers match")),
+        let unsure = || t!("沒有加入：你沒有確認數字一樣", "did not join: you did not confirm that the numbers match");
+        let mut stop = sure.clone();
+        let yes = async {
+            match tokio::time::timeout(Duration::from_secs(12 * 60), sure.wait_for(|a| *a == Some(true))).await {
+                Ok(Ok(_)) => Ok(()),
+                _ => bail!(unsure()),
             }
         };
-        let joined = tokio::try_join!(call, sure);
+        let joined = tokio::select! {
+            r = async { tokio::try_join!(call, yes) } => r,
+            _ = stop.wait_for(|a| *a == Some(false)) => Err(anyhow::anyhow!("{}", unsure())),
+        };
         // Also after a no, so that the other side hears of it at once.
         let ep = open.lock().unwrap().take();
         if let Some(ep) = ep {
@@ -901,7 +927,10 @@ impl Daemon {
 
     pub async fn ask(self: &Arc<Self>, ask: Ask) -> Result<Value> {
         // Looking does not hold a new version up. Everything else is let finish.
-        let looking = matches!(ask, Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Folders { .. } | Ask::Host { request: Request::Overview });
+        let looking = matches!(
+            ask,
+            Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Folders { .. } | Ask::Host { request: Request::Overview }
+        );
         self.doing.fetch_add(usize::from(!looking), Ordering::Relaxed);
         let _doing = (!looking).then(|| Doing(&self.doing));
         match ask {
@@ -962,8 +991,8 @@ impl Daemon {
             }
             Ask::JoinConfirm { yes } => {
                 // A yes is about a number, so there has to be one.
-                let tell = self.joining.lock().unwrap().as_mut().filter(|j| !yes || !j.check.is_empty()).and_then(|j| j.answer.take());
-                let _ = tell.context(t!("現在沒有在加入", "nothing is being joined"))?.send(yes);
+                let tell = self.joining.lock().unwrap().as_ref().filter(|j| !yes || !j.check.is_empty()).and_then(|j| j.answer.clone());
+                tell.context(t!("現在沒有在加入", "nothing is being joined"))?.send_replace(Some(yes));
                 Ok(json!({}))
             }
             Ask::Leave => {
@@ -1135,7 +1164,7 @@ impl Daemon {
             Ask::PairPending => Ok(json!({ "pending": self.pair_pending() })),
             Ask::PairClose => {
                 let mut p = self.pairing.lock().unwrap();
-                p.adding = None;
+                (p.adding, p.left) = (None, None);
                 p.codes.retain(|_, c| c.used.is_some());
                 Ok(json!({}))
             }
@@ -1148,6 +1177,15 @@ impl Daemon {
                 // One try only, like the number itself.
                 let right = !yes || right == check;
                 let yes = yes && right;
+                {
+                    let mut p = self.pairing.lock().unwrap();
+                    if !yes {
+                        // Before the host is told: it might not answer, or not want to.
+                        p.candidates.remove(&id);
+                    } else if let Some(c) = p.candidates.get_mut(&id) {
+                        c.welcome = true;
+                    }
+                }
                 if yes {
                     let me = self.key()?.public().to_string();
                     ensure!(id != me, "that is this machine");
@@ -1158,7 +1196,7 @@ impl Daemon {
                     })
                     .await?;
                 } else {
-                    self.link().await?.call(&Request::PairRefuse { id: id.clone() }).await?;
+                    let _ = self.link().await?.call(&Request::PairRefuse { id: id.clone() }).await;
                 }
                 self.pairing.lock().unwrap().candidates.remove(&id);
                 ensure!(
@@ -1271,7 +1309,7 @@ impl Daemon {
             "trouble": *self.trouble.lock().unwrap(),
             "joining": self.joining.lock().unwrap().as_ref().and_then(|j| match &j.phone {
                 Some(p) => Some(json!({ "phone": p })),
-                None => Some(json!({ "check": (!j.check.is_empty()).then_some(&j.check), "by": j.by, "confirmed": j.answer.is_none() })),
+                None => Some(json!({ "check": (!j.check.is_empty()).then_some(&j.check), "by": j.by, "confirmed": j.answer.as_ref().is_some_and(|a| *a.borrow() == Some(true)) })),
             }),
         });
         if config.role == Role::New
@@ -1318,6 +1356,7 @@ impl Daemon {
             out["devices"] = json!(rules.members.values().collect::<Vec<_>>());
             out["host_id"] = json!(rules.host);
             out["pending"] = json!(self.pair_pending());
+            out["left"] = json!(self.pairing.lock().unwrap().left);
             out["adding"] = json!(self.pairing.lock().unwrap().adding.as_ref().map(|a| {
                 let ready = a.ready.load(Ordering::Relaxed);
                 json!({ "code": a.code, "expires": a.until, "number": a.number.as_ref().filter(|_| ready), "wait": a.number.is_some() && !ready })

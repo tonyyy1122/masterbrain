@@ -7,7 +7,8 @@
 //! show afterwards, see `net::check_number`: it covers the whole code, and someone
 //! in between gets one guess in a million before a person looks.
 //!
-//! While no code is open, nothing here listens and nothing is said.
+//! While no code is open, a machine that is set up neither listens here nor says
+//! anything. One that is not set up asks around while its page is open.
 
 use crate::hub::clean_name;
 use crate::net::{self, Code, Setup};

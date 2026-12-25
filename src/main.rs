@@ -409,10 +409,7 @@ async fn up(home: Home, on_trial: bool) -> Result<()> {
     if mcp::running(&home).await {
         // One from before there was a lock, such as the copy inside Claude, makes way.
         let v = daemon::call(&home, &Ask::State).await;
-        ensure!(
-            v.is_ok_and(|v| release::newer(proto::VERSION, &text(&v["version"]))),
-            t!("masterbrain 已經在執行", "masterbrain is already running")
-        );
+        ensure!(v.is_ok_and(|v| release::newer(proto::VERSION, &text(&v["version"]))), t!("masterbrain 已經在執行", "masterbrain is already running"));
         stop(&home).await?;
     }
     let daemon = Daemon::new(home.clone())?;
@@ -500,7 +497,14 @@ async fn update_all(home: &Home) -> Result<()> {
     let u = &s["updates"];
     let (offer, version) = (&u["offer"], text(&u["offer"]["version"]));
     if !offer.is_object() {
-        println!("{}", if text(&u["look_error"]).is_empty() { t!("沒有新版，現在是 {}", "nothing new; this is {}", proto::VERSION) } else { text(&u["look_error"]) });
+        println!(
+            "{}",
+            if text(&u["look_error"]).is_empty() {
+                t!("沒有新版，現在是 {}", "nothing new; this is {}", proto::VERSION)
+            } else {
+                text(&u["look_error"])
+            }
+        );
         return Ok(());
     }
     println!("{version}\n{}", shown(&text(&offer[if lang::chinese() { "zh" } else { "en" }])));

@@ -202,7 +202,7 @@ function joining() {
       el("h3", {}, confirmed ? T(`好，現在到 ${there} 選這個數字`, `Good. Now pick this number on ${there}`) : T(`${there} 上有這個數字嗎？`, `Does ${there} show this number?`)),
       el("div", { class: "number" }, check),
       confirmed
-        ? p(T("那邊選好，這台就加入了。", "Once it is picked there, this computer is in."))
+        ? [p(T("那邊選好，這台就加入了。", "Once it is picked there, this computer is in.")), stop(T("停止", "Stop"))]
         : [p(T(`看 ${there} 的 masterbrain 頁面，那邊會列出數字。`, `Look at the masterbrain page on ${there}. The numbers are listed there.`)),
           el("div", { class: "row" }, button(T("有，一樣", "Yes, it is there"), () => ask("join_confirm", { yes: true }), "main"), stop(T("沒有，停止", "No, stop")))]);
   }
@@ -284,7 +284,7 @@ function phone() {
         line(true, T("接著電源，蓋子打開，螢幕鎖定。不要登出。", "It is on power with the lid open, and the screen is locked. Do not sign out.")),
         el("li", {}, el("label", { class: "check" }, auto, T("開機登入後自動執行", "Start when you sign in to this computer"))),
         line(false, T("如果它重新開機，要有人登入一次才會再連上。", "If it restarts, someone has to sign in once before it can be reached again."))),
-      p(T("回家後：在筆電打開 masterbrain，在「加入主機」貼上這 8 行數字，再輸入手機上的 6 位數。", "At home: open masterbrain on the laptop, paste these 8 lines under “Join a host”, and type the 6 digits on your phone.")),
+      p(T("回家後：在筆電打開 masterbrain，展開「不在同一個網路，或這裡找不到它？」，貼上這 8 行數字，再輸入手機上的 6 位數。", "At home: open masterbrain on the laptop, open “On another network, or not found here?”, paste these 8 lines, and type the 6 digits on your phone.")),
       button(T("拍好了", "I have the picture"), () => { wizard = null; }, "main"));
   }
   const said = !open && past && {
@@ -338,6 +338,12 @@ function adding() {
   const a = S.adding;
   if (!S.devices || S.pending?.length) return null;
   const start = (kind) => button(T("加一台電腦", "Add a computer"), () => ask("pair_open"), kind);
+  if (!a && S.left) {
+    return el("div", { class: "card ask" }, el("h3", {}, T(`${S.left} 連上又離開了，沒有加入`, `${S.left} connected and left again; it is not in`)),
+      p(T("可能是那邊按了停止，或網路斷了。要加它的話，再按一次「加一台電腦」。", "Someone may have pressed Stop there, or the network failed. To add it, press “Add a computer” again.")),
+      p(T("不認得這個名稱的話，可能是同一個網路裡的別人。它什麼都沒拿到，再加一次就好。", "If you do not know that name, it may be someone else on your network. They got nothing; just start again.")),
+      el("div", { class: "row" }, start("main"), button(T("不用了", "Not now"), () => ask("pair_close"))));
+  }
   if (!a) {
     if (S.devices.length > 1) return null;
     return el("div", { class: "card ask" }, el("h3", {}, T("接著，加上你的其他電腦", "Next, add your other computers")),
@@ -621,7 +627,7 @@ function disks() {
         try {
           await ask("work_disk", { path: d.path });
           say(T(`新的工作會放在 ${diskName(d.path)}。正在跑的會在原來那顆做完。`, `New work goes on ${diskName(d.path)}. What is running now finishes where it is.`));
-        } catch (e) { say(e.message, true); }
+        } catch (e) { say(e.message, true); shown.here = ""; }
         refresh(true);
       });
       return el("label", { class: "check top disk" }, i, el("div", { class: "grow" },
@@ -786,7 +792,7 @@ function devices() {
         !isHost && (!d.owner || others) && careful(T("移除", "Remove"), T("會馬上斷線，它上面的工作會中斷。", "It is cut off at once and its jobs are interrupted."), () => ask("remove_device", { id: d.id }))),
         isHost && d.owner && others && dim(T("主機整天開著，不常有人看著。拿掉它的核准權，就算它被入侵，也不能叫其他電腦執行沒核准過的東西。", "The host is on all day with nobody watching. Without the right to approve, it cannot make the others run anything new even if someone breaks into it.")));
     }),
-    S.devices.length > 1 && !S.adding && el("div", { class: "card" }, button(T("加一台電腦", "Add a computer"), async () => { await ask("pair_open"); scrollTo({ top: 0, behavior: "smooth" }); }, "main")),
+    S.devices.length > 1 && !S.adding && !S.left && el("div", { class: "card" }, button(T("加一台電腦", "Add a computer"), async () => { await ask("pair_open"); scrollTo({ top: 0, behavior: "smooth" }); }, "main")),
   ];
 }
 
@@ -964,7 +970,7 @@ function draw() {
   part("joining", S.joining, joining);
   part("last", [S.devices?.find((d) => d.id === S.host_id)?.owner, S.is_host], last);
   part("phone", [S.phone, wizard, S.reachable, S.autostart, S.devices?.map((d) => [d.id, d.owner])], phone);
-  part("adding", [S.adding, S.devices?.length, S.pending?.length, S.relay, S.adding && Math.floor(tick / 6)], adding);
+  part("adding", [S.adding, S.left, S.devices?.length, S.pending?.length, S.relay, S.adding && Math.floor(tick / 6)], adding);
   part("pending", S.pending, pending);
   part("approvals", S.approvals, approvals);
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);
@@ -974,7 +980,7 @@ function draw() {
   const c = S.check;
   part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
-  part("devices", [S.devices, S.host_id, !!S.adding], devices);
+  part("devices", [S.devices, S.host_id, !!S.adding || !!S.left], devices);
   // On its own, so that it does not redraw a question that is being answered.
   part("behind", S.behind, behind);
 }

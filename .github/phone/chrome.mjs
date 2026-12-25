@@ -67,7 +67,7 @@ const all = [];
 export async function machine(name, lang = "zh") {
   const home = mkdtempSync(join(tmpdir(), name + "-"));
   const env = { ...process.env, MASTERBRAIN_HOME: home, MASTERBRAIN_LANG: lang };
-  const run = (...args) => execFileSync(process.argv[2], args, { env, encoding: "utf8" });
+  const run = (...args) => execFileSync(process.argv[2], args, { env, encoding: "utf8", timeout: 60000, stdio: ["ignore", "pipe", "pipe"] });
   run("start");
   const door = JSON.parse(readFileSync(join(home, "door.json")));
   const ask = async (op, args = {}) => (await fetch(`http://127.0.0.1:${door.port}/api`, { method: "POST", headers: { "Content-Type": "application/json", "X-Masterbrain": door.token }, body: JSON.stringify({ op, ...args }) })).json();
