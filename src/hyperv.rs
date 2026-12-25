@@ -276,13 +276,23 @@ Say @{}";
         }
     }
 
+    // By way of files with plain names: Copy-Item takes brackets in a path for a pattern.
+
     pub async fn put(&self, here: &Path, there: &str) -> Result<()> {
-        let script = "Copy-Item -ToSession $s -LiteralPath $a.from -Destination $a.to -Force; Say @{}";
+        let script = "$tmp = Invoke-Command -Session $s { [IO.Path]::GetTempFileName() }
+Copy-Item -ToSession $s -LiteralPath $a.from -Destination $tmp -Force
+Invoke-Command -Session $s -ArgumentList $tmp, $a.to { param($tmp, $to) $ErrorActionPreference = 'Stop'; [IO.File]::Copy($tmp, $to, $true); [IO.File]::Delete($tmp) }
+Say @{}";
         self.inside(1800, script, json!({ "from": here, "to": there })).await.map(drop)
     }
 
     pub async fn get(&self, there: &str, here: &Path) -> Result<()> {
-        let script = "Copy-Item -FromSession $s -LiteralPath $a.from -Destination $a.to -Force; Say @{}";
+        let script = "$tmp = Invoke-Command -Session $s -ArgumentList $a.from { param($from) $ErrorActionPreference = 'Stop'; $t = [IO.Path]::GetTempFileName(); [IO.File]::Copy($from, $t, $true); $t }
+$own = [IO.Path]::GetTempFileName()
+Copy-Item -FromSession $s -LiteralPath $tmp -Destination $own -Force
+[IO.File]::Copy($own, $a.to, $true); [IO.File]::Delete($own)
+Invoke-Command -Session $s -ArgumentList $tmp { param($t) [IO.File]::Delete($t) }
+Say @{}";
         self.inside(600, script, json!({ "from": there, "to": here })).await.map(drop)
     }
 

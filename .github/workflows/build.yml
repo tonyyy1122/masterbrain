@@ -55,13 +55,13 @@ jobs:
           Add-LocalGroupMember -SID S-1-5-32-544 -Member $env:MB_USER
           Enable-PSRemoting -SkipNetworkProfileCheck -Force | Out-Null
           cargo test --locked works_inside_a_session -- --ignored --nocapture
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bad = $LASTEXITCODE
           Get-Service vmms -ErrorAction SilentlyContinue | Format-List Name, Status
-          if (-not (Get-Command New-VM -ErrorAction SilentlyContinue)) { Write-Host '::notice::No Hyper-V on this runner.'; exit 0 }
+          if (-not (Get-Command New-VM -ErrorAction SilentlyContinue)) { Write-Host '::notice::No Hyper-V on this runner.'; exit $bad }
           New-VM -Name mb-drill -Generation 1 -MemoryStartupBytes 64MB -NoVHD | Out-Null
           Checkpoint-VM -Name mb-drill -SnapshotName clean
           cargo test --locked drives_a_real_vm -- --ignored --nocapture
-          exit $LASTEXITCODE
+          exit ($bad -bor $LASTEXITCODE)
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Add the Apple chip half (Mac)
         if: runner.os == 'macOS'
