@@ -11,6 +11,9 @@ pub const ALPN_PAIR: &[u8] = b"masterbrain-pair/2";
 /// Joining with a phone's digits. Refused unless that was opened at the host.
 pub const ALPN_PHONE: &[u8] = b"masterbrain-phone/1";
 
+/// Fetching a pairing code by a short number. See `near`.
+pub const ALPN_OFFER: &[u8] = b"masterbrain-offer/1";
+
 #[cfg(not(feature = "drill"))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "drill")]

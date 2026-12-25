@@ -22,7 +22,7 @@ struct Node {
 }
 
 fn lan() -> Setup {
-    Setup { relay: "off".into(), port: 0, test_ca: true, relay_only: false, host_at: vec![] }
+    Setup { relay: "off".into(), port: 0, test_ca: true, relay_only: false, host_at: vec![], near: 0 }
 }
 
 impl Node {
@@ -69,7 +69,7 @@ impl Node {
                 if let (Some(p), true) = (pending.get(0), here.is_string()) {
                     assert_eq!(p["check"], here, "both screens must show the same number");
                     self.ask(Ask::JoinConfirm { yes: true }).await?;
-                    return by.ask(Ask::PairAnswer { id: p["id"].as_str().unwrap().into(), yes, owner }).await.map(drop);
+                    return by.ask(Ask::PairAnswer { id: p["id"].as_str().unwrap().into(), yes, owner, check: p["check"].as_str().unwrap().into() }).await.map(drop);
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -208,7 +208,7 @@ async fn strangers_get_nowhere() {
     }
     // Has a made-up code.
     let fake = Code { host: addr, secret: "00".repeat(16), rule: "00".repeat(32) };
-    assert!(net::join(&stranger, &fake, "x", |_| panic!("there is no number to show")).await.is_err());
+    assert!(net::join(&stranger, &fake, &[], "x", |_| panic!("there is no number to show")).await.is_err());
 
     // The person says no.
     let n = Node::new(&lan());
@@ -447,6 +447,12 @@ async fn nothing_gets_stuck() {
     let code = host.code().await;
     let join = n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() });
     assert!(tokio::time::timeout(Duration::from_secs(2), join).await.is_err());
+    // It is still there for a page that is opened again, and can be stopped.
+    assert!(n.ask(Ask::State).await.unwrap()["joining"]["check"].is_string());
+    n.ask(Ask::JoinConfirm { yes: false }).await.unwrap();
+    while host.ask(Ask::PairPending).await.unwrap()["pending"] != json!([]) || !n.ask(Ask::State).await.unwrap()["joining"].is_null() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let code = host.code().await;
     n.join(&host, &code, "pc", true, false).await.unwrap();
 
@@ -555,6 +561,166 @@ async fn joining_needs_a_yes_on_the_new_machine_too() {
     assert_eq!(n.ask(Ask::State).await.unwrap()["role"], "new");
 }
 
+/// A free port, so that these tests do not hear each other or a masterbrain that
+/// runs on this machine.
+fn near() -> Setup {
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    Setup { near: port, ..lan() }
+}
+
+impl Node {
+    /// The first computer around here that is taking in a new one.
+    async fn found(&self) -> Value {
+        for _ in 0..200 {
+            let v = self.ask(Ask::State).await.unwrap();
+            if let Some(o) = v["near"].get(0) {
+                return o.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("nothing was found")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_computer_finds_the_others_by_itself() {
+    let at = near();
+    let host = Node::host(&at).await;
+    let n = Node::new(&at);
+    // Nobody pressed "Add a computer": nothing to see.
+    n.ask(Ask::State).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(n.ask(Ask::State).await.unwrap()["near"], json!([]));
+
+    host.code().await;
+    let o = n.found().await;
+    assert_eq!((&o["by"], &o["host"]), (&json!("host"), &json!("host")));
+    let code = o["code"].as_str().unwrap().to_string();
+    n.join(&host, &code, "pc", true, false).await.unwrap();
+    assert_eq!(host.devices().await.len(), 2);
+    // It was good for one. The others do not see it any more, and it has stopped looking.
+    let state = host.ask(Ask::State).await.unwrap();
+    assert_eq!(state["adding"], Value::Null);
+    assert!(n.ask(Ask::State).await.unwrap()["near"].is_null());
+
+    // An owner device that is not the host can do the same.
+    let laptop = Node::member(&at, &host, "laptop", true).await;
+    laptop.ask(Ask::PairOpen).await.unwrap();
+    let m = Node::new(&at);
+    let o = m.found().await;
+    assert_eq!((&o["by"], &o["host"]), (&json!("laptop"), &json!("host")));
+    m.join(&laptop, o["code"].as_str().unwrap(), "pc2", true, false).await.unwrap();
+    assert_eq!(laptop.devices().await.len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_code_ends_it_everywhere() {
+    let at = near();
+    let host = Node::host(&at).await;
+    let code = host.code().await;
+    let n = Node::new(&at);
+    n.found().await;
+    host.ask(Ask::PairClose).await.unwrap();
+    assert_eq!(host.ask(Ask::State).await.unwrap()["adding"], Value::Null);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(n.ask(Ask::State).await.unwrap()["near"], json!([]));
+    // Whoever kept the code gets no number and no list. Nobody is asked.
+    let join = n.ask(Ask::Join { code, name: "pc".into(), relay: String::new() });
+    assert!(tokio::time::timeout(Duration::from_secs(3), join).await.is_err());
+    assert_eq!(host.ask(Ask::PairPending).await.unwrap()["pending"], json!([]));
+    assert!(n.ask(Ask::State).await.unwrap()["joining"]["check"].is_null());
+    // There is nothing to say yes to, and the next try takes the place of this one.
+    assert!(n.ask(Ask::JoinConfirm { yes: true }).await.is_err());
+    let code = host.code().await;
+    n.join(&host, &code, "pc", true, false).await.unwrap();
+}
+
+/// Pressing the wrong number, as someone does who did not look, lets nobody in.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_number_has_to_be_picked_and_there_is_one_try() {
+    let host = Node::host(&lan()).await;
+    let code = host.code().await;
+    let n = Node::new(&lan());
+    let pick = async {
+        for _ in 0..200 {
+            let p = host.ask(Ask::PairPending).await.unwrap()["pending"][0].clone();
+            if p.is_object() {
+                let all: Vec<&str> = p["choices"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+                assert_eq!(all.len(), 3);
+                assert_eq!(all.iter().filter(|c| **c == p["check"]).count(), 1);
+                n.ask(Ask::JoinConfirm { yes: true }).await.unwrap();
+                let id = p["id"].as_str().unwrap().to_string();
+                let wrong = all.iter().find(|c| **c != p["check"]).unwrap().to_string();
+                assert!(host.ask(Ask::PairAnswer { id: id.clone(), yes: true, owner: true, check: wrong }).await.is_err());
+                let right = p["check"].as_str().unwrap().into();
+                assert!(host.ask(Ask::PairAnswer { id, yes: true, owner: true, check: right }).await.is_err());
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("nobody asked to join")
+    };
+    let (joined, ()) = tokio::join!(n.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new() }), pick);
+    assert!(joined.is_err());
+    assert_eq!(host.devices().await.len(), 1);
+}
+
+/// Someone on the network who takes the code first is a different machine with a
+/// different number, and one who answers in the host's place never gets a yes there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_who_overhears_the_code_shows_another_number() {
+    let at = near();
+    let host = Node::host(&at).await;
+    host.code().await;
+    let (n, thief) = (Node::new(&at), Node::new(&at));
+    let code = n.found().await["code"].as_str().unwrap().to_string();
+    let steal = thief.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new() });
+    let look = async {
+        let theirs = loop {
+            let p = host.ask(Ask::PairPending).await.unwrap()["pending"][0].clone();
+            if p.is_object() {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        // The real one comes too late, and there is no second number to confuse them with.
+        let late = n.ask(Ask::Join { code: code.clone(), name: "pc".into(), relay: String::new() }).await;
+        assert!(late.is_err());
+        assert_eq!(host.ask(Ask::PairPending).await.unwrap()["pending"].as_array().unwrap().len(), 1);
+        host.ask(Ask::PairAnswer { id: theirs["id"].as_str().unwrap().into(), yes: false, owner: false, check: String::new() }).await.unwrap();
+    };
+    let (stolen, ()) = tokio::join!(steal, look);
+    assert!(stolen.is_err());
+    assert_eq!(host.devices().await.len(), 1);
+}
+
+/// Home and office, with nine digits to type. The relay is their own here, so its
+/// address has to be given too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_number_works_from_another_network() {
+    let (_, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let away = Setup { relay: url.to_string(), port: 0, test_ca: true, relay_only: true, host_at: vec![], near: 0 };
+    let host = Node::host(&away).await;
+    host.code().await;
+    let mut number = String::new();
+    for _ in 0..200 {
+        if let Some(n) = host.ask(Ask::State).await.unwrap()["adding"]["number"].as_str() {
+            number = n.to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(number.len(), 11);
+    let n = Node::new(&away);
+    // One digit off finds nobody.
+    let last = if number.ends_with('1') { "2" } else { "1" };
+    let wrong = format!("{}{last}", &number[..10]);
+    assert!(n.ask(Ask::Join { code: wrong, name: "pc".into(), relay: String::new() }).await.is_err());
+    n.join(&host, &number.replace(' ', ""), "pc", true, false).await.unwrap();
+    assert_eq!(host.devices().await.len(), 2);
+    assert_eq!(n.view().await.machines.len(), 2);
+}
+
 /// A machine paired by the first version starts over instead of trusting on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_paired_by_an_older_version_has_to_pair_again() {
@@ -629,7 +795,7 @@ async fn a_machine_cannot_touch_jobs_that_are_not_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn works_across_networks_and_after_moving() {
     let (_, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
-    let away = Setup { relay: url.to_string(), port: 0, test_ca: true, relay_only: true, host_at: vec![] };
+    let away = Setup { relay: url.to_string(), port: 0, test_ca: true, relay_only: true, host_at: vec![], near: 0 };
     let office = Node::host(&away).await;
     let home = Node::member(&away, &office, "home-pc", false).await;
     home.grant(|g| g.build = true).await;
@@ -1276,7 +1442,7 @@ async fn an_owner_paired_in_the_usual_way_closes_the_phone_too() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_works_across_networks() {
     let (_, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
-    let away = Setup { relay: url.to_string(), port: 0, test_ca: true, relay_only: true, host_at: vec![] };
+    let away = Setup { relay: url.to_string(), port: 0, test_ca: true, relay_only: true, host_at: vec![], near: 0 };
     let host = Node::host(&away).await;
     host.code().await;
     let (picture, key) = with_a_phone(&host).await;
@@ -1297,7 +1463,7 @@ async fn a_phone_works_across_networks() {
 #[ignore]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_works_over_the_public_relays() {
-    let far = Setup { relay: String::new(), port: 0, test_ca: false, relay_only: true, host_at: vec![] };
+    let far = Setup { relay: String::new(), port: 0, test_ca: false, relay_only: true, host_at: vec![], near: 0 };
     let host = Node::host(&far).await;
     let (picture, key) = with_a_phone(&host).await;
     let mut said = String::new();
@@ -1318,9 +1484,18 @@ async fn a_phone_works_over_the_public_relays() {
 #[ignore]
 #[tokio::test(flavor = "multi_thread")]
 async fn pairs_over_the_public_relays() {
-    let far = Setup { relay: String::new(), port: 0, test_ca: false, relay_only: true, host_at: vec![] };
+    let far = Setup { relay: String::new(), port: 0, test_ca: false, relay_only: true, host_at: vec![], near: 0 };
     let host = Node::host(&far).await;
-    let pc = Node::member(&far, &host, "pc", false).await;
+    host.code().await;
+    let pc = Node::new(&far);
+    // With the short number, which is found over the public lookup.
+    let number = loop {
+        if let Some(n) = host.ask(Ask::State).await.unwrap()["adding"]["number"].as_str() {
+            break n.to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    pc.join(&host, &number, "pc", true, false).await.unwrap();
     assert_eq!(pc.view().await.machines.len(), 2);
     let state = pc.ask(Ask::State).await.unwrap();
     assert_eq!((&state["host"]["relayed"], &state["trouble"]), (&json!(true), &json!("")));

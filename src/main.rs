@@ -11,6 +11,7 @@ mod hub;
 mod lang;
 mod ledger;
 mod mcp;
+mod near;
 mod net;
 mod phone;
 mod project;
@@ -555,11 +556,18 @@ async fn follow(home: &Home, id: &str) -> Result<()> {
 }
 
 async fn pair(home: &Home) -> Result<()> {
-    let code = text(&daemon::call(home, &Ask::PairOpen).await?["code"]);
+    let open = daemon::call(home, &Ask::PairOpen).await?;
     println!(
-        "{}\n\n{code}\n",
-        t!("在新電腦上貼上這串配對碼（10 分鐘內有效，只能用一次）：", "Paste this code on the new machine (works once, for 10 minutes):")
+        "{}",
+        t!(
+            "在新電腦打開 masterbrain。同一個網路的話，它的頁面會自己列出這台，按「加入」就好（10 分鐘內有效，只能用一次）。",
+            "Open masterbrain on the new machine. On the same network its page lists this one by itself; press Join there (works once, for 10 minutes)."
+        )
     );
+    if let Some(n) = open["number"].as_str() {
+        println!("{}", t!("在別的網路就輸入這個數字：{}", "On another network, type this number: {}", n));
+    }
+    println!("{}\n\n{}\n", t!("或貼上這串配對碼：", "Or paste this code:"), text(&open["code"]));
     for _ in 0..600 {
         let v = daemon::call(home, &Ask::PairPending).await?;
         let p = &v["pending"][0];
@@ -567,7 +575,7 @@ async fn pair(home: &Home) -> Result<()> {
             println!("{}", t!("{}（{}）想加入，核對碼 {}", "{} ({}) wants to join, check number {}", text(&p["name"]), text(&p["os"]), text(&p["check"])));
             let ok = yes(&t!("新電腦上顯示的是同一個數字嗎？", "Does the new machine show the same number?"))?;
             let owner = ok && yes(&t!("也讓它當管理裝置（可以加電腦、核准任務）？", "Make it an owner device too (may add machines and approve tasks)?"))?;
-            daemon::call(home, &Ask::PairAnswer { id: text(&p["id"]), yes: ok, owner }).await?;
+            daemon::call(home, &Ask::PairAnswer { id: text(&p["id"]), yes: ok, owner, check: text(&p["check"]) }).await?;
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
