@@ -63,7 +63,10 @@ impl Node {
     }
     async fn join(&self, by: &Node, code: &str, name: &str, yes: bool, owner: bool) -> Result<Value> {
         let answer = async {
-            for _ in 0..200 {
+            // With nine digits the slow hash comes first, and on a busy machine that alone
+            // can take longer than all the rest.
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(60) {
                 let pending = by.ask(Ask::PairPending).await?["pending"].clone();
                 let here = self.ask(Ask::State).await?["joining"]["check"].clone();
                 if let (Some(p), true) = (pending.get(0), here.is_string()) {
