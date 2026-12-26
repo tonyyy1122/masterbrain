@@ -612,7 +612,7 @@ function mayDo(g, r, send, said) {
   const memory = T("總記憶體最多用到", "Total memory in use, at most"), cpu = T("處理器最多用到", "Processor in use, at most");
   return [
     box("build", T("編譯", "Builds")), box("test", T("測試", "Tests")),
-    box("vmtest", T("在虛擬機裡測試", "Tests in a VM"), !r.vmware && !r.hyperv ? (r.os === "windows" ? T("這台沒有 VMware，也沒有打開 Hyper-V", "There is no VMware here, and Hyper-V is not turned on") : T("這台沒有 VMware", "There is no VMware here")) : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
+    box("vmtest", T("在虛擬機裡測試", "Tests in a VM"), !r.vmware && !r.hyperv ? (r.os === "windows" ? T("這台沒有 VMware，也沒有打開 Hyper-V", "There is no VMware here, and Hyper-V is not turned on") : T("這台沒有 VMware", "There is no VMware here")) : r.hyperv?.looking ? T("還在看有哪些虛擬機", "still looking which VMs there are") : !r.vmware && !r.hyperv.ready ? T("這個帳號還不能用 Hyper-V", "Hyper-V cannot be used yet") : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
     box("develop", T("用這台的 Claude Code 改程式碼", "Editing code with the Claude Code on this computer"), said.develop || (tools.includes("claude") ? "" : T("這台沒找到 Claude Code", "Claude Code was not found here"))),
     said.claude,
     el("div", { class: "row" }, memory, num("memory_percent", memory), "%"),
@@ -673,7 +673,7 @@ function vmForm(file) {
       el("label", {}, T("名稱", "Name"), f.name), el("label", {}, hyper ? T("要還原到的檢查點", "Checkpoint to go back to") : T("要還原到的快照", "Snapshot to revert to"), f.snap),
       el("label", {}, T("虛擬機裡的 Windows 帳號", "Windows user in the VM"), f.user), el("label", {}, T("它的密碼（用測試專用的密碼）", "Its password (use one made for testing)"), f.pass),
       !hyper && el("label", {}, T("虛擬機的加密密碼（沒有就留空）", "The VM’s encryption password (if any)"), f.vp),
-      hyper && dim(T("虛擬機裡要是 Windows 10 或 Server 2016 以上。要在桌面上跑有視窗的程式的話，先在裡面登入這個帳號，再拍檢查點。", "It takes Windows 10 or Server 2016 or later in the VM. To run programs with windows on its desktop, sign in there as this user before you make the checkpoint.")),
+      hyper && dim(T("虛擬機裡要是 Windows 10 或 Server 2016 以上。要在桌面上跑有視窗的程式的話，先把它的檢查點類型改成「標準」，在裡面登入這個帳號，再拍檢查點。", "It takes Windows 10 or Server 2016 or later in the VM. To run programs with windows on its desktop, set its checkpoint type to Standard and sign in there as this user before you make the checkpoint.")),
       el("div", { class: "row" }, button(T("確定，可以還原它", "Yes, it may be reverted"), async () => {
         await ask("vm_add", { name: f.name.value, vmx, snapshot: f.snap.value, user: f.user.value, password: f.pass.value, vm_password: f.vp.value });
         close();
@@ -800,7 +800,7 @@ function here() {
         S.host_id && dim(T("這台是指揮電腦。在這裡跑的編譯和測試，程式裡若有壞東西，就能拿到你的核准權。能讓別台跑，就別勾。", "This is a control computer. A bad program in a build or test that runs here could approve things as you. Leave these off if another computer can do it.")),
         mayDo(S.grants, c, send, { vm: T("先在下面標記測試虛擬機", "mark a test VM below first"), claude: claudeHere(c.os), develop: S.is_host && !S.host_id && NO_CODE() }),
         dim(T("包含系統、其他程式和開著的虛擬機。會超過的工作就排隊或換一台。", "Counts the system, other programs and VMs that are on. A job that would pass it waits or goes elsewhere.")))),
-    (v || h?.ready) && el("div", { class: "card" },
+    (v || h?.ready || tests.length > 0) && el("div", { class: "card" },
       el("h3", {}, T("虛擬機", "Virtual machines")),
       tests.map((t) => el("div", { class: "vm" }, el("div", { class: "row" }, el("b", {}, t.name), dim(T(`測試用，快照：${t.snapshot}`, `for testing, snapshot: ${t.snapshot}`)), careful(T("取消標記", "Unmark"), "", () => ask("vm_remove", { name: t.name }))))),
       (S.vm_files || []).filter(([, f]) => !marked.has(f)).map(vmForm),

@@ -209,6 +209,9 @@ fn pick_vm<'a>(m: &'a Machine, task: &Task) -> Result<&'a Vm, Fit> {
     // Which of its VMs are on is not known while a program cannot be asked.
     let fits: Vec<&Vm> = fits.filter(|v| broken(if v.hyperv { &m.res.hyperv } else { &m.res.vmware }).is_none()).collect();
     if fits.is_empty() {
+        if m.res.hyperv.as_ref().is_some_and(|h| h.looking) {
+            return Err(Fit::Later(t!("還在看它有哪些虛擬機", "still looking which VMs it has")));
+        }
         if let Some(why) = broken(&m.res.vmware) {
             return Err(Fit::No(t!("VMware 不能用：{}", "VMware cannot be used: {}", why)));
         }

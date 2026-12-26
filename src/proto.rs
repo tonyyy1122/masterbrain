@@ -350,6 +350,9 @@ pub struct VmwareInfo {
     /// The account that may not use Hyper-V yet.
     #[serde(default)]
     pub account: String,
+    /// It has not answered yet since masterbrain started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looking: bool,
 }
 
 /// One disk, without its name, which people choose for themselves.

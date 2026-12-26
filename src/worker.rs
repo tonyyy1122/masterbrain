@@ -458,18 +458,23 @@ impl Worker {
         let (l1, l2) = (log.clone(), log.clone());
         let report = crate::guest::Report { log: &move |s| l1.say(s), step: &move |s, i, n| l2.step(s, i, n) };
         let ran = vm.test(&a.task, dir, &report).await;
+        let off = async || {
+            if let Some(why) = vm.off().await {
+                log.say(t!("關不掉測試虛擬機，請自己關：{}", "the test VM could not be turned off; please turn it off yourself: {}", why));
+            }
+        };
         if ran.is_ok() && *keep.borrow() && !*cancel.borrow() {
             log.say(t!("虛擬機留著沒關，用完按取消", "the VM is left on; cancel when you are done with it"));
             log.kept.send_replace(true);
             log.step(t!("虛擬機留給你使用", "the VM is yours to use"), 1, 1);
             runner::raised(cancel.clone()).await;
-            vm.off().await;
+            off().await;
             // The test itself was over; letting go of the VM does not undo its result.
             return self.vm_result(a, dir, log, ran?);
         }
         // Never turn off a VM that this job did not turn on.
         if vm.touched() {
-            vm.off().await;
+            off().await;
         }
         if *cancel.borrow() {
             return Ok(Finish { cancelled: true, ..Default::default() });
