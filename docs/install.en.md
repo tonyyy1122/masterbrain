@@ -83,7 +83,7 @@ With Hyper-V:
 
 - **Turning Hyper-V on:** it takes Windows Pro, Enterprise or Education. Home does not have it.
 - **Letting your account use it:** if the page says that this account may not use Hyper-V yet, run the line it shows once as an administrator, then sign out and in.
-- **Programs with windows on the desktop:** sign in to the VM as the test user before you make the checkpoint.
+- **Programs with windows on the desktop:** in Hyper-V Manager, set the VM's checkpoint type to Standard (the default, Production, does not keep anyone signed in), then sign in to the VM as the test user before you make the checkpoint.
 
 ## 5. Add a project
 

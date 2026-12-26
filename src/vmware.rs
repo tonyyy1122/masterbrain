@@ -258,14 +258,18 @@ impl Guest {
         verdict(&out).with_context(|| args[0].to_string())
     }
 
-    /// Turns the VM off. Not cancelled by the job's own cancel.
-    pub async fn off(&self) {
+    /// Turns the VM off, and says why if it could not. Not cancelled by the job's own cancel.
+    pub async fn off(&self) -> Option<String> {
         let mut c = tokio::process::Command::from(sys::quiet(&self.vmware.vmrun));
         c.args(["-T", kind()]);
         if !self.vm_password.is_empty() {
             c.args(["-vp", &self.vm_password]);
         }
         let _ = tokio::time::timeout(Duration::from_secs(120), c.args(["stop", &self.vmx, "hard"]).output()).await;
+        match self.is_on() {
+            Ok(false) | Err(_) => None,
+            Ok(true) => Some("vmrun stop".into()),
+        }
     }
 
     pub fn is_on(&self) -> Result<bool> {

@@ -67,9 +67,9 @@ impl Session {
         guest!(self, g => g.secrets())
     }
 
-    /// Turns the VM off. Not cancelled by the job's own cancel.
-    pub async fn off(&self) {
-        guest!(self, g => g.off().await);
+    /// Turns the VM off, and says why if it could not. Not cancelled by the job's own cancel.
+    pub async fn off(&self) -> Option<String> {
+        guest!(self, g => g.off().await)
     }
 
     fn is_on(&self) -> Result<bool> {

@@ -116,7 +116,8 @@ foreach ($g in 'S-1-5-32-578', 'S-1-5-32-544') { if ($who.IsInRole((New-Object S
 if (-not $may) { Say @{ may = $false; who = $me.Name; vms = @() }; return }
 $vms = @(Get-VM | ForEach-Object { @{
   id = [string]$_.Id; name = $_.Name; state = [string]$_.State; cpus = [int]$_.ProcessorCount
-  mb = [long]([Math]::Max([long]$_.MemoryStartup, [long]$_.MemoryAssigned) / 1MB) } })
+  mb = [long]([Math]::Max([long]$_.MemoryStartup, [long]$_.MemoryAssigned) / 1MB)
+  most = $(if ($_.DynamicMemoryEnabled) { [long]($_.MemoryMaximum / 1MB) } else { 0 }) } })
 Say @{ may = $true; who = $me.Name; vms = $vms }";
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -133,24 +134,53 @@ struct One {
     state: String,
     cpus: u32,
     mb: u64,
+    /// How far it may grow by itself, or zero if it does not.
+    #[serde(default)]
+    most: u64,
 }
 
-/// What is not off may have the person's work in it. Saved ones come from our own
-/// tests too, as a snapshot of a VM that was on goes back to that.
+impl One {
+    /// What to set aside for it. The most is 1 TB unless somebody has changed it, so
+    /// up to what Windows with a program in it takes.
+    fn needs(&self) -> u64 {
+        self.mb.max(self.most.min(4096))
+    }
+}
+
+/// Whether it takes memory now.
 fn is_on(state: &str) -> bool {
     !matches!(state, "Off" | "Saved")
+}
+
+/// What is not off may have the person's work in it. That is so for a saved one too:
+/// Hyper-V saves those that are on when the computer is shut down.
+fn in_use(state: &str) -> bool {
+    state != "Off"
 }
 
 struct Looked {
     at: Option<Instant>,
     busy: bool,
     found: Option<Result<Found, String>>,
+    /// How often in a row it could not be asked.
+    failed: u32,
 }
 
-static LOOKED: Mutex<Looked> = Mutex::new(Looked { at: None, busy: false, found: None });
+static LOOKED: Mutex<Looked> = Mutex::new(Looked { at: None, busy: false, found: None, failed: 0 });
 
 pub fn recheck() {
     LOOKED.lock().unwrap_or_else(|e| e.into_inner()).at = None;
+}
+
+impl Looked {
+    /// One time that it does not answer says nothing yet about the VMs.
+    fn put(&mut self, found: Result<Found, String>) {
+        (self.at, self.busy) = (Some(Instant::now()), false);
+        self.failed = if found.is_ok() { 0 } else { self.failed + 1 };
+        if self.failed == 0 || self.failed > 2 || !matches!(self.found, Some(Ok(_))) {
+            self.found = Some(found);
+        }
+    }
 }
 
 /// Starts to look again if it is time, and says what was found the last time.
@@ -160,7 +190,7 @@ fn look() -> Option<Result<Found, String>> {
         l.busy = true;
         std::thread::spawn(|| {
             let found = ask(LOOK, &json!({})).and_then(|v| Ok(serde_json::from_value::<Found>(v)?)).map_err(|e| format!("{e:#}"));
-            *LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = Looked { at: Some(Instant::now()), busy: false, found: Some(found) };
+            LOOKED.lock().unwrap_or_else(|e| e.into_inner()).put(found);
         });
     }
     l.found.clone()
@@ -168,10 +198,16 @@ fn look() -> Option<Result<Found, String>> {
 
 /// Adds Hyper-V and its VMs to what was found of VMware.
 pub fn add(s: &mut Survey, config: &Config) {
-    if here()
-        && let Some(found) = look()
-    {
-        put_in(s, config, found);
+    if !here() {
+        return;
+    }
+    match look() {
+        Some(found) => put_in(s, config, found),
+        // Work for its VMs waits for the answer, and does not go elsewhere for want of them.
+        None => {
+            let problem = t!("還在看有哪些虛擬機", "still looking which VMs there are");
+            s.hyperv = Some(VmwareInfo { product: "Hyper-V".into(), problem, looking: true, ..Default::default() });
+        }
     }
 }
 
@@ -185,25 +221,52 @@ fn put_in(s: &mut Survey, config: &Config, found: Result<Found, String>) {
             info.account = f.who;
         }
         Ok(f) => {
-            for v in f.vms {
-                let key = format!("{MARK}{}", v.id);
-                let test = config.test_vms.iter().find(|t| t.vmx.eq_ignore_ascii_case(&key));
-                let base = test.map(|t| t.name.clone()).unwrap_or(v.name);
+            let test = |v: &One| config.test_vms.iter().find(|t| t.vmx.eq_ignore_ascii_case(&format!("{MARK}{}", v.id)));
+            let free = |s: &Survey, base: &str| {
                 let taken = |n: &String| s.vms.iter().any(|v| v.name == *n);
-                let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") }).find(|n| !taken(n)).unwrap_or_default();
+                (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} ({n})") }).find(|n| !taken(n)).unwrap_or_default()
+            };
+            // Those for testing are known by their names, so they keep them and others give way.
+            let (tests, others): (Vec<One>, Vec<One>) = f.vms.into_iter().partition(|v| test(v).is_some());
+            for v in tests.into_iter().chain(others) {
+                let key = format!("{MARK}{}", v.id);
+                let test = test(&v);
+                let base = test.map(|t| t.name.clone()).unwrap_or(v.name.clone());
+                if test.is_some()
+                    && let Some(i) = s.vms.iter().position(|v| v.name == base && !v.test)
+                {
+                    let other = free(s, &base);
+                    for (n, _) in s.paths.iter_mut().filter(|(n, _)| *n == base) {
+                        n.clone_from(&other);
+                    }
+                    s.vms[i].name = other;
+                }
+                let name = free(s, &base);
                 s.paths.push((name.clone(), key));
                 // Hyper-V does not say what runs in a VM. The way in is there on Windows only.
                 let guest_os = if test.is_some() { "windows" } else { "other" }.into();
-                s.vms.push(Vm { name, memory_mb: v.mb, cpus: v.cpus, guest_os, running: is_on(&v.state), test: test.is_some(), hyperv: true });
+                s.vms.push(Vm {
+                    name,
+                    memory_mb: v.needs(),
+                    cpus: v.cpus,
+                    guest_os,
+                    running: is_on(&v.state) || test.is_some() && in_use(&v.state),
+                    test: test.is_some(),
+                    hyperv: true,
+                });
             }
         }
     }
     s.hyperv = Some(info);
 }
 
-/// The checkpoints of a VM, by their names.
+/// The checkpoints of a VM, by their names. Those that Windows makes by itself at
+/// each start are gone again at the next.
 pub fn snapshots(vmx: &str) -> Result<Vec<String>> {
-    let v = ask("Say @{ names = @(Get-VM -Id ([guid]$a.id) | Get-VMSnapshot | ForEach-Object { $_.Name }) }", &json!({ "id": id_of(vmx)? }))?;
+    let v = ask(
+        "Say @{ names = @(Get-VM -Id ([guid]$a.id) | Get-VMSnapshot | Where-Object { -not $_.IsAutomaticCheckpoint } | ForEach-Object { $_.Name }) }",
+        &json!({ "id": id_of(vmx)? }),
+    )?;
     Ok(serde_json::from_value(v["names"].clone())?)
 }
 
@@ -218,8 +281,8 @@ if ($a.id) { $s = New-PSSession -VMId ([guid]$a.id) -Credential $who } else { $s
 ";
 
 const RUN: &str = "
-$code = Invoke-Command -Session $s -ArgumentList $a.file, $a.desktop {
-  param($file, $desktop)
+$code = Invoke-Command -Session $s -ArgumentList $a.file, $a.desktop, $a.wrap {
+  param($file, $desktop, $text)
   $ErrorActionPreference = 'Stop'
   if (-not $desktop) {
     # What a program writes as an error is no error of ours, only its code is.
@@ -231,7 +294,7 @@ $code = Invoke-Command -Session $s -ArgumentList $a.file, $a.desktop {
   if (-not $on) { throw 'NO-DESKTOP' }
   # Windows of a remote session are seen by nobody. A task of the user who is signed in has a desktop.
   $code = $file + '.code'; $wrap = $file + '.desk.cmd'; $name = 'masterbrain-' + [guid]::NewGuid()
-  Set-Content -LiteralPath $wrap -Encoding Default -Value ('@call \"' + $file + '\"'), ('@echo %errorlevel%>\"' + $code + '\"')
+  Set-Content -LiteralPath $wrap -Encoding Default -Value $text
   $as = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
   $how = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
   Register-ScheduledTask -TaskName $name -Principal $as -Settings $how -Action (New-ScheduledTaskAction -Execute $env:ComSpec -Argument ('/d /c \"' + $wrap + '\"')) | Out-Null
@@ -242,9 +305,15 @@ $code = Invoke-Command -Session $s -ArgumentList $a.file, $a.desktop {
     if ((Get-ScheduledTask -TaskName $name).State -eq 'Running') { $idle = 0 } else { $idle++ }
     if ($idle -gt 40) { throw 'the program did not start on the desktop' }
   }
-  Start-Sleep -Milliseconds 300
+  # The file is there a moment before what is in it.
+  for ($i = 0; $i -lt 20; $i++) {
+    $said = ([string](Get-Content -LiteralPath $code -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim()
+    if ($said -match '^-?\\d+$') { break }
+    Start-Sleep -Milliseconds 200
+  }
   Unregister-ScheduledTask -TaskName $name -Confirm:$false
-  return [int](Get-Content -LiteralPath $code | Select-Object -First 1)
+  if ($said -notmatch '^-?\\d+$') { throw 'the program ended, but not with which code' }
+  return [int]$said
 }
 Say @{ code = [int]($code | Select-Object -Last 1) }";
 
@@ -257,6 +326,12 @@ $all = Get-WmiObject -Namespace $ns -Class Msvm_VirtualSystemManagementService
 $r = $all.GetVirtualSystemThumbnailImage($vm, $w, $h)
 if (-not $r.ImageData) { throw 'no picture' }
 Say @{ w = $w; h = $h; dots = [Convert]::ToBase64String([byte[]]$r.ImageData) }";
+
+/// Runs a command file and leaves its exit code in a file beside it. A digit right
+/// before the arrow would say which output is meant, so the arrow comes first.
+fn wrap(file: &str) -> String {
+    format!("@call \"{file}\"\r\n@>\"{file}.code\" echo %errorlevel%")
+}
 
 pub struct Guest {
     id: String,
@@ -302,20 +377,32 @@ impl Guest {
 
     pub fn is_on(&self) -> Result<bool> {
         let v = ask("Say @{ state = [string](Get-VM -Id ([guid]$a.id)).State }", &json!({ "id": self.id }))?;
-        Ok(is_on(v["state"].as_str().unwrap_or("")))
+        Ok(in_use(v["state"].as_str().unwrap_or("")))
     }
 
-    /// Turns the VM off. Not cancelled by the job's own cancel.
-    pub async fn off(&self) {
+    /// Turns the VM off, and says why if it could not. Not cancelled by the job's own cancel.
+    pub async fn off(&self) -> Option<String> {
         let id = json!({ "id": self.id });
         let script = "$vm = Get-VM -Id ([guid]$a.id)
 if ($vm.State -eq 'Saved') { Remove-VMSavedState -VM $vm } elseif ($vm.State -ne 'Off') { Stop-VM -VM $vm -TurnOff -Force }
-Say @{}";
-        let done = tokio::task::spawn_blocking(move || ask(script, &id)).await;
-        if let Ok(Err(e)) = done {
-            eprintln!("turning a test VM off: {e:#}");
-        }
+Say @{ state = [string](Get-VM -Id ([guid]$a.id)).State }";
+        // While it is starting or going back to a checkpoint, Hyper-V turns this down.
+        let start = Instant::now();
+        let left = loop {
+            let id = id.clone();
+            let why = match tokio::task::spawn_blocking(move || ask(script, &id)).await {
+                Ok(Ok(v)) if v["state"] == "Off" => break None,
+                Ok(Ok(v)) => v["state"].to_string(),
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(e) => e.to_string(),
+            };
+            if start.elapsed() > Duration::from_secs(120) {
+                break Some(why);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        };
         recheck();
+        left
     }
 
     pub async fn revert(&self) -> Result<()> {
@@ -381,7 +468,7 @@ Say @{}";
 
     /// Runs a command file and returns its exit code.
     pub async fn run(&self, there: &str, desktop: bool, limit: u64) -> Result<i32> {
-        match self.inside(limit, RUN, json!({ "file": there, "desktop": desktop })).await {
+        match self.inside(limit, RUN, json!({ "file": there, "desktop": desktop, "wrap": wrap(there) })).await {
             Ok(v) => Ok(i32::try_from(v["code"].as_i64().context("no exit code")?)?),
             Err(e) if e.to_string().contains("NO-DESKTOP") => bail!(no_desktop()),
             Err(e) => Err(e),
@@ -405,8 +492,8 @@ Say @{}";
 
 fn no_desktop() -> String {
     t!(
-        "這個測試要在虛擬機的桌面上跑，但裡面沒有人登入。請在虛擬機登入測試帳號，再重新拍檢查點。",
-        "this test runs on the VM's desktop, but nobody is signed in there. Sign in to the VM as the test user and make the checkpoint again."
+        "這個測試要在虛擬機的桌面上跑，但裡面沒有人登入。請先在 Hyper-V 把這台虛擬機的檢查點類型改成「標準」，在虛擬機登入測試帳號，再重新拍檢查點。",
+        "this test runs on the VM's desktop, but nobody is signed in there. In Hyper-V, set this VM's checkpoint type to Standard, sign in to the VM as the test user, and make the checkpoint again."
     )
 }
 
@@ -455,24 +542,59 @@ mod tests {
 
     #[test]
     fn vms_are_listed_beside_those_of_vmware() {
-        let one = |id: &str, name: &str, state: &str| One { id: id.into(), name: name.into(), state: state.into(), cpus: 2, mb: 4096 };
+        let one = |id: &str, name: &str, state: &str| One { id: id.into(), name: name.into(), state: state.into(), cpus: 2, mb: 4096, most: 0 };
         let config = Config {
             test_vms: vec![TestVm { name: "win-test".into(), vmx: format!("{MARK}{}", ID.to_uppercase()), ..Default::default() }],
             ..Default::default()
         };
         let mut s = Survey::default();
-        s.vms.push(Vm { name: "erp".into(), ..Default::default() });
-        let vms = vec![one(ID, "測試機", "Off"), one(&ID.replace('0', "9"), "erp", "Running")];
+        for n in ["erp", "win-test"] {
+            s.vms.push(Vm { name: n.into(), ..Default::default() });
+            s.paths.push((n.into(), format!("{n}.vmx")));
+        }
+        let vms = vec![one(&ID.replace('0', "9"), "erp", "Running"), one(ID, "測試機", "Off")];
         put_in(&mut s, &config, Ok(Found { may: true, who: "pc\\me".into(), vms }));
         let v: Vec<_> = s.vms.iter().map(|v| (v.name.as_str(), v.guest_os.as_str(), v.running, v.test, v.hyperv)).collect();
-        assert_eq!(v[1..], [("win-test", "windows", false, true, true), ("erp (2)", "other", true, false, true)]);
-        assert!(s.hyperv.as_ref().unwrap().ready && s.paths.len() == 2 && s.paths.iter().all(|(_, p)| ours(p)));
+        assert_eq!(v[2..], [("win-test", "windows", false, true, true), ("erp (2)", "other", true, false, true)]);
+        assert_eq!((v[1].0, s.paths[1].0.as_str()), ("win-test (2)", "win-test (2)"), "the one for testing keeps its name");
+        assert!(s.hyperv.as_ref().unwrap().ready && s.paths.len() == 4 && s.paths[2..].iter().all(|(_, p)| ours(p)));
 
         let mut s = Survey::default();
         put_in(&mut s, &config, Ok(Found { may: false, who: "pc\\me".into(), vms: vec![] }));
         let i = s.hyperv.unwrap();
         assert!(!i.ready && i.problem.contains("pc\\me") && s.vms.is_empty());
         assert!(is_on("Paused") && is_on("Running") && is_on("Starting") && !is_on("Off") && !is_on("Saved"));
+        assert!(in_use("Saved") && !in_use("Off"));
+        let grows = |mb, most| One { mb, most, ..Default::default() }.needs();
+        assert_eq!([grows(1024, 1 << 20), grows(1024, 2048), grows(8192, 1 << 20), grows(1024, 0)], [4096, 2048, 8192, 1024]);
+    }
+
+    #[test]
+    fn one_time_without_an_answer_does_not_lose_the_vms() {
+        let mut l = Looked { at: None, busy: true, found: None, failed: 0 };
+        l.put(Err("x".into()));
+        assert!(matches!(l.found, Some(Err(_))), "nothing is known yet");
+        l.put(Ok(Found::default()));
+        l.put(Err("x".into()));
+        l.put(Err("x".into()));
+        assert!(matches!(l.found, Some(Ok(_))) && !l.busy);
+        l.put(Err("x".into()));
+        assert!(matches!(l.found, Some(Err(_))));
+    }
+
+    /// Every code comes back as it is, one digit or more.
+    #[cfg(windows)]
+    #[test]
+    fn the_code_of_a_program_on_the_desktop_is_kept() {
+        let d = crate::testutil::temp();
+        let file = d.path().join("s 1.cmd");
+        for code in [0, 1, 2, 7, 9, 10, 255, -1] {
+            crate::testutil::write(d.path(), "s 1.cmd", &format!("@exit /b {code}\r\n"));
+            crate::testutil::write(d.path(), "w.cmd", &wrap(&file.to_string_lossy()));
+            std::process::Command::new("cmd").args(["/d", "/c"]).arg(d.path().join("w.cmd")).status().unwrap();
+            let said = std::fs::read_to_string(d.path().join("s 1.cmd.code")).unwrap();
+            assert_eq!(said.trim(), code.to_string());
+        }
     }
 
     /// A VM without a disk, made by the build's script: enough for everything but
@@ -500,7 +622,7 @@ mod tests {
         let picture = g.picture(&to).await;
         println!("picture: {picture:?}, {:?} bytes", std::fs::metadata(&to).map(|m| m.len()));
         println!("inside, where there is no system: {:?}", g.inside(60, "Say @{}", json!({})).await);
-        g.off().await;
+        assert_eq!(g.off().await, None);
         assert!(!g.is_on().unwrap());
         picture.unwrap();
     }
