@@ -274,7 +274,7 @@ pub fn machines_text(o: &Overview, projects: &Value) -> String {
             out += &format!("  tools: {}\n", r.tools.keys().cloned().collect::<Vec<_>>().join(", "));
         }
         if !r.kits.is_empty() {
-            let names: Vec<&str> = r.kits.iter().map(|k| k.title.as_str()).collect();
+            let names: Vec<String> = crate::install::known().into_iter().filter(|k| r.kits.iter().any(|h| h.name == k.name)).map(|k| k.title).collect();
             out += &format!("  not there, but the user can have it installed from the masterbrain page: {}\n", names.join(", "));
         }
         for d in &r.disks {

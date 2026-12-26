@@ -578,9 +578,11 @@ function machines() {
 }
 
 /** Build tools that a computer lacks, and putting them there. */
-function missing(r, send) {
-  const now = r.install || {}, kits = r.kits || [];
-  const title = kits.find((k) => k.name === now.name)?.title || now.name;
+function missing(r, send, asked) {
+  // What it is called and which terms it has comes from this computer, not from the one that lacks it.
+  const own = S.kits || [], now = r.install || {};
+  const kits = own.filter((k) => (r.kits || []).some((h) => h.name === k.name));
+  const title = own.find((k) => k.name === now.name)?.title || now.name;
   const going = ["loading", "installing", "asking"].includes(now.state);
   const said = {
     loading: ["blue", T(`正在下載 ${title}…`, `Downloading ${title}…`)],
@@ -593,7 +595,7 @@ function missing(r, send) {
   return el("details", { class: "small", open: going || now.state === "failed" }, el("summary", {}, T("還沒裝的工具", "Tools that are not there")),
     said && el("div", { class: said[0] }, said[1]),
     kits.map((k) => el("div", { class: "row" }, el("span", { class: "grow" }, k.title, " ", el("a", { href: k.terms, target: "_blank", rel: "noreferrer" }, T("授權條款", "terms")), k.asks && dim(T("Windows 會在那台電腦上問一次，要有人在那裡按「是」。會用掉好幾 GB。", "Windows asks once on that computer, and someone has to press Yes there. It takes several GB."))),
-      !going && careful(T("安裝", "Install"), T(`安裝就代表你同意 ${k.title} 的授權條款。`, `Installing means that you agree to the terms of ${k.title}.`), () => send({ install: k.name })))));
+      !going && !asked && careful(T("安裝", "Install"), T(`安裝就代表你同意 ${k.title} 的授權條款。`, `Installing means that you agree to the terms of ${k.title}.`), () => send({ install: k.name })))));
 }
 
 /** The ticks and limits of one computer, this one or another. `send` takes what has changed. */
@@ -617,7 +619,7 @@ function mayDo(g, r, send, said) {
     said.claude,
     el("div", { class: "row" }, memory, num("memory_percent", memory), "%"),
     el("div", { class: "row" }, cpu, num("cpu_percent", cpu), "%"),
-    missing(r, send),
+    missing(r, send, said.asked),
   ];
 }
 
@@ -642,7 +644,7 @@ function setMachine(m) {
     const silent = m.id === S.host_id && !S.devices.find((d) => d.id === m.id)?.owner;
     return [
       s && (s.over ? el("div", { class: "red small" }, T("上次的設定沒有生效：", "The last change did not take effect: ") + (s.error || "?")) : el("div", { class: "blue small" }, T(`已送出，等 ${m.name} 收到…`, `Sent. Waiting for ${m.name} to take it in…`))),
-      mayDo(g, r, send, { vm: T("要先在它自己的頁面標記測試虛擬機，因為要輸入密碼", "Mark a test VM on its own page first, because that takes a password"), develop: silent && NO_CODE() }),
+      mayDo(g, r, send, { vm: T("要先在它自己的頁面標記測試虛擬機，因為要輸入密碼", "Mark a test VM on its own page first, because that takes a password"), develop: silent && NO_CODE(), asked: going.install }),
       disks.length > 1 && el("div", { class: "small" }, T("工作放哪顆硬碟：", "Which disk the work goes on:")),
       disks.length > 1 && disks.map((d) => {
         const i = el("input", { type: "radio", name: "disk-" + m.id, checked: d.path === on });

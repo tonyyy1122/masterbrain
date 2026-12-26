@@ -1295,6 +1295,9 @@ impl Daemon {
             }
             Ask::SetMachine { id, set } => {
                 set.check()?;
+                if let Some(name) = &set.install {
+                    ensure!(crate::install::known().iter().any(|k| k.name == *name), t!("不認得這個工具：{}", "that tool is not known here: {}", name));
+                }
                 let me = self.me()?;
                 if id == me {
                     let home = self.home.clone();
@@ -1397,6 +1400,7 @@ impl Daemon {
             "test_vms": config.test_vms.iter().map(|v| json!({ "name": v.name, "vmx": v.vmx, "snapshot": v.snapshot, "user": v.user })).collect::<Vec<_>>(),
             "tasks_here": self.places()?,
             "autostart": claude::autostart_on(&self.home),
+            "kits": crate::install::known(),
             "updates": self.updates.state(self.trust.get().ok().as_ref()),
             "trouble": *self.trouble.lock().unwrap(),
             "joining": self.joining.lock().unwrap().as_ref().and_then(|j| match &j.phone {
