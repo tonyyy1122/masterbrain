@@ -406,7 +406,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_dotnet_that_cannot_build_does_not_count() {
         let d = temp();
@@ -419,6 +418,7 @@ mod tests {
         assert!(!only_runs(&p));
     }
 
+    #[cfg(unix)]
     #[test]
     fn claude_code_is_asked_whether_it_is_signed_in() {
         use std::os::unix::fs::PermissionsExt;
