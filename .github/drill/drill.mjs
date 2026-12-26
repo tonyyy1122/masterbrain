@@ -190,12 +190,13 @@ async function release(version) {
     console.log((await page.text("#updates")).replace(/^/gm, "   | "));
     return void console.log(`-- ${version}: signed and agreed to on the page`);
   }
-  await laptop.ask("update_look");
-  const { draft } = (await laptop.ask("state")).updates;
-  if (draft?.version !== version) throw new Error("the version to sign is not shown");
-  await laptop.ask("publisher_sign", { key, number: draft.number });
   // It may be changing over once more just then, to try the version before again.
-  await until("the laptop to agree", async () => { await laptop.ask("update_all", { version }); return true; });
+  const steady = (op, args) => until(`the laptop: ${op}`, async () => ({ said: await laptop.ask(op, args) }));
+  await steady("update_look");
+  const { draft } = (await steady("state")).said.updates;
+  if (draft?.version !== version) throw new Error("the version to sign is not shown");
+  await steady("publisher_sign", { key, number: draft.number });
+  await steady("update_all", { version });
   console.log(`-- ${version}: signed and agreed to`);
 }
 async function everyoneOn(version, seconds) {

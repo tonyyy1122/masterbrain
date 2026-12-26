@@ -155,7 +155,12 @@ const RUN: &str = "
 $code = Invoke-Command -Session $s -ArgumentList $a.file, $a.desktop {
   param($file, $desktop)
   $ErrorActionPreference = 'Stop'
-  if (-not $desktop) { & $env:ComSpec /d /c $file | Out-Null; return $LASTEXITCODE }
+  if (-not $desktop) {
+    # What a program writes as an error is no error of ours, only its code is.
+    $ErrorActionPreference = 'Continue'
+    & $env:ComSpec /d /c $file 2>&1 | Out-Null
+    return $LASTEXITCODE
+  }
   $on = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 })
   if (-not $on) { throw 'NO-DESKTOP' }
   # Windows of a remote session are seen by nobody. A task of the user who is signed in has a desktop.
@@ -311,7 +316,7 @@ Say @{}";
     }
 
     pub async fn unpack(&self, pack: &str, to: &str) -> Result<()> {
-        let script = "$r = Invoke-Command -Session $s -ArgumentList $a.from, $a.to { param($f, $d) & $env:SystemRoot\\System32\\tar.exe -xf $f -C $d | Out-Null; $LASTEXITCODE }
+        let script = "$r = Invoke-Command -Session $s -ArgumentList $a.from, $a.to { param($f, $d) & $env:SystemRoot\\System32\\tar.exe -xf $f -C $d 2>&1 | Out-Null; $LASTEXITCODE }
 if ([int]($r | Select-Object -Last 1) -ne 0) { throw ('tar: ' + $r) }
 Say @{}";
         self.inside(1800, script, json!({ "from": pack, "to": to })).await.map(drop)

@@ -61,7 +61,7 @@ await play(async () => {
   await host.page.picture("3-waiting", "#phone");
 
   const laptop = await machine("laptop");
-  await laptop.page.js("document.querySelector('#setup details').open = true");
+  await until("the page", () => laptop.page.js("const d = document.querySelector('#setup details'); if (d) d.open = true; return !!d;"));
   await laptop.page.type("#setup textarea", lines.join("\n"));
   await laptop.page.press("加入");
   await laptop.page.sees("連上主機", 60);
