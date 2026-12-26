@@ -270,6 +270,13 @@ pub fn machines_text(o: &Overview, projects: &Value) -> String {
             r.cpus,
             if can.is_empty() { "nothing (the user has not allowed it any work)".into() } else { can.join(", ") }
         );
+        if !r.tools.is_empty() {
+            out += &format!("  tools: {}\n", r.tools.keys().cloned().collect::<Vec<_>>().join(", "));
+        }
+        if !r.kits.is_empty() {
+            let names: Vec<String> = crate::install::known().into_iter().filter(|k| r.kits.iter().any(|h| h.name == k.name)).map(|k| k.title).collect();
+            out += &format!("  not there, but the user can have it installed from the masterbrain page: {}\n", names.join(", "));
+        }
         for d in &r.disks {
             out += &format!("  disk {}: {} free of {}{}\n", d.path, gb(d.free_mb), gb(d.total_mb), if d.work { ", jobs run here" } else { "" });
         }

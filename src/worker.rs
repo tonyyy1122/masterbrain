@@ -117,7 +117,8 @@ impl Worker {
     pub fn rest(&self, yes: bool) -> bool {
         let active = self.active.lock().unwrap();
         self.resting.store(yes, Ordering::Relaxed);
-        active.is_empty()
+        // A tool that is going in would be left half done.
+        active.is_empty() && !crate::install::busy()
     }
 
     /// Looks again at once, after the person installed something or changed a setting.
@@ -147,6 +148,7 @@ impl Worker {
         r.vms = s.1.vms.clone();
         r.update = self.updates.view();
         r.remote = crate::remote::view(&self.home, &config);
+        (r.kits, r.install) = (crate::install::offer(&r.tools), crate::install::view());
         *self.latest.lock().unwrap() = r.clone();
         Ok(r)
     }
@@ -154,6 +156,7 @@ impl Worker {
     pub async fn run(self: Arc<Self>) {
         // Whatever an earlier run left behind belongs to jobs that are over.
         crate::disks::clean(&self.home);
+        crate::install::clean(&self.home);
         let _ = self.store.prune(Duration::from_secs(14 * 24 * 3600));
         let mut last_ok = Instant::now();
         loop {

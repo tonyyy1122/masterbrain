@@ -85,6 +85,12 @@ With Hyper-V:
 - **Letting your account use it:** if the page says that this account may not use Hyper-V yet, run the line it shows once as an administrator, then sign out and in.
 - **Programs with windows on the desktop:** in Hyper-V Manager, set the VM's checkpoint type to Standard (the default, Production, does not keep anyone signed in), then sign in to the VM as the test user before you make the checkpoint.
 
+If a build tool is missing, open **Tools that are not there** and press **Install**, on the control computer or on that computer's own page:
+
+- **.NET SDK, Node.js, Claude Code:** they come from their makers' own sites and go in for this account only, without an administrator. Claude Code still has to be signed in once on that computer.
+- **Visual Studio Build Tools:** for old .NET Framework projects. Windows asks once on that computer's screen, and someone has to press **Yes** there; there is no way round that. It takes several GB.
+- **Other tools:** install them yourself on that computer, then press **Check again**.
+
 ## 5. Add a project
 
 A project is a folder with your code. A computer without code needs none.
