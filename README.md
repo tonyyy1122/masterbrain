@@ -10,7 +10,7 @@ Tell Claude “build this with masterbrain”, and the build runs on another com
 
 ![The control computer, where you and Claude are, hands projects and tasks to the host, a computer that stays on. The host gives them to a work computer with room or does them itself, and the results come back.](docs/how-it-works.en.svg)
 
-> **Trial version (0.4).** [Download it here](#get-started). The automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware. Try it on something unimportant first.
+> **Trial version (0.4).** [Download it here](#get-started). The automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMs. Try it on something unimportant first.
 
 ## How it works
 
@@ -25,7 +25,7 @@ Tell Claude “build this with masterbrain”, and the build runs on another com
 
 - **Goes by memory.** A computer is filled up to 70% of its memory and CPU unless you change it, counting the system, your other programs and running VMs.
 - **Knows .NET.** Both `dotnet` and the MSBuild that older .NET Framework projects need. A project that only builds on Windows is never sent to a Mac.
-- **Tests in a clean VM.** Revert a VMware VM to its snapshot, copy the build in, run it, take a picture, turn it off. Only VMs you marked for testing are touched.
+- **Tests in a clean VM.** Revert a VMware or Hyper-V VM to its snapshot, copy the build in, run it, take a picture, turn it off. Only VMs you marked for testing are touched.
 - **Keeps tasks apart.** Each has its own git branch, so several can go on at once. On a conflict, merging stops.
 - **Can write code elsewhere too.** A Claude Code session on another computer can make the change, which is then built and tested.
 - **Can be set up with only a phone.** Scan a code at the host with an authenticator app, and add your laptop later from home.
@@ -83,7 +83,7 @@ The finished program is `target/release/masterbrain` (`masterbrain.exe` on Windo
 
 ## What to know before you try it
 
-- **Not proven in daily use.** The VMware and Claude Code session tests use stand-ins for those programs. Builds with real `dotnet` and real MSBuild do run in the automatic tests.
+- **Not proven in daily use.** The VMware and Claude Code session tests use stand-ins for those programs, and no Hyper-V VM with Windows in it has been tried yet. Builds with real `dotnet` and real MSBuild do run in the automatic tests.
 - **Other languages are up to you.** `masterbrain.toml` takes any build command, but only .NET is recognised by itself and built for real in the tests.
 - **VM tests need Windows inside the VM.**
 - **Not signed.** Windows and macOS warn when you first open it.

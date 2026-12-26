@@ -13,7 +13,7 @@ use crate::proto::*;
 use crate::trust::{Rules, Trust, approval_key, files_hash};
 use crate::update::{self, Updates};
 use crate::worker::Worker;
-use crate::{claude, secret, sys, t, vmware};
+use crate::{claude, hyperv, secret, sys, t, vmware};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1137,12 +1137,17 @@ impl Daemon {
                 let home = self.home.clone();
                 Ok(serde_json::to_value(tokio::task::spawn_blocking(move || crate::disks::folders(&home, &path)).await??)?)
             }
+            Ask::Snapshots { vmx } if hyperv::ours(&vmx) => Ok(json!({ "snapshots": tokio::task::spawn_blocking(move || hyperv::snapshots(&vmx)).await?? })),
             Ask::Snapshots { vmx } => {
                 let v = vmware::find(&self.home.load()?).context(t!("找不到 VMware 的 vmrun", "VMware's vmrun was not found"))?;
                 Ok(json!({ "snapshots": tokio::task::spawn_blocking(move || v.snapshots(&vmx)).await?? }))
             }
             Ask::VmAdd { name, vmx, snapshot, user, password, vm_password } => {
-                ensure!(Path::new(&vmx).is_file(), t!("找不到這個虛擬機檔案", "that VM file was not found"));
+                let known = match self.live.read().await.as_ref() {
+                    Some(l) if hyperv::ours(&vmx) => l.worker.vm_paths().iter().any(|(_, p)| *p == vmx),
+                    _ => Path::new(&vmx).is_file(),
+                };
+                ensure!(known, t!("找不到這個虛擬機", "that VM was not found"));
                 ensure!(
                     !name.trim().is_empty() && !snapshot.is_empty() && !user.is_empty(),
                     t!("名稱、快照和帳號都要填", "name, snapshot and user are all needed")

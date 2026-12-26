@@ -299,6 +299,9 @@ pub struct Vm {
     pub running: bool,
     /// The person marked it as a test VM, which may be reverted.
     pub test: bool,
+    /// It is one of Hyper-V's, and not VMware's.
+    #[serde(default)]
+    pub hyperv: bool,
 }
 
 /// What the person lets a machine do. Everything is off until chosen.
@@ -341,9 +344,15 @@ pub struct VmwareInfo {
     pub product: String,
     pub version: String,
     pub ready: bool,
-    /// What VMware said when it could not be used.
+    /// What VMware or Hyper-V said when it could not be used.
     #[serde(default)]
     pub problem: String,
+    /// The account that may not use Hyper-V yet.
+    #[serde(default)]
+    pub account: String,
+    /// It has not answered yet since masterbrain started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looking: bool,
 }
 
 /// One disk, without its name, which people choose for themselves.
@@ -456,6 +465,8 @@ pub struct Resources {
     pub tools: BTreeMap<String, String>,
     #[serde(default)]
     pub vmware: Option<VmwareInfo>,
+    #[serde(default)]
+    pub hyperv: Option<VmwareInfo>,
     #[serde(default)]
     pub vms: Vec<Vm>,
     pub grants: Grants,

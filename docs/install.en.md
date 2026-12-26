@@ -4,7 +4,7 @@
 
 - Choose the **host**: a Windows PC or Mac that stays on and does not fall asleep, at home or at the office.
 - On computers that will build, install the build tools you normally use: the .NET SDK, or Visual Studio (or its Build Tools) for .NET Framework.
-- On computers that will test, make a copy of a VM in VMware just for testing, with VMware Tools, a Windows user made for testing, and a clean snapshot.
+- On computers that will test, have a VM in VMware or Hyper-V just for testing, with a Windows user made for testing and a clean snapshot (a checkpoint, in Hyper-V). With VMware it also needs VMware Tools; with Hyper-V, Windows 10 or Server 2016 or later in it.
 
 ## 1. Install it on every computer
 
@@ -77,7 +77,13 @@ To let Claude Code edit code on a computer, it has to be installed and signed in
 
 With several disks, choose the one for work under **Disks**. The files of builds and tests go there, where only your account can read them, and are deleted afterwards. When you change it, running work finishes where it is. Files that were received are also kept for 14 days in masterbrain's own folder, so that they need not be sent again.
 
-For VMware tests, press **Mark for testing** next to a VM. Testing reverts it to the snapshot and loses everything since, so never pick a VM you work in.
+For tests in a VM, go to that computer's own page and press **Mark for testing** next to a VM. Testing reverts it to the snapshot and loses everything since, so never pick a VM you work in.
+
+With Hyper-V:
+
+- **Turning Hyper-V on:** it takes Windows Pro, Enterprise or Education. Home does not have it.
+- **Letting your account use it:** if the page says that this account may not use Hyper-V yet, run the line it shows once as an administrator, then sign out and in.
+- **Programs with windows on the desktop:** in Hyper-V Manager, set the VM's checkpoint type to Standard (the default, Production, does not keep anyone signed in), then sign in to the VM as the test user before you make the checkpoint.
 
 ## 5. Add a project
 

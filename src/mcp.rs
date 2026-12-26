@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const INSTRUCTIONS: &str = "masterbrain runs builds, tests and VMware tests on the user's other computers, choosing one with enough free memory. \
+const INSTRUCTIONS: &str = "masterbrain runs builds, tests and tests in VMs on the user's other computers, choosing one with enough free memory. \
 Use it instead of building on this computer. Work on separate goals as separate tasks: start_task gives each its own git branch and folder, so several can go on at once. \
 Edit the code in the folder it returns, then call run. run returns at once; use status with wait_seconds to follow it. \
 New or changed tasks wait until the user approves them on the masterbrain page, and merging is also done there by the user: tell them when either is needed, never work around it. \

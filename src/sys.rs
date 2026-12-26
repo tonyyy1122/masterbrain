@@ -72,6 +72,7 @@ impl Sampler {
             disks: self.disks.iter().map(|d| crate::proto::DiskInfo { no: !d.no.is_empty(), ..d.info.clone() }).collect(),
             tools: self.tools.clone(),
             vmware: None,
+            hyperv: None,
             vms: vec![],
             grants: config.grants.clone(),
             version: VERSION.into(),

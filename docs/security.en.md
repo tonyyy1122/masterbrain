@@ -154,7 +154,8 @@ When work goes on another disk, masterbrain makes a folder there that only your 
 
 - Windows: sealed with the system's data protection (DPAPI), for the same Windows account only.
 - Mac and Linux: in files that only your account can read, not in the keychain. Programs run by the same account can read them. On a Mac, turn on FileVault, and take approving away from the host.
-- VM passwords stay on their computer and are never sent to the host. VMware's `vmrun` takes them on its command line, where other programs on that computer may see them, so use a password made for testing.
+- VM passwords stay on their computer and are never sent to the host. VMware's `vmrun` takes them on its command line, where other programs on that computer may see them, so use a password made for testing. Hyper-V passwords are not on any command line.
+- To use Hyper-V, the account has to be in the Windows group “Hyper-V Administrators”. That group can manage every VM on the computer, which comes close to being an administrator, and builds and tests run under the same account. Do this only for projects you trust. masterbrain does not add the account by itself; you run that line.
 
 ## Log
 
