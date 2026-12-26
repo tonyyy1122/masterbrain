@@ -3,86 +3,16 @@
 // from two places: by the host's key, over the public lookup and relays.
 // node page.mjs <masterbrain> <read, compiled from read.swift, or -> <folder for pictures>
 // With "-" the pictures are not read, and what they show is taken from the page.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { machine, picturesTo, play, until } from "./chrome.mjs";
 
-const [program, read, pictures] = process.argv.slice(2);
-mkdirSync(pictures, { recursive: true });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, ok, seconds = 40) {
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(300)) {
-    const v = await ok();
-    if (v) return v;
-  }
-  throw new Error("waited too long for " + what);
-}
-
-// ---- Chrome, over its own debugging protocol ----
-const profile = mkdtempSync(join(tmpdir(), "chrome-"));
-const chrome = spawn(process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--window-size=1000,1100", "--force-device-scale-factor=2", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
-const port = await until("Chrome", () => { try { return readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { return null; } });
-
-async function open(url) {
-  const t = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
-  const ws = new WebSocket(t.webSocketDebuggerUrl);
-  await new Promise((r) => (ws.onopen = r));
-  const waiting = new Map();
-  const wrong = [];
-  let n = 0;
-  ws.onmessage = (m) => {
-    const d = JSON.parse(m.data);
-    if (d.method === "Runtime.exceptionThrown") wrong.push(d.params.exceptionDetails.exception?.description);
-    if (d.method === "Log.entryAdded" && d.params.entry.level === "error") wrong.push(d.params.entry.text + " " + (d.params.entry.url || ""));
-    waiting.get(d.id)?.(d.result);
-  };
-  const send = (method, params = {}) => new Promise((r) => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
-  await send("Runtime.enable");
-  await send("Log.enable");
-  const js = async (code) => {
-    const r = await send("Runtime.evaluate", { expression: `(() => { ${code} })()`, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description);
-    return r.result.value;
-  };
-  const page = {
-    wrong, js,
-    text: () => js("return document.body.innerText"),
-    sees: (text, seconds) => until(text, async () => (await page.text()).includes(text), seconds),
-    press: (label) => until("the button " + label, () => js(`const b = [...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(label)} && !b.disabled); b?.click(); return !!b;`)),
-    type: async (where, text) => {
-      await until(where, () => js(`const i = document.querySelector(${JSON.stringify(where)}); i?.focus(); i?.select(); return !!i;`));
-      await send("Input.insertText", { text });
-    },
-    picture: async (name, where) => {
-      const clip = await js(`const e = document.querySelector(${JSON.stringify(where)}); e.scrollIntoView(); const b = e.getBoundingClientRect(); return { x: b.x + scrollX, y: b.y + scrollY, width: b.width, height: b.height, scale: 1 };`);
-      const { data } = await send("Page.captureScreenshot", { clip, captureBeyondViewport: true });
-      const path = join(pictures, name + ".png");
-      writeFileSync(path, Buffer.from(data, "base64"));
-      return path;
-    },
-  };
-  return page;
-}
-
-// ---- masterbrain, once as the host and once as the laptop ----
-async function machine(name) {
-  const home = mkdtempSync(join(tmpdir(), name + "-"));
-  const env = { ...process.env, MASTERBRAIN_HOME: home, MASTERBRAIN_LANG: "zh" };
-  const run = (...args) => execFileSync(program, args, { env, encoding: "utf8" });
-  run("start");
-  const door = JSON.parse(readFileSync(join(home, "door.json")));
-  const ask = async (op, args = {}) => (await fetch(`http://127.0.0.1:${door.port}/api`, { method: "POST", headers: { "Content-Type": "application/json", "X-Masterbrain": door.token }, body: JSON.stringify({ op, ...args }) })).json();
-  const { ticket } = await ask("ticket");
-  return { home, run, ask, page: await open(`http://127.0.0.1:${door.port}/#${ticket}`) };
-}
-const all = [];
-let ok = false;
-try {
+const [, read, pictures] = process.argv.slice(2);
+picturesTo(pictures);
+await play(async () => {
   const host = await machine("host");
-  all.push(host);
   await host.page.press("設為主機");
   await host.page.sees("用手機設定，回家再加筆電");
   await host.page.press("開始");
@@ -131,7 +61,7 @@ try {
   await host.page.picture("3-waiting", "#phone");
 
   const laptop = await machine("laptop");
-  all.push(laptop);
+  await laptop.page.js("document.querySelector('#setup details').open = true");
   await laptop.page.type("#setup textarea", lines.join("\n"));
   await laptop.page.press("加入");
   await laptop.page.sees("連上主機", 60);
@@ -156,18 +86,5 @@ try {
   // Kept by both, and by nothing that can be read afterwards.
   const kept = ["phone.json", "audit.log", "masterbrain.log"].map((f) => { try { return readFileSync(join(host.home, f), "utf8"); } catch { return ""; } }).join();
   if (kept.includes(link.searchParams.get("secret")) || digits(kept).includes(digits(shown).slice(-16))) throw new Error("a secret was written down");
-  for (const m of all) {
-    // Asking with wrong digits is answered with an error on purpose, and a browser looks for an icon.
-    const wrong = m.page.wrong.filter((w) => !/status of 400|favicon\.ico/.test(w));
-    if (wrong.length) throw new Error("the page reported: " + wrong.join("; "));
-  }
-  ok = true;
-  console.log("The whole way worked: QR code, digits, picture, laptop, owner device, closed again.");
-} catch (e) {
-  console.error(e);
-  for (const m of all) console.error("----\n" + (await m.page.text().catch(() => "")).slice(0, 1500));
-}
-for (const m of all) try { m.run("stop"); } catch {}
-chrome.kill();
-if (!ok) for (const m of all) try { console.error(readFileSync(join(m.home, "masterbrain.log"), "utf8").slice(-1500)); } catch {}
-process.exit(ok ? 0 : 1);
+  console.log("The whole way worked: QR code, digits, picture, laptop, control computer, closed again.");
+});

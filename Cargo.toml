@@ -1,6 +1,6 @@
 [package]
 name = "masterbrain"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.91"
 description = "Send builds and VMware tests to your other computers, by free memory and CPU"
@@ -34,7 +34,7 @@ sha2 = "0.10"
 # The version before it brings a curve library with a known fault (RUSTSEC-2026-0620).
 spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
 tar = { version = "0.4", default-features = false }
-sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "0.9"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }

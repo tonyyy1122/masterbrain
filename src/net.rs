@@ -6,7 +6,7 @@
 
 use crate::blobs::Store;
 use crate::hub::Hub;
-use crate::proto::{ALPN_MAIN, ALPN_PAIR, ALPN_PHONE, HostAddr, PairRequest, Reply, Request, Signed, now};
+use crate::proto::{ALPN_MAIN, ALPN_OFFER, ALPN_PAIR, ALPN_PHONE, HostAddr, PairRequest, Reply, Request, Signed, now};
 use crate::t;
 use crate::trust::{Rules, sha};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -69,9 +69,22 @@ pub struct Setup {
     /// that is looked up.
     #[cfg(test)]
     pub host_at: Vec<String>,
+    /// Where to look for others on the local network, or 0 not to.
+    #[cfg(test)]
+    pub near: u16,
+}
+
+/// What a machine is on the network for.
+#[derive(Clone, Copy, PartialEq)]
+enum As {
+    Host,
+    Member,
+    /// Only hands out a pairing code. See `near`.
+    Desk,
 }
 
 pub async fn endpoint(key: SecretKey, setup: &Setup, host: bool) -> Result<Endpoint> {
+    let host = if host { As::Host } else { As::Member };
     if setup.port != 0 {
         // The run before this one may need a moment to let go of it.
         for _ in 0..15 {
@@ -84,17 +97,22 @@ pub async fn endpoint(key: SecretKey, setup: &Setup, host: bool) -> Result<Endpo
     bind(key, setup, host, 0).await
 }
 
+/// For being found by a short number instead of by this machine's own key.
+pub async fn desk(key: SecretKey, setup: &Setup) -> Result<Endpoint> {
+    bind(key, setup, As::Desk, 0).await
+}
+
 /// The port that machines on the same network reach this one at.
 pub fn port(ep: &Endpoint) -> u16 {
     ep.bound_sockets().iter().find(|s| s.is_ipv4()).map_or(0, |s| s.port())
 }
 
-async fn bind(key: SecretKey, setup: &Setup, host: bool, port: u16) -> Result<Endpoint> {
+async fn bind(key: SecretKey, setup: &Setup, role: As, port: u16) -> Result<Endpoint> {
     let transport =
         QuicTransportConfig::builder().max_idle_timeout(Some(Duration::from_secs(30).try_into()?)).keep_alive_interval(Duration::from_secs(8)).build();
     let mut b = match setup.relay.as_str() {
         "" => {
-            if host {
+            if role != As::Member {
                 // The host is looked up by its key, so it has to publish where it is.
                 Endpoint::builder(presets::N0)
             } else {
@@ -111,8 +129,10 @@ async fn bind(key: SecretKey, setup: &Setup, host: bool, port: u16) -> Result<En
     if port != 0 {
         b = b.bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?;
     }
-    if host {
-        b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec()]);
+    match role {
+        As::Host => b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec()]),
+        As::Desk => b = b.alpns(vec![ALPN_OFFER.to_vec()]),
+        As::Member => {}
     }
     #[cfg(test)]
     {
@@ -175,7 +195,7 @@ pub fn addr_of_text(a: &HostAddr) -> Result<EndpointAddr> {
 // ---- Pairing codes ----
 
 /// What a pairing code carries: whom to call, a one-time secret, and which rules
-/// to believe. The owner device that makes it keeps the secret from the host.
+/// to believe. The control computer that makes it keeps the secret from the host.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Code {
     pub host: HostAddr,
@@ -241,9 +261,12 @@ pub fn check_number(code: &Code, joiner: &str, theirs: &str, joiners: &str) -> R
 }
 
 /// Asks to join, shows the check number, and waits for the person's yes on the
-/// owner device. The rules that come back are checked against the code.
-pub async fn join(ep: &Endpoint, code: &Code, name: &str, show: impl FnOnce(String)) -> Result<(String, Rules)> {
-    let conn = timeout(Duration::from_secs(40), ep.connect(addr_of_text(&code.host)?, ALPN_PAIR)).await.ok().and_then(Result::ok).context(t!(
+/// control computer. The rules that come back are checked against the code. `also` are
+/// places on this network where the host may be too.
+pub async fn join(ep: &Endpoint, code: &Code, also: &[String], name: &str, show: impl FnOnce(String)) -> Result<(String, Rules)> {
+    let mut at = code.host.clone();
+    at.direct.extend_from_slice(also);
+    let conn = timeout(Duration::from_secs(40), ep.connect(addr_of_text(&at)?, ALPN_PAIR)).await.ok().and_then(Result::ok).context(t!(
         "連不到主機。請確認主機開著、masterbrain 正在執行，而且兩邊是同一個版本。",
         "could not reach the host. Check that it is on, that masterbrain is running there, and that both are the same version."
     ))?;

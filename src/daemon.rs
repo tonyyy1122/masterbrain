@@ -5,6 +5,7 @@ use crate::blobs::Store;
 use crate::config::{Config, Home, Role, TestVm, read_json, write_json, write_private};
 use crate::git::{self, Merge, Place};
 use crate::hub::Hub;
+use crate::near::{self, Looking, Offer, Tasks};
 use crate::net::{self, Code, Link, Setup, same_text};
 use crate::phone::{self, Answer, Caller, Joined, Reached};
 use crate::project::{self, FILE, Project};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,12 +34,14 @@ pub enum Ask {
         relay: String,
     },
     /// Shows a check number in `State` while it waits, and needs a yes on both sides.
+    /// The code is the long one, the short number, or a host's code from a picture.
     Join {
         code: String,
         name: String,
         relay: String,
     },
-    /// Whether the other side shows the same number.
+    /// Whether the other side shows the same number. A no also stops one that has
+    /// no number yet.
     JoinConfirm {
         yes: bool,
     },
@@ -74,6 +77,10 @@ pub enum Ask {
         grants: Grants,
     },
     Recheck,
+    /// Which disk new work goes on, by its path in the list of disks.
+    WorkDisk {
+        path: String,
+    },
     Snapshots {
         vmx: String,
     },
@@ -89,6 +96,10 @@ pub enum Ask {
         name: String,
     },
     // Projects and tasks.
+    /// The folders in a folder of this machine, for the page to choose one from.
+    Folders {
+        path: String,
+    },
     ProjectLook {
         path: String,
     },
@@ -123,13 +134,17 @@ pub enum Ask {
     Merge {
         work: String,
     },
-    // What an owner device decides. It is signed here, with this machine's key.
+    // What a control computer decides. It is signed here, with this machine's key.
     PairOpen,
+    PairClose,
     PairPending,
     PairAnswer {
         id: String,
         yes: bool,
         owner: bool,
+        /// The number that the person saw on the new machine. A yes needs the right one.
+        #[serde(default)]
+        check: String,
     },
     Device {
         id: String,
@@ -178,7 +193,7 @@ struct Live {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
-/// A pairing code that this owner device made. Its secret is not known to the host.
+/// A pairing code that this control computer made. Its secret is not known to the host.
 struct OpenCode {
     code: Code,
     until: u64,
@@ -202,12 +217,46 @@ struct Candidate {
     nonce: String,
     /// Known once the other side has shown its random value.
     check: Option<String>,
+    /// The check number among others, for the person to pick it out: someone who
+    /// only presses "same" without looking would let anyone in.
+    choices: Vec<String>,
+    /// The person has let it in, so it does not leave when it stops waiting.
+    welcome: bool,
+}
+
+/// Three numbers in some order, one of them the right one.
+fn choices(check: &str) -> Vec<String> {
+    let mut all = vec![check.to_string()];
+    while all.len() < 3 {
+        let n = rand::random_range(0..1_000_000u32);
+        let other = format!("{:03} {:03}", n / 1000, n % 1000);
+        if !all.contains(&other) {
+            all.push(other);
+        }
+    }
+    let last = all.len() - 1;
+    all.swap(0, rand::random_range(0..=last));
+    all
+}
+
+/// The code that is being handed out just now. See `near`.
+struct Adding {
+    code: String,
+    until: u64,
+    number: Option<String>,
+    /// The number can be found from other networks by now.
+    ready: Arc<AtomicBool>,
+    _tasks: Tasks,
 }
 
 #[derive(Default)]
 struct Pairing {
     codes: HashMap<String, OpenCode>,
     candidates: BTreeMap<String, Candidate>,
+    adding: Option<Adding>,
+    /// Someone used the code and went away again. The person has to hear of it,
+    /// because the code is gone too.
+    left: Option<String>,
     watching: bool,
 }
 
@@ -215,7 +264,10 @@ struct Pairing {
 struct Joining {
     /// Empty until the other side has answered.
     check: String,
-    answer: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// Where the same number has to show, if that is known.
+    by: String,
+    /// What the person here says about the number. A no counts until the very end.
+    answer: Option<tokio::sync::watch::Sender<Option<bool>>>,
     /// With a phone instead of a pairing code.
     phone: Option<ByPhone>,
 }
@@ -251,6 +303,7 @@ pub struct Daemon {
     doing: AtomicUsize,
     pairing: Mutex<Pairing>,
     joining: Mutex<Option<Joining>>,
+    looking: Arc<Looking>,
     tickets: Mutex<Vec<(String, u64)>>,
     pub home: Home,
     store: Store,
@@ -271,6 +324,7 @@ impl Daemon {
             doing: Default::default(),
             pairing: Default::default(),
             joining: Default::default(),
+            looking: Default::default(),
             tickets: Default::default(),
             home,
             live: Default::default(),
@@ -293,6 +347,14 @@ impl Daemon {
         return Setup { relay: if relay.is_empty() { self.setup.relay.clone() } else { relay.into() }, ..self.setup.clone() };
         #[cfg(not(test))]
         Setup { relay: relay.into(), port: 0 }
+    }
+
+    /// Where to ask and answer on the local network.
+    fn near(&self) -> Option<u16> {
+        #[cfg(test)]
+        return Some(self.setup.near).filter(|p| *p != 0);
+        #[cfg(not(test))]
+        Some(near::PORT)
     }
 
     /// Goes on the network in whatever role this machine has.
@@ -361,6 +423,7 @@ impl Daemon {
     }
 
     pub async fn stop(&self) {
+        self.pairing.lock().unwrap().adding = None;
         if let Some(l) = self.live.write().await.take() {
             l.worker.stop_all();
             for t in l.tasks {
@@ -475,7 +538,7 @@ impl Daemon {
         let (link, key) = (self.link().await?, self.key()?);
         for _ in 0..5 {
             let rules = self.trust.catch_up(&link).await?;
-            ensure!(rules.owner(&key.public().to_string()), t!("只有管理裝置能決定更新", "only an owner device may decide about updates"));
+            ensure!(rules.owner(&key.public().to_string()), t!("只有指揮電腦能決定更新", "only a control computer may decide about updates"));
             let known = link.call(&Request::Wanted).await;
             if known.as_ref().is_err_and(|e| e.to_string().contains("unknown variant")) {
                 bail!(t!("主機還是舊版，要先在主機上手動裝一次新版", "the host is on an old version; install the new one there by hand first"));
@@ -490,7 +553,7 @@ impl Daemon {
                 _ => bail!("unexpected reply"),
             }
         }
-        bail!(t!("別的管理裝置正在改，請再試一次", "another owner device is making changes; try again"))
+        bail!(t!("別的指揮電腦正在改，請再試一次", "another control computer is making changes; try again"))
     }
 
     /// Signs a change and hands it to the host, on top of the latest rules.
@@ -510,7 +573,7 @@ impl Daemon {
                 _ => bail!("unexpected reply"),
             }
         }
-        bail!(t!("別的管理裝置正在改，請再試一次", "another owner device is making changes; try again"))
+        bail!(t!("別的指揮電腦正在改，請再試一次", "another control computer is making changes; try again"))
     }
 
     /// Tasks that have been asked for. The host lists them, but which are approved
@@ -552,8 +615,27 @@ impl Daemon {
         let code = Code::decode(&text)?;
         link.call(&Request::PairOpen { gate: code.gate() }).await?;
         let until = now() + CODE_LIFETIME;
+        let config = self.home.load()?;
+        let host = rules.members.get(&rules.host).map(|m| m.name.clone()).unwrap_or_default();
+        let offer = Offer { by: config.name, host, code: text.clone() };
+        let ready = Arc::new(AtomicBool::new(false));
+        let mut tasks = Tasks::default();
+        if let Some(port) = self.near() {
+            tasks.0.push(tokio::spawn(near::announce(port, offer.clone())));
+        }
+        // Without any relay, a machine elsewhere could not reach the host either.
+        let setup = self.setup(&config.relay);
+        let number = (setup.relay != "off").then(near::new_number);
+        if let Some(n) = number.clone() {
+            let ready = ready.clone();
+            tasks.0.push(tokio::spawn(near::stand_by(n, setup, offer, move || ready.store(true, Ordering::Relaxed))));
+        }
         let start = {
             let mut p = self.pairing.lock().unwrap();
+            // The one before, which nobody has used, stops working.
+            p.codes.retain(|_, c| c.used.is_some());
+            p.left = None;
+            p.adding = Some(Adding { code: text.clone(), until, number: number.clone(), ready, _tasks: tasks });
             p.codes.insert(code.gate(), OpenCode { code, until, used: None });
             !std::mem::replace(&mut p.watching, true)
         };
@@ -565,6 +647,9 @@ impl Daemon {
                     let over = {
                         let mut p = d.pairing.lock().unwrap();
                         p.codes.retain(|_, c| c.until + CODE_LIFETIME > now());
+                        if p.adding.as_ref().is_some_and(|a| a.until <= now()) {
+                            p.adding = None;
+                        }
                         p.watching = !p.codes.is_empty();
                         !p.watching
                     };
@@ -576,7 +661,7 @@ impl Daemon {
                 }
             });
         }
-        Ok(json!({ "code": text, "expires": until }))
+        Ok(json!({ "code": text, "number": number, "expires": until }))
     }
 
     /// Moves pairings on that use a code made here. See `net::check_number`.
@@ -586,23 +671,36 @@ impl Daemon {
         let mut send = vec![];
         {
             let mut p = self.pairing.lock().unwrap();
-            p.candidates.retain(|id, c| pending.iter().any(|n| n.id == *id && n.commit == c.info.commit));
-            let Pairing { codes, candidates, .. } = &mut *p;
+            let mut left = None;
+            p.candidates.retain(|id, c| {
+                let there = pending.iter().any(|n| n.id == *id && n.commit == c.info.commit);
+                if !there && !c.welcome {
+                    left = Some(c.info.name.clone());
+                }
+                there
+            });
+            if left.is_some() && p.adding.is_none() {
+                p.left = left;
+            }
+            let Pairing { codes, candidates, adding, .. } = &mut *p;
             for n in pending {
                 let Some(open) = codes.get_mut(&n.gate) else { continue };
                 match candidates.get_mut(&n.id) {
                     None if open.used.is_some() => send.push(Request::PairRefuse { id: n.id }),
                     None => {
                         open.used = Some(n.id.clone());
+                        *adding = None;
                         let nonce = net::nonce();
                         send.push(Request::PairNonce { id: n.id.clone(), nonce: nonce.clone() });
                         // Names are shown to the person and signed, so keep them plain whoever sent them.
                         let info = PendingPair { name: crate::hub::clean_name(&n.name), os: crate::hub::clean_name(&n.os), ..n };
-                        candidates.insert(info.id.clone(), Candidate { info, nonce, check: None });
+                        candidates.insert(info.id.clone(), Candidate { info, nonce, check: None, choices: vec![], welcome: false });
                     }
                     Some(c) if c.check.is_none() && !n.reveal.is_empty() => {
                         if crate::trust::sha(&n.reveal) == c.info.commit {
-                            c.check = Some(net::check_number(&open.code, &n.id, &c.nonce, &n.reveal)?);
+                            let check = net::check_number(&open.code, &n.id, &c.nonce, &n.reveal)?;
+                            c.choices = choices(&check);
+                            c.check = Some(check);
                         } else {
                             send.push(Request::PairRefuse { id: n.id });
                         }
@@ -619,42 +717,89 @@ impl Daemon {
 
     fn pair_pending(&self) -> Vec<Value> {
         let p = self.pairing.lock().unwrap();
-        p.candidates.values().filter_map(|c| Some(json!({ "id": c.info.id, "name": c.info.name, "os": c.info.os, "check": c.check.as_ref()? }))).collect()
+        p.candidates
+            .values()
+            .filter_map(|c| Some(json!({ "id": c.info.id, "name": c.info.name, "os": c.info.os, "check": c.check.as_ref()?, "choices": c.choices })))
+            .collect()
     }
 
-    async fn join(&self, code: &str, name: &str, relay: &str) -> Result<Value> {
-        let code = Code::decode(code)?;
+    async fn join(&self, text: &str, name: &str, relay: &str) -> Result<Value> {
+        let number = near::read_number(text)?;
+        if number.is_none() {
+            // Say so at once if it is no code at all.
+            Code::decode(text)?;
+        }
         let mut config = self.home.load()?;
         ensure!(config.role != Role::Host, t!("這台電腦是主機，不能加入別的主機", "this machine is a host and cannot join another"));
-        let (answer, sure) = tokio::sync::oneshot::channel();
+        let (answer, mut sure) = tokio::sync::watch::channel(None);
+        let found = self.looking.known(text);
+        // One that nobody has said yes to makes room for the next try.
+        let before = self.joining.lock().unwrap().as_ref().and_then(|j| j.answer.clone()).filter(|a| a.borrow().is_none());
+        if let Some(a) = before {
+            a.send_replace(Some(false));
+            for _ in 0..80 {
+                if self.joining.lock().unwrap().is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
         {
             let mut joining = self.joining.lock().unwrap();
             ensure!(joining.is_none(), t!("已經在加入了", "already joining"));
-            *joining = Some(Joining { check: String::new(), answer: Some(answer), phone: None });
+            let by = found.as_ref().map(|f| f.0.by.clone()).unwrap_or_default();
+            *joining = Some(Joining { check: String::new(), by, answer: Some(answer), phone: None });
         }
         let _done = Done(&self.joining);
         set_name(&mut config, name);
-        // A host with its own relay hands that on in the code.
-        let own = code.host.relay.clone().filter(|r| !r.contains("iroh.link") && !r.contains("iroh.network"));
-        let relay = if relay.is_empty() { own.unwrap_or_default() } else { check_relay(relay)? };
-        let ep = net::endpoint(self.key()?, &self.setup(&relay), false).await?;
-        let show = |check| {
+        let name = config.name.clone();
+        let show = |f: &dyn Fn(&mut Joining)| {
             if let Some(j) = self.joining.lock().unwrap().as_mut() {
-                j.check = check;
+                f(j);
             }
+        };
+        let open = Mutex::new(None);
+        let call = async {
+            let relay = check_relay(relay)?;
+            let (text, also) = match (&number, found) {
+                (Some(n), _) => {
+                    let offer = near::fetch(n, &self.setup(&relay)).await?;
+                    show(&|j| j.by = offer.by.clone());
+                    (offer.code, vec![])
+                }
+                (None, Some((_, also))) => (text.to_string(), also),
+                (None, None) => (text.to_string(), vec![]),
+            };
+            let code = Code::decode(&text)?;
+            // A host with its own relay hands that on in the code.
+            let own = code.host.relay.clone().filter(|r| !r.contains("iroh.link") && !r.contains("iroh.network"));
+            let relay = if relay.is_empty() { own.unwrap_or_default() } else { relay };
+            let ep = net::endpoint(self.key()?, &self.setup(&relay), false).await?;
+            *open.lock().unwrap() = Some(ep.clone());
+            let (host, rules) = net::join(&ep, &code, &also, &name, |check| show(&|j| j.check = check.clone())).await?;
+            anyhow::Ok((host, rules, relay, code.host))
         };
         // Without a yes here too, someone who had swapped the code could take this
         // machine in while the real host knows nothing of it.
-        let sure = async {
-            match tokio::time::timeout(Duration::from_secs(11 * 60), sure).await {
-                Ok(Ok(true)) => Ok(()),
-                _ => bail!(t!("沒有加入：你沒有確認數字一樣", "did not join: you did not confirm that the numbers match")),
+        let unsure = || t!("沒有加入：你沒有確認數字一樣", "did not join: you did not confirm that the numbers match");
+        let mut stop = sure.clone();
+        let yes = async {
+            match tokio::time::timeout(Duration::from_secs(12 * 60), sure.wait_for(|a| *a == Some(true))).await {
+                Ok(Ok(_)) => Ok(()),
+                _ => bail!(unsure()),
             }
         };
-        let joined = tokio::try_join!(net::join(&ep, &code, &config.name, show), sure);
-        ep.close().await;
-        let ((host, rules), ()) = joined?;
-        self.settle(&host, rules, config.name, relay, code.host.clone()).await
+        let joined = tokio::select! {
+            r = async { tokio::try_join!(call, yes) } => r,
+            _ = stop.wait_for(|a| *a == Some(false)) => Err(anyhow::anyhow!("{}", unsure())),
+        };
+        // Also after a no, so that the other side hears of it at once.
+        let ep = open.lock().unwrap().take();
+        if let Some(ep) = ep {
+            ep.close().await;
+        }
+        let ((host, rules, relay, addr), ()) = joined?;
+        self.settle(&host, rules, config.name, relay, addr).await
     }
 
     /// Joins with a host's code from a picture and the digits on the phone.
@@ -665,7 +810,7 @@ impl Daemon {
         {
             let mut joining = self.joining.lock().unwrap();
             ensure!(joining.is_none(), t!("已經在加入了", "already joining"));
-            *joining = Some(Joining { check: String::new(), answer: None, phone: None });
+            *joining = Some(Joining { check: String::new(), by: String::new(), answer: None, phone: None });
         }
         let _done = Done(&self.joining);
         set_name(&mut config, name);
@@ -725,6 +870,7 @@ impl Daemon {
     /// Belongs to that host from now on.
     async fn settle(&self, host: &str, rules: Rules, name: String, relay: String, addr: HostAddr) -> Result<Value> {
         self.stop().await;
+        self.looking.enough();
         let me = self.key()?.public().to_string();
         let name = rules.members.get(&me).map_or(name, |m| m.name.clone());
         self.trust.set(Some(rules))?;
@@ -781,7 +927,10 @@ impl Daemon {
 
     pub async fn ask(self: &Arc<Self>, ask: Ask) -> Result<Value> {
         // Looking does not hold a new version up. Everything else is let finish.
-        let looking = matches!(ask, Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Host { request: Request::Overview });
+        let looking = matches!(
+            ask,
+            Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Folders { .. } | Ask::Host { request: Request::Overview }
+        );
         self.doing.fetch_add(usize::from(!looking), Ordering::Relaxed);
         let _doing = (!looking).then(|| Doing(&self.doing));
         match ask {
@@ -798,12 +947,12 @@ impl Daemon {
                 self.start().await?;
                 Ok(json!({}))
             }
-            Ask::Join { code, name, relay } if phone::is_code(&code) => {
-                // Goes on if the page is closed: the host may have said yes already.
+            Ask::Join { code, name, relay } => {
+                // Goes on if the page is closed: the other side may have said yes already.
                 let me = self.clone();
-                tokio::spawn(async move { me.join_by_phone(&code, &name, &relay).await }).await?
+                let by_phone = near::read_number(&code)?.is_none() && phone::is_code(&code);
+                tokio::spawn(async move { if by_phone { me.join_by_phone(&code, &name, &relay).await } else { me.join(&code, &name, &relay).await } }).await?
             }
-            Ask::Join { code, name, relay } => self.join(&code, &name, &relay).await,
             Ask::PhoneDigits { digits } => {
                 let digits = if digits.trim().is_empty() { String::new() } else { phone::six(&digits)? };
                 let mut joining = self.joining.lock().unwrap();
@@ -841,8 +990,9 @@ impl Daemon {
                 Ok(json!({}))
             }
             Ask::JoinConfirm { yes } => {
-                let tell = self.joining.lock().unwrap().as_mut().filter(|j| !j.check.is_empty()).and_then(|j| j.answer.take());
-                let _ = tell.context(t!("現在沒有在加入", "nothing is being joined"))?.send(yes);
+                // A yes is about a number, so there has to be one.
+                let tell = self.joining.lock().unwrap().as_ref().filter(|j| !yes || !j.check.is_empty()).and_then(|j| j.answer.clone());
+                tell.context(t!("現在沒有在加入", "nothing is being joined"))?.send_replace(Some(yes));
                 Ok(json!({}))
             }
             Ask::Leave => {
@@ -893,7 +1043,12 @@ impl Daemon {
                 claude::open(&path.to_string_lossy());
                 Ok(json!({ "path": path }))
             }
-            Ask::ConnectClaudeCode => Ok(json!({ "said": claude::add_to_claude_code(&self.home)? })),
+            Ask::ConnectClaudeCode => {
+                let home = self.home.clone();
+                let said = tokio::task::spawn_blocking(move || claude::add_to_claude_code(&home)).await??;
+                Box::pin(self.ask(Ask::Recheck)).await?;
+                Ok(json!({ "said": said }))
+            }
             Ask::Quit => {
                 let me = self.clone();
                 tokio::spawn(async move {
@@ -922,6 +1077,15 @@ impl Daemon {
                     tokio::task::spawn_blocking(move || w.check()).await??;
                 }
                 Ok(json!({}))
+            }
+            Ask::WorkDisk { path } => {
+                let (home, me) = (self.home.clone(), self.me()?);
+                tokio::task::spawn_blocking(move || crate::disks::choose(&home, &path, &me)).await??;
+                Box::pin(self.ask(Ask::Recheck)).await
+            }
+            Ask::Folders { path } => {
+                let home = self.home.clone();
+                Ok(serde_json::to_value(tokio::task::spawn_blocking(move || crate::disks::folders(&home, &path)).await??)?)
             }
             Ask::Snapshots { vmx } => {
                 let v = vmware::find(&self.home.load()?).context(t!("找不到 VMware 的 vmrun", "VMware's vmrun was not found"))?;
@@ -998,12 +1162,30 @@ impl Daemon {
             Ask::Merge { work } => self.merge(&work).await,
             Ask::PairOpen => self.pair_open().await,
             Ask::PairPending => Ok(json!({ "pending": self.pair_pending() })),
-            Ask::PairAnswer { id, yes, owner } => {
-                let info = {
+            Ask::PairClose => {
+                let mut p = self.pairing.lock().unwrap();
+                (p.adding, p.left) = (None, None);
+                p.codes.retain(|_, c| c.used.is_some());
+                Ok(json!({}))
+            }
+            Ask::PairAnswer { id, yes, owner, check } => {
+                let (info, right) = {
                     let p = self.pairing.lock().unwrap();
-                    let c = p.candidates.get(&id).filter(|c| c.check.is_some());
-                    c.map(|c| c.info.clone()).context(t!("它已經沒有在等了", "it is no longer waiting"))?
+                    let c = p.candidates.get(&id).and_then(|c| Some((c.info.clone(), c.check.clone()?)));
+                    c.context(t!("它已經沒有在等了", "it is no longer waiting"))?
                 };
+                // One try only, like the number itself.
+                let right = !yes || right == check;
+                let yes = yes && right;
+                {
+                    let mut p = self.pairing.lock().unwrap();
+                    if !yes {
+                        // Before the host is told: it might not answer, or not want to.
+                        p.candidates.remove(&id);
+                    } else if let Some(c) = p.candidates.get_mut(&id) {
+                        c.welcome = true;
+                    }
+                }
                 if yes {
                     let me = self.key()?.public().to_string();
                     ensure!(id != me, "that is this machine");
@@ -1014,9 +1196,16 @@ impl Daemon {
                     })
                     .await?;
                 } else {
-                    self.link().await?.call(&Request::PairRefuse { id: id.clone() }).await?;
+                    let _ = self.link().await?.call(&Request::PairRefuse { id: id.clone() }).await;
                 }
                 self.pairing.lock().unwrap().candidates.remove(&id);
+                ensure!(
+                    right,
+                    t!(
+                        "選的數字和這裡算出來的不一樣，所以沒有讓它加入。請再按一次「加一台電腦」重來。",
+                        "That is not the number that was worked out here, so it was not let in. Press “Add a computer” and start again."
+                    )
+                );
                 Ok(json!({}))
             }
             Ask::Device { id, owner, submit } => {
@@ -1120,9 +1309,14 @@ impl Daemon {
             "trouble": *self.trouble.lock().unwrap(),
             "joining": self.joining.lock().unwrap().as_ref().and_then(|j| match &j.phone {
                 Some(p) => Some(json!({ "phone": p })),
-                None => (!j.check.is_empty()).then(|| json!({ "check": j.check })),
+                None => Some(json!({ "check": (!j.check.is_empty()).then_some(&j.check), "by": j.by, "confirmed": j.answer.as_ref().is_some_and(|a| *a.borrow() == Some(true)) })),
             }),
         });
+        if config.role == Role::New
+            && let Some(port) = self.near()
+        {
+            out["near"] = json!(self.looking.look(port));
+        }
         let live = self.live.read().await;
         let Some(l) = live.as_ref() else { return Ok(out) };
         out["me"] = json!(l.ep.id().to_string());
@@ -1132,6 +1326,9 @@ impl Daemon {
             out["reachable"] = json!(net::reachable(&l.ep));
         }
         out["check"] = serde_json::to_value(l.worker.latest())?;
+        let (disks, claude) = l.worker.own();
+        out["disks"] = json!(disks);
+        out["claude"] = json!(claude);
         if let Some(trouble) = net::relay_trouble(&l.ep) {
             out["trouble"] = json!(trouble);
         }
@@ -1159,6 +1356,11 @@ impl Daemon {
             out["devices"] = json!(rules.members.values().collect::<Vec<_>>());
             out["host_id"] = json!(rules.host);
             out["pending"] = json!(self.pair_pending());
+            out["left"] = json!(self.pairing.lock().unwrap().left);
+            out["adding"] = json!(self.pairing.lock().unwrap().adding.as_ref().map(|a| {
+                let ready = a.ready.load(Ordering::Relaxed);
+                json!({ "code": a.code, "expires": a.until, "number": a.number.as_ref().filter(|_| ready), "wait": a.number.is_some() && !ready })
+            }));
         }
         out["host"] = serde_json::to_value(link.status())?;
         Ok(out)

@@ -192,14 +192,7 @@ pub mod tests {
 
     pub fn release(version: &str, content: &[u8]) -> Release {
         let part = Part { name: "masterbrain-test".into(), size: content.len() as u64, sha256: sha(content) };
-        Release {
-            version: version.into(),
-            at: now(),
-            oldest: String::new(),
-            zh: "新".into(),
-            en: "new".into(),
-            files: [(platform(), part)].into(),
-        }
+        Release { version: version.into(), at: now(), oldest: String::new(), zh: "新".into(), en: "new".into(), files: [(platform(), part)].into() }
     }
 
     #[test]

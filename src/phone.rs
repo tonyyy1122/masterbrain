@@ -2,7 +2,7 @@
 //!
 //! At the host, an authenticator app scans a QR code, and the person takes a
 //! picture of the host's code. Later, from anywhere, a laptop is given that code
-//! and the app's six digits, and becomes an owner device.
+//! and the app's six digits, and becomes a control computer.
 //!
 //! - The **code** says which host to call, by its key, and holds a random secret.
 //!   Without that secret, nobody gets as far as trying digits.
@@ -211,7 +211,7 @@ struct Open {
     wrong: u32,
     /// The step of the digits that were typed at the host. Those do not count again.
     after: u64,
-    /// Owner devices there were already.
+    /// Control computers there were already.
     owners: Vec<String>,
     /// Set just before the rules change, so that stopping at any moment leaves
     /// either nothing or all of it.

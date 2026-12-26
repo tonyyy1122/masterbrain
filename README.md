@@ -8,13 +8,13 @@
 
 Tell Claude “build this with masterbrain”, and the build runs on another computer you own: one that is on, has the right tools, and has enough free memory and CPU. The same goes for tests in a clean VMware machine. Your laptop stays free for the editor and the AI session.
 
-![You and Claude on the laptop send a job to the host, a computer that stays on. The host picks a computer with room, which builds or tests, and the results come back to the laptop.](docs/how-it-works.en.svg)
+![The control computer, where you and Claude are, hands projects and tasks to the host, a computer that stays on. The host gives them to a work computer with room or does them itself, and the results come back.](docs/how-it-works.en.svg)
 
 > **Trial version (0.4).** [Download it here](#get-started). The automatic tests run on Windows, Mac and Linux, but nobody has yet used it from end to end on several real computers with VMware. Try it on something unimportant first.
 
 ## How it works
 
-1. **Install one program on each computer.** One that stays on is the *host*. The others join it with a one-time code. No account and no router settings, at home, at the office, or both.
+1. **Install one program on each computer.** One that stays on is the *host*, and it can do work itself. Computers on the same network find each other, and are in once you have compared a number. The one you sit at is the *control computer*, the others are *work computers*. No account and no router settings, at home, at the office, or both.
 2. **Choose what each computer may do.** You tick it on that computer. Everything starts off.
 3. **Add a project.** .NET projects are recognised, and a `masterbrain.toml` is proposed for you to look over.
 4. **Ask Claude, or use the page or the command line.** The host picks a computer with room. If none has room, the job waits, and you see why for each computer.

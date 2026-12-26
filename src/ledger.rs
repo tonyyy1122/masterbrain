@@ -137,6 +137,9 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
     if !missing.is_empty() {
         return Fit::No(t!("沒有裝 {}", "{} is not installed", missing.join(", ")));
     }
+    if !res.disks.is_empty() && !res.disks.iter().any(|d| d.work) && res.disk_free_mb == 0 {
+        return Fit::No(t!("放工作的硬碟不見了", "the disk for work is gone"));
+    }
     if res.disk_free_mb < needs.disk_mb.max(2048) {
         return Fit::No(t!("硬碟只剩 {}", "only {} of disk space left", gb(res.disk_free_mb)));
     }

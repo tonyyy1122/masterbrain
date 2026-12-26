@@ -5,12 +5,14 @@ mod claude;
 mod config;
 mod daemon;
 mod develop;
+mod disks;
 mod dotnet;
 mod git;
 mod hub;
 mod lang;
 mod ledger;
 mod mcp;
+mod near;
 mod net;
 mod phone;
 mod project;
@@ -108,7 +110,7 @@ enum Command {
     Merge {
         id: String,
     },
-    /// Make a one-time code for a new machine and confirm it (owner device)
+    /// Make a one-time code for a new machine and confirm it (control computer)
     Pair,
     /// Join a host with a pairing code, or with its 8 lines of digits and a phone
     Join {
@@ -119,16 +121,16 @@ enum Command {
     },
     /// Show paired computers
     Devices,
-    /// Remove a computer by its name (owner device)
+    /// Remove a computer by its name (control computer)
     Remove {
         name: String,
     },
-    /// Look at tasks waiting for approval and decide (owner device)
+    /// Look at tasks waiting for approval and decide (control computer)
     Approve,
     /// Cancel everything and stop handing out work
     StopAll,
     Resume,
-    /// Look for a new version and bring every computer to it (owner device)
+    /// Look for a new version and bring every computer to it (control computer)
     Update,
     /// Open the page where a new version is signed. Only for whoever publishes
     /// masterbrain, so the usual page and the usual help do not mention it.
@@ -217,8 +219,8 @@ async fn run(command: Command) -> Result<()> {
                 println!(
                     "{}",
                     t!(
-                        "等你核准：在管理裝置的頁面上核准，或執行 masterbrain approve",
-                        "waiting for your approval: on the page of an owner device, or with masterbrain approve"
+                        "等你核准：在指揮電腦的頁面上核准，或執行 masterbrain approve",
+                        "waiting for your approval: on the page of a control computer, or with masterbrain approve"
                     )
                 );
             }
@@ -407,10 +409,7 @@ async fn up(home: Home, on_trial: bool) -> Result<()> {
     if mcp::running(&home).await {
         // One from before there was a lock, such as the copy inside Claude, makes way.
         let v = daemon::call(&home, &Ask::State).await;
-        ensure!(
-            v.is_ok_and(|v| release::newer(proto::VERSION, &text(&v["version"]))),
-            t!("masterbrain 已經在執行", "masterbrain is already running")
-        );
+        ensure!(v.is_ok_and(|v| release::newer(proto::VERSION, &text(&v["version"]))), t!("masterbrain 已經在執行", "masterbrain is already running"));
         stop(&home).await?;
     }
     let daemon = Daemon::new(home.clone())?;
@@ -498,7 +497,14 @@ async fn update_all(home: &Home) -> Result<()> {
     let u = &s["updates"];
     let (offer, version) = (&u["offer"], text(&u["offer"]["version"]));
     if !offer.is_object() {
-        println!("{}", if text(&u["look_error"]).is_empty() { t!("沒有新版，現在是 {}", "nothing new; this is {}", proto::VERSION) } else { text(&u["look_error"]) });
+        println!(
+            "{}",
+            if text(&u["look_error"]).is_empty() {
+                t!("沒有新版，現在是 {}", "nothing new; this is {}", proto::VERSION)
+            } else {
+                text(&u["look_error"])
+            }
+        );
         return Ok(());
     }
     println!("{version}\n{}", shown(&text(&offer[if lang::chinese() { "zh" } else { "en" }])));
@@ -555,19 +561,26 @@ async fn follow(home: &Home, id: &str) -> Result<()> {
 }
 
 async fn pair(home: &Home) -> Result<()> {
-    let code = text(&daemon::call(home, &Ask::PairOpen).await?["code"]);
+    let open = daemon::call(home, &Ask::PairOpen).await?;
     println!(
-        "{}\n\n{code}\n",
-        t!("在新電腦上貼上這串配對碼（10 分鐘內有效，只能用一次）：", "Paste this code on the new machine (works once, for 10 minutes):")
+        "{}",
+        t!(
+            "在新電腦打開 masterbrain。同一個網路的話，它的頁面會自己列出這台，按「加入」就好（10 分鐘內有效，只能用一次）。",
+            "Open masterbrain on the new machine. On the same network its page lists this one by itself; press Join there (works once, for 10 minutes)."
+        )
     );
+    if let Some(n) = open["number"].as_str() {
+        println!("{}", t!("在別的網路就輸入這個數字：{}", "On another network, type this number: {}", n));
+    }
+    println!("{}\n\n{}\n", t!("或貼上這串配對碼：", "Or paste this code:"), text(&open["code"]));
     for _ in 0..600 {
         let v = daemon::call(home, &Ask::PairPending).await?;
         let p = &v["pending"][0];
         if p.is_object() {
             println!("{}", t!("{}（{}）想加入，核對碼 {}", "{} ({}) wants to join, check number {}", text(&p["name"]), text(&p["os"]), text(&p["check"])));
             let ok = yes(&t!("新電腦上顯示的是同一個數字嗎？", "Does the new machine show the same number?"))?;
-            let owner = ok && yes(&t!("也讓它當管理裝置（可以加電腦、核准任務）？", "Make it an owner device too (may add machines and approve tasks)?"))?;
-            daemon::call(home, &Ask::PairAnswer { id: text(&p["id"]), yes: ok, owner }).await?;
+            let owner = ok && yes(&t!("也讓它當指揮電腦（可以加電腦、核准任務）？", "Make it a control computer too (may add machines and approve tasks)?"))?;
+            daemon::call(home, &Ask::PairAnswer { id: text(&p["id"]), yes: ok, owner, check: text(&p["check"]) }).await?;
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

@@ -36,6 +36,8 @@ pub struct Config {
     pub grants: Grants,
     /// Where jobs run. A short path helps old Windows build tools.
     pub work_dir: String,
+    /// Where jobs ran before, to be cleaned at the next start.
+    pub old_work_dirs: Vec<String>,
     /// Extra build tools by name, or a different path for a known one.
     pub tools: BTreeMap<String, String>,
     pub vmrun: String,
@@ -43,7 +45,7 @@ pub struct Config {
     pub projects: BTreeMap<String, String>,
     /// Do not let this machine fall asleep while masterbrain runs.
     pub keep_awake: bool,
-    /// Take new versions that an owner device agrees to, and on an owner device,
+    /// Take new versions that a control computer agrees to, and on a control computer,
     /// look for them.
     pub updates: bool,
     /// The person here publishes masterbrain, and signs new versions.
@@ -75,6 +77,7 @@ impl Default for Config {
             port: 0,
             grants: Grants::default(),
             work_dir: String::new(),
+            old_work_dirs: vec![],
             tools: BTreeMap::new(),
             vmrun: String::new(),
             test_vms: vec![],
