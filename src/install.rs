@@ -379,6 +379,20 @@ mod tests {
         assert!(!home.path("tools").join("node.old").exists() && !home.path("tools").join("new").exists() && !home.path("installing").exists());
     }
 
+    #[tokio::test]
+    #[ignore = "installs Claude Code for this user"]
+    async fn gets_claude() {
+        let d = crate::testutil::temp();
+        let home = Home::at(d.path().into()).unwrap();
+        println!("before: {:?}", sys::find_tools(&home.load().unwrap()).get("claude"));
+        start(&home, "claude").unwrap();
+        while busy() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        println!("{:?} {:?}", view(), sys::find_tools(&home.load().unwrap()).get("claude"));
+        assert_eq!(view().state, "done");
+    }
+
     /// Really fetches and installs, in a home of its own as far as the maker allows.
     #[tokio::test]
     #[ignore = "downloads from the makers' pages and leaves the .NET SDK installed"]

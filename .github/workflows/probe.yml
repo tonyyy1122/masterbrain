@@ -1,35 +1,21 @@
+# Not to be merged.
 name: probe
 on:
   push:
     branches: [probe-tools]
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  probe:
-    runs-on: windows-latest
-    timeout-minutes: 20
+  claude:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - shell: powershell
-        run: |
-          Get-Service vmms -ErrorAction SilentlyContinue | Format-List Name, Status
-          Get-Command New-VM -ErrorAction SilentlyContinue | Format-List Name, Source
-          winget --version
-          foreach ($id in 'Git.Git','Python.Python.3.13','OpenJS.NodeJS.LTS','Rustlang.Rustup','GoLang.Go','Kitware.CMake','Microsoft.DotNet.SDK.10','Microsoft.VisualStudio.BuildTools','Microsoft.VisualStudio.2022.BuildTools','Anthropic.ClaudeCode','EclipseAdoptium.Temurin.21.JDK') {
-            Write-Host "== $id"
-            winget show --id $id -e --scope user --accept-source-agreements --disable-interactivity | Select-String 'Version:|Installer Type|Installer Url|License|No applicable|not found' | ForEach-Object { "$_" }
-          }
-      - shell: powershell
-        continue-on-error: true
-        run: |
-          Set-Content C:\try.ps1 @'
-          "admin: " + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) | Out-File C:\try\log.txt
-          foreach ($id in 'Git.Git','Python.Python.3.13','OpenJS.NodeJS.LTS','Rustlang.Rustup','Anthropic.ClaudeCode') {
-            "== $id" | Out-File C:\try\log.txt -Append
-            winget install --id $id -e --scope user --silent --force --accept-source-agreements --accept-package-agreements --disable-interactivity 2>&1 | Select-Object -Last 4 | Out-File C:\try\log.txt -Append
-            "exit $LASTEXITCODE" | Out-File C:\try\log.txt -Append
-          }
-          "DONE" | Out-File C:\try\log.txt -Append
-          '@
-          mkdir C:\try | Out-Null; icacls C:\try /grant 'Everyone:(OI)(CI)F' | Out-Null
-          runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -File C:\try.ps1"
-          for ($i = 0; $i -lt 80; $i++) { Start-Sleep 6; if ((Get-Content C:\try\log.txt -ErrorAction SilentlyContinue) -contains 'DONE') { break } }
-          Get-Content C:\try\log.txt
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked gets_claude -- --ignored --nocapture
