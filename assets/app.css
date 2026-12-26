@@ -75,3 +75,4 @@ textarea.short { min-height: 0; font-size: 18px; letter-spacing: 1px; }
 .folder .badge { margin-left: 8px; }
 details > summary { cursor: pointer; }
 details { margin: 8px 0; }
+a { color: var(--blue); }

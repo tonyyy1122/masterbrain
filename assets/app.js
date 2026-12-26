@@ -150,7 +150,7 @@ async function join(code) {
 /** Whether this computer lets a control computer choose what it does. */
 function letSetUp(id) {
   return el("label", { class: "check top" }, el("input", { type: "checkbox", id, checked: true }), el("span", {}, T("之後可以從指揮電腦設定這台", "Let a control computer set this one up from now on"),
-    dim(T("例如能做什麼工作、最多用多少、工作放哪顆硬碟。之後可以在這台關掉。", "Such as what work it does, how much of it may be used, and which disk the work goes on. You can turn this off here later."))));
+    dim(T("例如能做什麼工作、最多用多少、工作放哪顆硬碟、裝它缺的編譯工具。之後可以在這台關掉。", "Such as what work it does, how much of it may be used, which disk the work goes on, and installing build tools that it lacks. You can turn this off here later."))));
 }
 
 function setup() {
@@ -577,6 +577,27 @@ function machines() {
   ];
 }
 
+/** Build tools that a computer lacks, and putting them there. */
+function missing(r, send, asked) {
+  // What it is called and which terms it has comes from this computer, not from the one that lacks it.
+  const own = S.kits || [], now = r.install || {};
+  const kits = own.filter((k) => (r.kits || []).some((h) => h.name === k.name));
+  const title = own.find((k) => k.name === now.name)?.title || now.name;
+  const going = ["loading", "installing", "asking"].includes(now.state);
+  const said = {
+    loading: ["blue", T(`正在下載 ${title}…`, `Downloading ${title}…`)],
+    installing: ["blue", T(`正在安裝 ${title}…`, `Installing ${title}…`)],
+    asking: ["amber", T(`到那台電腦的畫面按「是」，才會開始裝 ${title}。之後要裝一陣子。`, `Press Yes on that computer’s screen to begin installing ${title}. It then takes a while.`)],
+    failed: ["red", T(`${title} 沒有裝好：`, `${title} was not installed: `) + now.error],
+    done: ["green", T(`裝好 ${title} 了`, `${title} is in`)],
+  }[now.state];
+  if (!kits.length && !said) return null;
+  return el("details", { class: "small", open: going || now.state === "failed" }, el("summary", {}, T("還沒裝的工具", "Tools that are not there")),
+    said && el("div", { class: said[0] }, said[1]),
+    kits.map((k) => el("div", { class: "row" }, el("span", { class: "grow" }, k.title, " ", el("a", { href: k.terms, target: "_blank", rel: "noreferrer" }, T("授權條款", "terms")), k.asks && dim(T("Windows 會在那台電腦上問一次，要有人在那裡按「是」。會用掉好幾 GB。", "Windows asks once on that computer, and someone has to press Yes there. It takes several GB."))),
+      !going && !asked && careful(T("安裝", "Install"), T(`安裝就代表你同意 ${k.title} 的授權條款。`, `Installing means that you agree to the terms of ${k.title}.`), () => send({ install: k.name })))));
+}
+
 /** The ticks and limits of one computer, this one or another. `send` takes what has changed. */
 function mayDo(g, r, send, said) {
   const tools = Object.keys(r.tools || {});
@@ -593,11 +614,12 @@ function mayDo(g, r, send, said) {
   const memory = T("總記憶體最多用到", "Total memory in use, at most"), cpu = T("處理器最多用到", "Processor in use, at most");
   return [
     box("build", T("編譯", "Builds")), box("test", T("測試", "Tests")),
-    box("vmtest", T("在虛擬機裡測試", "Tests in a VM"), !r.vmware && !r.hyperv ? (r.os === "windows" ? T("這台沒有 VMware，也沒有打開 Hyper-V", "There is no VMware here, and Hyper-V is not turned on") : T("這台沒有 VMware", "There is no VMware here")) : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
+    box("vmtest", T("在虛擬機裡測試", "Tests in a VM"), !r.vmware && !r.hyperv ? (r.os === "windows" ? T("這台沒有 VMware，也沒有打開 Hyper-V", "There is no VMware here, and Hyper-V is not turned on") : T("這台沒有 VMware", "There is no VMware here")) : r.hyperv?.looking ? T("還在看有哪些虛擬機", "still looking which VMs there are") : !r.vmware && !r.hyperv.ready ? T("這個帳號還不能用 Hyper-V", "Hyper-V cannot be used yet") : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
     box("develop", T("用這台的 Claude Code 改程式碼", "Editing code with the Claude Code on this computer"), said.develop || (tools.includes("claude") ? "" : T("這台沒找到 Claude Code", "Claude Code was not found here"))),
     said.claude,
     el("div", { class: "row" }, memory, num("memory_percent", memory), "%"),
     el("div", { class: "row" }, cpu, num("cpu_percent", cpu), "%"),
+    missing(r, send, said.asked),
   ];
 }
 
@@ -622,7 +644,7 @@ function setMachine(m) {
     const silent = m.id === S.host_id && !S.devices.find((d) => d.id === m.id)?.owner;
     return [
       s && (s.over ? el("div", { class: "red small" }, T("上次的設定沒有生效：", "The last change did not take effect: ") + (s.error || "?")) : el("div", { class: "blue small" }, T(`已送出，等 ${m.name} 收到…`, `Sent. Waiting for ${m.name} to take it in…`))),
-      mayDo(g, r, send, { vm: T("要先在它自己的頁面標記測試虛擬機，因為要輸入密碼", "Mark a test VM on its own page first, because that takes a password"), develop: silent && NO_CODE() }),
+      mayDo(g, r, send, { vm: T("要先在它自己的頁面標記測試虛擬機，因為要輸入密碼", "Mark a test VM on its own page first, because that takes a password"), develop: silent && NO_CODE(), asked: going.install }),
       disks.length > 1 && el("div", { class: "small" }, T("工作放哪顆硬碟：", "Which disk the work goes on:")),
       disks.length > 1 && disks.map((d) => {
         const i = el("input", { type: "radio", name: "disk-" + m.id, checked: d.path === on });
@@ -653,7 +675,7 @@ function vmForm(file) {
       el("label", {}, T("名稱", "Name"), f.name), el("label", {}, hyper ? T("要還原到的檢查點", "Checkpoint to go back to") : T("要還原到的快照", "Snapshot to revert to"), f.snap),
       el("label", {}, T("虛擬機裡的 Windows 帳號", "Windows user in the VM"), f.user), el("label", {}, T("它的密碼（用測試專用的密碼）", "Its password (use one made for testing)"), f.pass),
       !hyper && el("label", {}, T("虛擬機的加密密碼（沒有就留空）", "The VM’s encryption password (if any)"), f.vp),
-      hyper && dim(T("虛擬機裡要是 Windows 10 或 Server 2016 以上。要在桌面上跑有視窗的程式的話，先在裡面登入這個帳號，再拍檢查點。", "It takes Windows 10 or Server 2016 or later in the VM. To run programs with windows on its desktop, sign in there as this user before you make the checkpoint.")),
+      hyper && dim(T("虛擬機裡要是 Windows 10 或 Server 2016 以上。要在桌面上跑有視窗的程式的話，先把它的檢查點類型改成「標準」，在裡面登入這個帳號，再拍檢查點。", "It takes Windows 10 or Server 2016 or later in the VM. To run programs with windows on its desktop, set its checkpoint type to Standard and sign in there as this user before you make the checkpoint.")),
       el("div", { class: "row" }, button(T("確定，可以還原它", "Yes, it may be reverted"), async () => {
         await ask("vm_add", { name: f.name.value, vmx, snapshot: f.snap.value, user: f.user.value, password: f.pass.value, vm_password: f.vp.value });
         close();
@@ -780,7 +802,7 @@ function here() {
         S.host_id && dim(T("這台是指揮電腦。在這裡跑的編譯和測試，程式裡若有壞東西，就能拿到你的核准權。能讓別台跑，就別勾。", "This is a control computer. A bad program in a build or test that runs here could approve things as you. Leave these off if another computer can do it.")),
         mayDo(S.grants, c, send, { vm: T("先在下面標記測試虛擬機", "mark a test VM below first"), claude: claudeHere(c.os), develop: S.is_host && !S.host_id && NO_CODE() }),
         dim(T("包含系統、其他程式和開著的虛擬機。會超過的工作就排隊或換一台。", "Counts the system, other programs and VMs that are on. A job that would pass it waits or goes elsewhere.")))),
-    (v || h?.ready) && el("div", { class: "card" },
+    (v || h?.ready || tests.length > 0) && el("div", { class: "card" },
       el("h3", {}, T("虛擬機", "Virtual machines")),
       tests.map((t) => el("div", { class: "vm" }, el("div", { class: "row" }, el("b", {}, t.name), dim(T(`測試用，快照：${t.snapshot}`, `for testing, snapshot: ${t.snapshot}`)), careful(T("取消標記", "Unmark"), "", () => ask("vm_remove", { name: t.name }))))),
       (S.vm_files || []).filter(([, f]) => !marked.has(f)).map(vmForm),
@@ -798,7 +820,7 @@ function here() {
         const i = el("input", { type: "checkbox", checked: S.remote.on });
         i.addEventListener("change", async () => { try { await ask("settings", { remote: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
         return el("label", { class: "check top" }, i, el("span", {}, T("可以從指揮電腦設定這台", "A control computer may set this one up"),
-          dim(T("包括能做什麼工作、最多用多少、工作放哪顆硬碟。密碼不會傳出去，虛擬機還是只能在這裡標記。", "That is what work it does, how much of it may be used, and which disk the work goes on. No password is sent anywhere, and VMs can still only be marked here.")),
+          dim(T("包括能做什麼工作、最多用多少、工作放哪顆硬碟，和安裝它缺的編譯工具。密碼不會傳出去，虛擬機還是只能在這裡標記。", "That is what work it does, how much of it may be used, which disk the work goes on, and installing build tools that it lacks. No password is sent anywhere, and VMs can still only be marked here.")),
           S.remote.at > 0 && dim(T(`上次是 ${S.remote.by} 在 ${new Date(S.remote.at * 1000).toLocaleString()} 改的`, `Last changed by ${S.remote.by}, ${new Date(S.remote.at * 1000).toLocaleString()}`))));
       })(),
       updateSetting(),
@@ -1068,9 +1090,9 @@ function draw() {
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);
   const going = o?.jobs.some((j) => j.state === "running" || j.state === "kept");
   part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
-  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, !!m.resources.vmware, !!m.resources.hyperv]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
+  part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, m.resources.kits, m.resources.install, !!m.resources.vmware, !!m.resources.hyperv]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
   const c = S.check;
-  part("here", [S.role, S.host_id, c && [c.tools, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
   part("devices", [S.devices, S.host_id, !!S.adding || !!S.left], devices);
   // On its own, so that it does not redraw a question that is being answered.

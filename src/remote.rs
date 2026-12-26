@@ -125,7 +125,10 @@ pub fn take(home: &Home, note: &Signed, rules: &Rules, me: &str) -> Result<bool>
 /// Makes these changes here, for the person at this machine or for a note.
 pub fn apply(home: &Home, set: &Set, me: &str) -> Result<()> {
     set.check()?;
-    // First what can go wrong, so that all of it is done or nothing.
+    // First what is wrong with the request itself, so that all of it is done or nothing.
+    if let Some(name) = &set.install {
+        crate::install::check(name)?;
+    }
     if let Some(d) = &set.work_disk {
         // Only one of the disks that this machine lists itself.
         crate::disks::choose(home, d, me)?;
@@ -133,7 +136,12 @@ pub fn apply(home: &Home, set: &Set, me: &str) -> Result<()> {
     home.update(|c| {
         set.put_on(&mut c.grants);
         Ok(())
-    })
+    })?;
+    // Last, because another one may be going in just now. That is no reason to lose the rest.
+    match &set.install {
+        Some(name) => crate::install::start(home, name),
+        None => Ok(()),
+    }
 }
 
 /// Forgets who set what, when this machine leaves its group.
@@ -195,6 +203,10 @@ pub fn next(home: &Home, key: &iroh::SecretKey, o: &Overview, rules: &Rules, to:
     let mut all = set;
     if let Some(w) = waiting(o, rules).remove(to).filter(|w| !w.over) {
         if w.name == last.note {
+            // Only one at a time can be asked for, and the first is not to be lost.
+            if let (Some(a), Some(b)) = (&w.set.install, &all.install) {
+                ensure!(a == b, t!("上一個工具還沒開始裝，等一下再裝這個", "the last tool has not begun to install yet; wait for that first"));
+            }
             all = all.over(w.set);
         } else {
             let by = rules.members.get(&w.by).map_or("?", |m| &m.name);
@@ -405,5 +417,31 @@ mod tests {
         o.machines = vec![host, m];
         assert_eq!(waiting(&o, &t.rules)[&t.me].error, "no");
         assert_eq!(open(&next(&o, build(true)).unwrap()).set, build(true));
+        // One tool is not pushed out by the next.
+        let tool = |n: &str| Set { install: Some(n.into()), ..Default::default() };
+        let mut host = o.machines[0].clone();
+        host.resources.version = VERSION.into();
+        o.machines[0] = host;
+        o.settings = vec![next(&o, tool("dotnet")).unwrap()];
+        assert!(next(&o, tool("node")).is_err());
+        assert_eq!(open(&next(&o, tests()).unwrap()).set, Set { test: Some(true), ..tool("dotnet") });
+    }
+
+    #[test]
+    fn a_tool_that_is_there_is_not_put_in_again() {
+        let t = two();
+        t.on(true);
+        crate::testutil::write(&t.home.0, "node", "");
+        let path = t.home.path("node").to_string_lossy().into_owned();
+        t.home
+            .update(|c| {
+                c.tools.insert("node".into(), path);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(t.send(&t.owner, &t.note(1, Set { install: Some("node".into()), ..build(true) })), "");
+        assert!(t.builds() && !crate::install::busy());
+        assert_ne!(t.send(&t.owner, &t.note(2, Set { install: Some("rm".into()), ..build(false) })), "");
+        assert!(t.builds(), "nothing of a request that makes no sense");
     }
 }

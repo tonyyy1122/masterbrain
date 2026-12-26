@@ -3,6 +3,7 @@
 - Every computer can be set up from a control computer: what it does, how much of it may be used, and which disk the work goes on. Computers you already have need one tick on their own page first.
 - A host that may not approve can go on building and testing, if you want that.
 - Tests can run in Hyper-V VMs too, not only in VMware.
+- If a computer lacks .NET, Node.js, Claude Code or the Visual Studio build tools, one press installs them, also from a control computer.
 - Projects can be added by clicking through folders.
 - Claude Code is found however it was installed, also the one inside Claude Desktop, and you are told if it is not signed in.
 - Clearer names: control computer, host, work computer. The page explains how to give orders from Claude and what projects are for.

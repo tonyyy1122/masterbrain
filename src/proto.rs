@@ -350,6 +350,9 @@ pub struct VmwareInfo {
     /// The account that may not use Hyper-V yet.
     #[serde(default)]
     pub account: String,
+    /// It has not answered yet since masterbrain started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looking: bool,
 }
 
 /// One disk, without its name, which people choose for themselves.
@@ -385,6 +388,9 @@ pub struct Set {
     /// By its path in the machine's own list of disks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_disk: Option<String>,
+    /// A tool to put on the machine, by its name in the list that `install` has there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
 }
 
 impl Set {
@@ -415,6 +421,7 @@ impl Set {
             memory_percent: self.memory_percent.or(before.memory_percent),
             cpu_percent: self.cpu_percent.or(before.cpu_percent),
             work_disk: self.work_disk.or(before.work_disk),
+            install: self.install.or(before.install),
         }
     }
 }
@@ -430,6 +437,28 @@ pub struct Settings {
     pub seq: u64,
     pub at: u64,
     pub set: Set,
+}
+
+/// A build tool that can be installed. See `install`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KitView {
+    pub name: String,
+    pub title: String,
+    pub terms: String,
+    /// Windows asks at the machine before it goes in.
+    pub asks: bool,
+}
+
+/// How the last installation goes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstallView {
+    pub name: String,
+    /// "loading", "asking" (waits for the person at the machine), "installing",
+    /// "done" or "failed". Empty if there was none.
+    pub state: String,
+    pub error: String,
 }
 
 /// What a machine says about being set up from elsewhere.
@@ -472,6 +501,11 @@ pub struct Resources {
     pub update: UpdateView,
     #[serde(default)]
     pub remote: RemoteView,
+    /// Tools that are missing and could be put there.
+    #[serde(default)]
+    pub kits: Vec<KitView>,
+    #[serde(default)]
+    pub install: InstallView,
 }
 
 /// How far a machine is with a new version. Words rather than kinds, because an

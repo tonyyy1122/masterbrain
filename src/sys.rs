@@ -12,6 +12,15 @@ use sysinfo::{Disks, System};
 /// Build tools that are looked for on every machine.
 pub const TOOLS: &[&str] = &["dotnet", "msbuild", "node", "npm", "java", "mvn", "gradle", "go", "cargo", "cmake", "make", "gcc", "python", "python3", "claude"];
 
+/// Something was installed, so that the tools are looked for again.
+pub fn tools_changed() {
+    CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where masterbrain keeps the tools that it has fetched itself.
+pub static FETCHED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub struct Sampler {
     sys: System,
     busy: Option<f32>,
@@ -44,7 +53,7 @@ impl Sampler {
         };
         self.busy = Some(busy);
         // Tools can be installed or removed while running.
-        if self.tools_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+        if CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) || self.tools_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
             self.tools = find_tools(config);
             match self.tools.get("claude").cloned() {
                 None => *self.claude.lock().unwrap() = None,
@@ -78,6 +87,8 @@ impl Sampler {
             version: VERSION.into(),
             update: Default::default(),
             remote: Default::default(),
+            kits: vec![],
+            install: Default::default(),
         }
     }
 
@@ -111,8 +122,13 @@ fn extra_dirs() -> Vec<PathBuf> {
     if cfg!(windows) {
         let at = |k: &str, d: &str| std::env::var_os(k).map(|p| PathBuf::from(p).join(d));
         v.extend(at("APPDATA", "npm"));
+        v.extend(at("LOCALAPPDATA", r"Microsoft\dotnet"));
         v.extend(at("LOCALAPPDATA", r"Microsoft\WinGet\Links"));
         v.extend(changed_path());
+    }
+    // Last, so that the person's own come first.
+    if let Some(t) = FETCHED.get() {
+        v.extend([t.join("node"), t.join("node/bin")]);
     }
     v
 }
@@ -259,13 +275,17 @@ pub fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&search_path()).filter(|d| d.is_absolute()).find_map(|d| exts.iter().map(|e| d.join(format!("{name}{e}"))).find(|p| p.is_file()))
 }
 
-fn find_tools(config: &Config) -> BTreeMap<String, String> {
+pub fn find_tools(config: &Config) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = TOOLS.iter().filter_map(|t| Some((t.to_string(), which(t)?.to_string_lossy().into_owned()))).collect();
     if !out.contains_key("claude")
         && let Some(p) = claude()
     {
         out.insert("claude".into(), p.to_string_lossy().into_owned());
     }
+    match dotnet() {
+        Some(p) => out.insert("dotnet".into(), p.to_string_lossy().into_owned()),
+        None => out.remove("dotnet"),
+    };
     // The msbuild that Mono installs elsewhere cannot build what this is for.
     if cfg!(windows) {
         if let Some(p) = visual_studio_msbuild() {
@@ -282,6 +302,19 @@ fn find_tools(config: &Config) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// The first .NET that can build. Many programs bring one that only runs things.
+fn dotnet() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "dotnet.exe" } else { "dotnet" };
+    std::env::split_paths(&search_path()).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file() && !only_runs(p))
+}
+
+fn only_runs(dotnet: &Path) -> bool {
+    let real = dotnet.canonicalize().unwrap_or_else(|_| dotnet.into());
+    let Some(dir) = real.parent() else { return false };
+    let sdks = std::fs::read_dir(dir.join("sdk")).into_iter().flatten().flatten().any(|e| e.path().is_dir());
+    dir.join("shared").is_dir() && !sdks
 }
 
 /// Asks Visual Studio's own locator, which also knows about the Build Tools edition.
@@ -371,6 +404,18 @@ mod tests {
         if cfg!(windows) {
             assert!(changed_path().iter().any(|p| p.is_dir()));
         }
+    }
+
+    #[test]
+    fn a_dotnet_that_cannot_build_does_not_count() {
+        let d = temp();
+        write(d.path(), "dotnet", "");
+        let p = d.path().join("dotnet");
+        assert!(!only_runs(&p), "one that is put in some other way");
+        write(d.path(), "shared/x/y", "");
+        assert!(only_runs(&p));
+        write(d.path(), "sdk/10.0.1/y", "");
+        assert!(!only_runs(&p));
     }
 
     #[cfg(unix)]

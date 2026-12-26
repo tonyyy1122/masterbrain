@@ -117,7 +117,8 @@ impl Worker {
     pub fn rest(&self, yes: bool) -> bool {
         let active = self.active.lock().unwrap();
         self.resting.store(yes, Ordering::Relaxed);
-        active.is_empty()
+        // A tool that is going in would be left half done.
+        active.is_empty() && !crate::install::busy()
     }
 
     /// Looks again at once, after the person installed something or changed a setting.
@@ -147,6 +148,7 @@ impl Worker {
         r.vms = s.1.vms.clone();
         r.update = self.updates.view();
         r.remote = crate::remote::view(&self.home, &config);
+        (r.kits, r.install) = (crate::install::offer(&r.tools), crate::install::view());
         *self.latest.lock().unwrap() = r.clone();
         Ok(r)
     }
@@ -154,6 +156,7 @@ impl Worker {
     pub async fn run(self: Arc<Self>) {
         // Whatever an earlier run left behind belongs to jobs that are over.
         crate::disks::clean(&self.home);
+        crate::install::clean(&self.home);
         let _ = self.store.prune(Duration::from_secs(14 * 24 * 3600));
         let mut last_ok = Instant::now();
         loop {
@@ -457,18 +460,23 @@ impl Worker {
         let (l1, l2) = (log.clone(), log.clone());
         let report = crate::guest::Report { log: &move |s| l1.say(s), step: &move |s, i, n| l2.step(s, i, n) };
         let ran = vm.test(&a.task, dir, &report).await;
+        let off = async || {
+            if let Some(why) = vm.off().await {
+                log.say(t!("關不掉測試虛擬機，請自己關：{}", "the test VM could not be turned off; please turn it off yourself: {}", why));
+            }
+        };
         if ran.is_ok() && *keep.borrow() && !*cancel.borrow() {
             log.say(t!("虛擬機留著沒關，用完按取消", "the VM is left on; cancel when you are done with it"));
             log.kept.send_replace(true);
             log.step(t!("虛擬機留給你使用", "the VM is yours to use"), 1, 1);
             runner::raised(cancel.clone()).await;
-            vm.off().await;
+            off().await;
             // The test itself was over; letting go of the VM does not undo its result.
             return self.vm_result(a, dir, log, ran?);
         }
         // Never turn off a VM that this job did not turn on.
         if vm.touched() {
-            vm.off().await;
+            off().await;
         }
         if *cancel.borrow() {
             return Ok(Finish { cancelled: true, ..Default::default() });
