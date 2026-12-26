@@ -69,13 +69,14 @@ impl Sampler {
             cpus: self.sys.cpus().len() as u32,
             cpu_busy: busy,
             disk_free_mb,
-            disks: self.disks.iter().map(|d| d.info.clone()).collect(),
+            disks: self.disks.iter().map(|d| crate::proto::DiskInfo { no: !d.no.is_empty(), ..d.info.clone() }).collect(),
             tools: self.tools.clone(),
             vmware: None,
             vms: vec![],
             grants: config.grants.clone(),
             version: VERSION.into(),
             update: Default::default(),
+            remote: Default::default(),
         }
     }
 

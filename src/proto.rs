@@ -355,6 +355,87 @@ pub struct DiskInfo {
     pub free_mb: u64,
     /// Jobs run on this one.
     pub work: bool,
+    /// Jobs cannot run on it. Why is on the machine's own page.
+    pub no: bool,
+}
+
+/// Changes to what a machine may do. Only what is named here changes: whoever
+/// sends it knows the rest from the host alone, which might not say it right.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Set {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vmtest: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub develop: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<u8>,
+    /// By its path in the machine's own list of disks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_disk: Option<String>,
+}
+
+impl Set {
+    pub fn check(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.memory_percent.is_none_or(|p| (10..=95).contains(&p)) && self.cpu_percent.is_none_or(|p| (10..=100).contains(&p)),
+            crate::t!("上限要在 10% 到 95% 之間", "the limit must be between 10% and 95%")
+        );
+        Ok(())
+    }
+
+    pub fn put_on(&self, g: &mut Grants) {
+        g.build = self.build.unwrap_or(g.build);
+        g.test = self.test.unwrap_or(g.test);
+        g.vmtest = self.vmtest.unwrap_or(g.vmtest);
+        g.develop = self.develop.unwrap_or(g.develop);
+        g.memory_percent = self.memory_percent.unwrap_or(g.memory_percent);
+        g.cpu_percent = self.cpu_percent.unwrap_or(g.cpu_percent);
+    }
+
+    /// These changes on top of earlier ones.
+    pub fn over(self, before: Set) -> Set {
+        Set {
+            build: self.build.or(before.build),
+            test: self.test.or(before.test),
+            vmtest: self.vmtest.or(before.vmtest),
+            develop: self.develop.or(before.develop),
+            memory_percent: self.memory_percent.or(before.memory_percent),
+            cpu_percent: self.cpu_percent.or(before.cpu_percent),
+            work_disk: self.work_disk.or(before.work_disk),
+        }
+    }
+}
+
+/// What a control computer sets on another machine, as signed by it. See `remote`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    /// The group of machines it is meant for.
+    pub group: String,
+    /// The machine it is for.
+    pub to: String,
+    /// Only grows, so that an older one cannot be put back.
+    pub seq: u64,
+    pub at: u64,
+    pub set: Set,
+}
+
+/// What a machine says about being set up from elsewhere.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteView {
+    /// The person there allows it.
+    pub on: bool,
+    /// Names the last `Settings` that it has looked at.
+    pub seen: String,
+    /// Why it did not go by that.
+    pub error: String,
 }
 
 /// What a machine reports about itself.
@@ -381,6 +462,8 @@ pub struct Resources {
     pub version: String,
     #[serde(default)]
     pub update: UpdateView,
+    #[serde(default)]
+    pub remote: RemoteView,
 }
 
 /// How far a machine is with a new version. Words rather than kinds, because an
@@ -491,6 +574,12 @@ pub struct Outcome {
 pub struct Heard {
     pub group: String,
     pub seq: u64,
+    /// Names the last `Settings` that it has gone by.
+    #[serde(default)]
+    pub set: String,
+    /// What it runs. Empty before 0.5.
+    #[serde(default)]
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -521,6 +610,9 @@ pub struct SyncReply {
     /// Names the latest `Wanted`, if there is one.
     #[serde(default)]
     pub wanted: String,
+    /// What a control computer has set for this machine, until it has seen that.
+    #[serde(default)]
+    pub settings: Option<Signed>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -593,6 +685,9 @@ pub struct Overview {
     pub rules: u64,
     /// What each machine last said that it knows.
     pub heard: Vec<Signed>,
+    /// The latest `Settings` for each machine. For control computers only.
+    #[serde(default)]
+    pub settings: Vec<Signed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -631,6 +726,9 @@ pub struct PairRequest {
     pub os: String,
     /// The hash of a random value that is shown later. See `net::check_number`.
     pub commit: String,
+    /// What it runs. Empty before 0.5.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// A machine that wants to join, as the host passes it on to the control computer
@@ -644,6 +742,8 @@ pub struct PendingPair {
     pub commit: String,
     #[serde(default)]
     pub reveal: String,
+    #[serde(default)]
+    pub version: String,
 }
 
 /// How setting up by phone ended.
@@ -791,6 +891,10 @@ pub enum Request {
         rule: Signed,
     },
     Want {
+        note: Signed,
+    },
+    /// Settings for one machine.
+    Set {
         note: Signed,
     },
     PairOpen {

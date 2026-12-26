@@ -27,6 +27,7 @@ main { max-width: 920px; margin: 0 auto; padding: 4px 20px 60px; }
 .two + .card { margin-top: 10px; }
 .card > .row + .row, .card .acts { margin-top: 10px; }
 .card > .dim + .row { margin-top: 8px; }
+details > .row { margin-top: 8px; }
 .job { margin-top: 8px; }
 .merge:has(.card) { flex-basis: 100%; }
 .merge .card { margin: 0; }

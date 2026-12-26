@@ -9,13 +9,14 @@ This page comes from the author's own review. It is not an independent audit.
 | | Control computer | Work computer that may send work too | Work computer |
 |---|---|---|---|
 | Approve tasks, add and remove computers | yes | no | no |
+| Set up other computers that allow it | yes | no | no |
 | Send approved tasks | yes | yes | no |
 | See all progress and results, cancel | yes | yes | only its own jobs |
 
 - A new computer is a work computer at first. Whether it may send work too is up to you.
-- The host can do work itself, once you tick on its page what it may do, as on any other computer.
+- The host can do work itself, once you tick what it may do, as for any other computer.
 - The host starts as a control computer. Once there is another one, you can take approving away from the host under **Paired computers**, and it is best to do so.
-- A host without the right to approve only passes things on. It does no work and sends none.
+- A host without the right to approve cannot send work. Whether it goes on building and testing is up to you; see **A host that works but may not approve** below.
 - One control computer always stays. If all of them are lost, nobody can approve, and you have to set up and pair again.
 
 ## What each computer checks for itself
@@ -26,11 +27,32 @@ The host only passes things on and hands them out. Before a computer does any wo
 2. **Sender:** the computer that sent the work is still on the list and may send work.
 3. **Files:** the files are the very ones that were signed when the work was sent.
 4. **Time:** it was sent less than 7 days ago.
-5. **The step before:** its result is signed by a computer that may do work, and holds only files that were approved as outputs.
+5. **The step before:** its result is signed by a computer that may do work, and holds only files that were approved as outputs. If a host that may not approve did it, no other computer goes on with it.
 6. **The place:** this is the computer, system or VM that the approval names.
-7. **Its own settings:** you ticked this kind of work on this computer.
+7. **Its own settings:** this computer allows this kind of work. You ticked that on it, or let a control computer set it up.
 
 When you fetch results or merge, your computer checks signatures too, and does not rely on the host saying that everything passed.
+
+## Setting up others from a control computer
+
+Each computer decides for itself what it may be used for. On its own page you can tick **A control computer may set this one up**, and need not walk over to it again. A new computer asks when it joins, with the tick already there. On computers that come from version 0.4 it is off until you tick it on them once.
+
+- **What can be changed:** which work it does, how much of its memory and processor may be used, and which disk the work goes on. The disk has to be one that the computer lists itself; no folder can be named.
+- **What cannot be changed from afar:** the tick itself, and anything that takes a password, such as marking a test VM.
+- **How it is checked:** a control computer signs each change and names the computer it is for. That computer checks the signature, that it is meant, and the order, and takes nothing older than 7 days or from before it was paired. The host only passes it on. It can hold a change back, but not make one up or bring an old one back.
+- **Whether it arrived:** the computer signs that itself, so the host cannot answer for it. What a computer's settings are at the moment is shown as the host tells it, so what is sent is only what you change, together with your last change if that has not arrived yet.
+- **The price:** with this on, whoever gets hold of a control computer can allow builds here and approve a task of their own, and so run programs on this computer. Leave it off where something important is kept.
+
+## A host that works but may not approve
+
+Besides doing work, the host decides who does what. Someone who has broken into it could give it every build and hand on files that were tampered with. So what such a host makes is kept apart:
+
+- No other computer goes on to test or build with files that it made. Each checks that for itself. If the host cannot do a later step, the whole chain goes to another computer. If that only turns out half way, it is done again from the first step that the host did.
+- Claude Code is not opened on it to edit code, and code that it hands in is not taken.
+- For files that you fetch from it, and for its word that something passed, there is only the host to trust. You are told so when you fetch or merge.
+- Every computer has to be on version 0.5 or later, because older ones do not know the rule. Each signs which version it is on, and those that have not confirmed it are listed. The same goes for computers that you add later: the page turns old ones away, but at that moment it has the version from the host, so look afterwards whether the new one is listed.
+
+If you would rather not have to think about this, let the host only pass things on, or let it keep its right to approve.
 
 ## Adding a computer
 
@@ -89,11 +111,11 @@ And:
 - **A new version that connects but is broken in some other way.** It is not noticed by itself. The way out is a newer version with the fault mended.
 
 - **Someone who breaks into a host that may still approve.** Its key can approve anything. Take approving away from it to avoid this.
-- **Someone who breaks into a host that may not approve.** They cannot make other computers run anything new. They can still see the code and results that pass through, delay or cancel work, run work from the last 7 days again, and keep from the others that a computer was removed, an approval taken back, or the host itself may no longer approve.
+- **Someone who breaks into a host that may not approve.** They cannot make other computers run anything new. They can still see the code and results that pass through, delay or cancel work, run work from the last 7 days again, and keep from the others that a computer was removed, an approval taken back, or the host itself may no longer approve. If you let it go on working, they can also say that something passed when it did not, or hand you files that were tampered with.
 - **The project's own code.** Approving “build this project” lets its build scripts and tests run on that computer. A computer that may send work can change those files, so allow only ones you trust to send.
 - **Builds on a control computer.** They run under the same account, so a bad program could approve things as you. Leave builds to computers that only work. Safer still, run masterbrain under a Windows account with few rights.
 - **Someone who breaks into a computer that does work.** It can hand back bad results, or say that a test passed when it did not.
-- **Anyone, or any AI, that can run commands on a control computer.** It can do what you can. The tools given to Claude cannot approve, pair or merge, and only reach projects that you added, but letting Claude Code run any command without asking takes that protection away.
+- **Anyone, or any AI, that can run commands on a control computer.** It can do what you can, and that includes setting up computers that allow it. The tools given to Claude cannot approve, pair, set up others or merge, and only reach projects that you added, but letting Claude Code run any command without asking takes that protection away.
 - **Programs that hide from cancelling.** Cancelling stops what a job started, but a program that means to get away may stay behind.
 - **What an AI is shown.** When Claude checks progress it sees error summaries and the latest line of output, which go to Anthropic. Full logs and screenshots stay on your computers unless you have it fetch and open them. Passwords are blanked where they are recognised, but do not let programs print real ones. Settings files such as `web.config` are needed for building and are sent as they are.
 
@@ -124,7 +146,7 @@ Only the newer way of connecting is used (version 3 of iroh's relay protocol). W
 
 ## Choosing folders and disks
 
-**Choose a folder** lists the names of folders on this computer and does not read any files. Only the page on this computer shows them. What the others see of each disk is its letter or path, its size and what is free.
+**Choose a folder** lists the names of folders on this computer and does not read any files. Only the page on this computer shows them. What the others see of each disk is its letter or path, its size, what is free and whether work can go on it.
 
 When work goes on another disk, masterbrain makes a folder there that only your account, the system and administrators can open. A disk whose format cannot protect files, such as exFAT, cannot be chosen.
 
@@ -140,7 +162,7 @@ When work goes on another disk, masterbrain makes a folder there that only your 
 
 ## Updating
 
-0.5 only changes how computers find each other and how you compare the number. Connections and signatures are the same as in 0.4, so the two work together and nothing has to be paired again.
+0.5 changes how computers find each other and how you compare the number. The connections and signatures there were are the same as in 0.4, so the two work together and nothing has to be paired again. Two things need the new version: to set up others from a control computer, the host, that computer and the one being set up; to let a host work that may not approve, all of them.
 
 0.4 adds updates by themselves. It works together with 0.2 and 0.3, but those have to be brought to 0.4 by hand once.
 

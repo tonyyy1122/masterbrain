@@ -23,7 +23,7 @@ async function agree(owner, fresh, name, control) {
   await fresh.page.sees("選這個數字");
   if (control) await owner.page.js("document.querySelector('#pending input[value=control]').click()");
   await owner.page.press(number);
-  await fresh.page.sees("這台電腦可以做什麼", 60);
+  await fresh.page.sees("在指揮電腦上選就好", 60);
 }
 
 await play(async () => {
@@ -49,6 +49,23 @@ await play(async () => {
   const { devices } = await laptop.ask("state");
   if (devices?.length !== 2 || !devices.every((d) => d.owner)) throw new Error("the laptop is no control computer");
   console.log("Found on the same network, and in with one number to compare.");
+
+  // The laptop says what the host may do, on its own page.
+  const set = (what) => laptop.page.js(`const d = document.querySelector("#machines details"); d.open = true; ${what}`);
+  await laptop.page.sees("設定 HOME-PC");
+  await set("[...d.querySelectorAll('label')].find((l) => l.textContent.startsWith('編譯')).querySelector('input').click()");
+  await until("the host to go by it", async () => (await host.ask("state")).grants.build);
+  await until("the laptop to hear of it", async () => { const s = await laptop.ask("state"); return !Object.keys(s.setting).length && s.overview.machines.some((m) => m.resources.grants.build); });
+  await sleep(2500);
+  await laptop.page.picture("3b-set-up", "#machines");
+  await host.page.sees("上次是 LAPTOP");
+  await host.page.picture("3c-who-set-it", "#here");
+  // Approving is taken from it, and it still does work.
+  await laptop.page.picture("3d-last", "#last");
+  await laptop.page.press("讓主機不能核准");
+  await until("the host to lose its say", async () => { const { devices } = await laptop.ask("state"); const h = devices.find((d) => d.name === "HOME-PC"); return !h.owner && !h.submit && h.work; });
+  await laptop.page.sees("不讓它做工作");
+  console.log("Set up from the laptop, and working without a say.");
 
   // Nothing is said any more once it has been used.
   if ((await host.ask("state")).adding) throw new Error("the code is still open");

@@ -37,6 +37,8 @@ pub struct Machine<'a> {
     pub loads: &'a [Load],
     /// Whether it already has this project's files.
     pub has_files: bool,
+    /// Why this job cannot go here, whatever the machine itself says.
+    pub no: Option<String>,
 }
 
 pub fn book(res: &Resources, loads: &[Load]) -> Book {
@@ -117,6 +119,9 @@ pub fn resting(res: &Resources) -> bool {
 pub fn fit(m: &Machine, task: &Task) -> Fit {
     let res = m.res;
     let needs = &task.needs;
+    if let Some(no) = &m.no {
+        return Fit::No(no.clone());
+    }
     if !needs.machine.is_empty() && needs.machine != m.name {
         return Fit::No(t!("這個任務指定在 {} 上跑", "this task is set to run on {}", needs.machine));
     }
@@ -277,7 +282,7 @@ mod tests {
         Load { kind: Some(Kind::Build), reserved_mb: gb * 1024, used_mb: used_gb * 1024, cpus: 2, vm: String::new() }
     }
     fn on<'a>(res: &'a Resources, loads: &'a [Load]) -> Machine<'a> {
-        Machine { id: "id", name: "pc", online: true, res, loads, has_files: false }
+        Machine { id: "id", name: "pc", online: true, res, loads, has_files: false, no: None }
     }
 
     #[test]
@@ -406,7 +411,7 @@ mod tests {
         busy.cpu_busy = 0.72;
         busy.grants.cpu_percent = 100;
         let t = task(Kind::Build, 4);
-        let m = |id: &'static str, res, has_files| Machine { id, name: id, online: true, res, loads: &[], has_files };
+        let m = |id: &'static str, res, has_files| Machine { id, name: id, online: true, res, loads: &[], has_files, no: None };
         assert_eq!(choose(&[m("small", &small, true), m("busy", &busy, true), m("big", &big, false)], &t).unwrap().machine, "big");
         assert_eq!(choose(&[m("a", &big, false), m("b", &big, true)], &t).unwrap().machine, "b");
         assert_eq!(choose(&[m("busy", &busy, false)], &t).unwrap().machine, "busy");

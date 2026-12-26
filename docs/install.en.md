@@ -60,7 +60,7 @@ Add the laptop you carry first, as a **Control computer**. From then on you can 
 - **The host uses a relay of its own:** with the 9 digits, enter its address too.
 - **The new computer is still on 0.4:** open **Use the long pairing code** on the host and copy all of it.
 
-Once the laptop is in, its page suggests taking approving away from the host. You can also find the host under **Paired computers** on its page and press **Take approving from the host** there. Then nobody who breaks into the host can make the others run what you have not approved.
+Once the laptop is in, its page suggests taking approving away from the host. You can also find the host under **Paired computers** on its page and press **Take approving from the host** there. Then nobody who breaks into the host can make the others run what you have not approved. It can go on building and testing, with some [limits](security.en.md#a-host-that-works-but-may-not-approve).
 
 The others become work computers, which only do what they are given. To send work from one of them, press **Let it send work too**.
 
@@ -68,7 +68,10 @@ Computers know each other by key and not by network address, so they reconnect b
 
 ## 4. Choose what each computer may do
 
-On each computer's own page, look at **What was found** and tick the work it may do. Whatever is not ticked is never sent to it.
+On the control computer, under **Computers**, open **Set up** for each one and tick the work it may do. Whatever is not ticked is never sent to it. You can also tick this on the computer's own page.
+
+- **It says that this is not allowed yet:** on that computer's own page, under **Other**, tick **A control computer may set this one up**. Once is enough. New computers ask when they join.
+- **What it has found on itself:** see **What was found** on its own page.
 
 To let Claude Code edit code on a computer, it has to be installed and signed in there. masterbrain looks for your own and otherwise uses the one that comes with Claude Desktop. If something is missing, the page says what to do.
 

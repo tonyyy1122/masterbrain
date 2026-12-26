@@ -49,6 +49,9 @@ impl Note for Order {
 impl Note for Heard {
     const KIND: &'static str = "masterbrain heard 1";
 }
+impl Note for Settings {
+    const KIND: &'static str = "masterbrain settings 1";
+}
 impl Note for Wanted {
     const KIND: &'static str = "masterbrain wanted version 1";
 }
@@ -134,6 +137,11 @@ pub fn check_outcome(done: &Outcome, task: &Task) -> Result<()> {
         ensure!(may.is_match(&f.path), t!("結果裡有沒核准要帶回的檔案：{}", "the result has a file that was not approved as an output: {}", f.path));
     }
     files_hash(&done.outputs).map(drop)
+}
+
+/// Whether a machine on this version goes by `Rules::keeps_to_itself`.
+pub fn aware(version: &str) -> bool {
+    version == "0.5.0" || crate::release::newer(version, "0.5.0")
 }
 
 /// What the rules so far add up to.
@@ -254,18 +262,45 @@ impl Rules {
             self.members.get(&s.by).is_some_and(|m| m.work),
             t!("結果來自不能執行工作或已移除的電腦", "the result is from a machine that may not do work or was removed")
         );
+        // That goes into the project itself.
+        ensure!(
+            !self.keeps_to_itself(&s.by) || o.chain.get(index).is_some_and(|c| c.task.kind != Kind::Develop),
+            t!("主機不能核准，所以不採用它寫的程式碼", "the host may not approve, so code that it writes is not taken")
+        );
         ensure!(r.order == order.hash::<Order>() && r.index == index, "that result belongs to other work");
         check_outcome(&r, &o.chain.get(index).context("no such step")?.task)?;
         Ok(r)
     }
 
-    /// The files for a step, worked out from the order and the results before it.
-    pub fn files_for(&self, order: &Signed, o: &Order, index: usize, files: Vec<FileRef>, results: &[Signed]) -> Result<Vec<FileRef>> {
+    /// Members that have not said themselves that they know not to go on with what
+    /// such a host made (see `keeps_to_itself`), which they do since 0.5.
+    pub fn unaware(&self, heard: &[Signed]) -> Vec<String> {
+        let knows = |id: &str| heard.iter().filter(|s| s.by == id).any(|s| s.open::<Heard>().is_ok_and(|h| h.group == self.group && aware(&h.version)));
+        self.members.values().filter(|m| m.work && !knows(&m.id)).map(|m| m.name.clone()).collect()
+    }
+
+    /// A host that does work but may not approve. It also chooses who does what, so
+    /// whoever has broken into it could give itself every build, and pass programs
+    /// of their own on as the result. No other machine goes on with what it made.
+    pub fn keeps_to_itself(&self, id: &str) -> bool {
+        id == self.host && !self.owner(id)
+    }
+
+    /// The files for a step, worked out from the order and the results before it,
+    /// for the machine `me` to go on with.
+    pub fn files_for(&self, order: &Signed, o: &Order, index: usize, files: Vec<FileRef>, results: &[Signed], me: &str) -> Result<Vec<FileRef>> {
         ensure!(files_hash(&files)? == o.files, t!("檔案和送出時簽名的不一樣", "the files are not the ones that were signed when this was sent"));
         ensure!(results.len() == index, "results are missing");
         let mut files = files;
         for (i, s) in results.iter().enumerate() {
             let r = self.check_result(order, o, i, s)?;
+            ensure!(
+                s.by == me || !self.keeps_to_itself(&s.by),
+                t!(
+                    "前一步是主機做的，而主機不能核准，所以別台電腦不接著做",
+                    "the step before was done by the host, which may not approve, so no other machine goes on with it"
+                )
+            );
             ensure!(r.ok, "an earlier step did not succeed");
             files = overlay(files, &r, &o.chain[i].task)?;
         }
@@ -459,9 +494,9 @@ mod tests {
         let other = g.order(&laptop, &files, vec![step("evil")], now());
         assert!(g.rules.check_step(&g.rules.check_order(&other, None).unwrap(), 0).is_err());
         // Other files under a good order.
-        assert!(g.rules.files_for(&s, &o, 0, files.clone(), &[]).is_ok());
-        assert!(g.rules.files_for(&s, &o, 0, vec![file("a.cs", 'b')], &[]).is_err());
-        assert!(g.rules.files_for(&s, &o, 0, vec![], &[]).is_err());
+        assert!(g.rules.files_for(&s, &o, 0, files.clone(), &[], "me").is_ok());
+        assert!(g.rules.files_for(&s, &o, 0, vec![file("a.cs", 'b')], &[], "me").is_err());
+        assert!(g.rules.files_for(&s, &o, 0, vec![], &[], "me").is_err());
         // The host cannot write orders for others, and a machine that only works cannot send any.
         assert!(g.rules.check_order(&g.order(&g.pc, &files, vec![item.clone()], now()), None).is_err());
         let mut lie = g.order(&g.pc, &files, vec![item.clone()], now());
@@ -493,7 +528,7 @@ mod tests {
             Signed::new(by, &Outcome { order: s.hash::<Order>(), index, ok, outputs, deleted }).unwrap()
         };
         let good = result(&g.pc, 0, true, vec![file("a.cs", 'c')], &["b.cs"]);
-        assert_eq!(g.rules.files_for(&s, &o, 1, files.clone(), &[good]).unwrap(), [file("a.cs", 'c')]);
+        assert_eq!(g.rules.files_for(&s, &o, 1, files.clone(), &[good], "me").unwrap(), [file("a.cs", 'c')]);
         for (why, r) in [
             ("a stranger's", result(&SecretKey::generate(), 0, true, vec![], &[])),
             ("another step's", result(&g.pc, 1, true, vec![], &[])),
@@ -503,18 +538,35 @@ mod tests {
             ("hooks", result(&g.pc, 0, true, vec![file(".husky/pre-commit", 'c')], &[])),
             ("the project's settings", result(&g.pc, 0, true, vec![], &["masterbrain.toml"])),
         ] {
-            assert!(g.rules.files_for(&s, &o, 1, files.clone(), &[r]).is_err(), "{why}");
+            assert!(g.rules.files_for(&s, &o, 1, files.clone(), &[r], "me").is_err(), "{why}");
         }
-        assert!(g.rules.files_for(&s, &o, 1, files.clone(), &[]).is_err(), "no result at all");
+        assert!(g.rules.files_for(&s, &o, 1, files.clone(), &[], "me").is_err(), "no result at all");
         // A host that was told to do no work cannot hand in results either.
         let mut g = g;
         let forged = result(&g.host, 0, true, vec![file("a.cs", 'c')], &[]);
-        assert!(g.rules.files_for(&s, &o, 1, files.clone(), std::slice::from_ref(&forged)).is_ok());
+        assert!(g.rules.files_for(&s, &o, 1, files.clone(), std::slice::from_ref(&forged), "me").is_ok());
         let mut host = g.rules.members[&g.rules.host].clone();
         (host.owner, host.submit, host.work) = (false, false, false);
         let laptop = g.laptop.clone();
         g.change(&laptop, Change::Device { device: host }).unwrap();
-        assert!(g.rules.files_for(&s, &o, 1, files, &[forged]).is_err());
+        assert!(g.rules.files_for(&s, &o, 1, files.clone(), &[forged], "me").is_err());
+        // One that works but may not approve goes on with its own builds, and nobody
+        // else does. Code that it writes is not taken at all.
+        let s = g.order(&g.laptop, &files, vec![step("make"), step("check")], now());
+        let o: Order = s.open().unwrap();
+        let made = |by: &SecretKey| Signed::new(by, &Outcome { order: s.hash::<Order>(), index: 0, ok: true, outputs: vec![], deleted: vec![] }).unwrap();
+        let mut host = g.rules.members[&g.rules.host].clone();
+        host.work = true;
+        g.change(&laptop, Change::Device { device: host }).unwrap();
+        let (id, by_host) = (g.rules.host.clone(), made(&g.host));
+        let go_on = |r: &Signed, me: &str| g.rules.files_for(&s, &o, 1, files.clone(), std::slice::from_ref(r), me).is_ok();
+        assert!(go_on(&by_host, &id) && !go_on(&by_host, "me") && go_on(&made(&g.pc), &id));
+        let mut develop = step("");
+        (develop.task.kind, develop.task.steps) = (Kind::Develop, vec![]);
+        let d = g.order(&g.laptop, &files, vec![develop], now());
+        let wrote = |by: &SecretKey| Signed::new(by, &Outcome { order: d.hash::<Order>(), index: 0, ok: true, outputs: vec![], deleted: vec![] }).unwrap();
+        assert!(g.rules.check_result(&d, &d.open().unwrap(), 0, &wrote(&g.host)).is_err());
+        assert!(g.rules.check_result(&d, &d.open().unwrap(), 0, &wrote(&g.pc)).is_ok());
     }
 
     #[test]
@@ -533,7 +585,9 @@ mod tests {
     #[test]
     fn who_has_not_heard_yet_is_known() {
         let mut g = Group::new();
-        let say = |g: &Group, k: &SecretKey| Signed::new(k, &Heard { group: g.rules.group.clone(), seq: g.rules.seq }).unwrap();
+        let say = |g: &Group, k: &SecretKey| {
+            Signed::new(k, &Heard { group: g.rules.group.clone(), seq: g.rules.seq, set: String::new(), version: String::new() }).unwrap()
+        };
         let old = [say(&g, &g.host), say(&g, &g.laptop), say(&g, &g.pc)];
         assert!(g.rules.behind(&old).is_empty());
         let laptop = g.laptop.clone();
@@ -543,5 +597,14 @@ mod tests {
         let mut lie = say(&g, &g.host);
         lie.by = g.pc.public().to_string();
         assert_eq!(g.rules.behind(&[say(&g, &g.laptop), lie]).len(), 2);
+        // The same for what each machine runs.
+        let runs = |k: &SecretKey, v: &str| Signed::new(k, &Heard { group: g.rules.group.clone(), seq: 0, set: String::new(), version: v.into() }).unwrap();
+        let mut all = vec![runs(&g.host, "0.5.0"), runs(&g.laptop, "0.10.1"), runs(&g.host, "9.0.0")];
+        all[2].by = g.pc.public().to_string();
+        assert_eq!(g.rules.unaware(&all), [g.rules.members[&g.pc.public().to_string()].name.clone()]);
+        all.push(runs(&g.pc, ""));
+        assert_eq!(g.rules.unaware(&all).len(), 1);
+        all.push(runs(&g.pc, "0.5.0"));
+        assert!(g.rules.unaware(&all).is_empty());
     }
 }

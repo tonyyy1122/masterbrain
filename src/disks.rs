@@ -92,7 +92,7 @@ pub fn survey(home: &Home, config: &Config) -> (Vec<Disk>, u64) {
             let mb = |b: u64| b / 1024 / 1024;
             // On Linux this is the name of the device and says little.
             let label = if cfg!(target_os = "linux") { String::new() } else { d.name().to_string_lossy().into_owned() };
-            let info = DiskInfo { path: d.mount_point().to_string_lossy().into_owned(), total_mb: mb(d.total_space()), free_mb: mb(d.available_space()), work: false };
+            let info = DiskInfo { path: d.mount_point().to_string_lossy().into_owned(), total_mb: mb(d.total_space()), free_mb: mb(d.available_space()), ..Default::default() };
             (d.name().to_string_lossy().into_owned(), Disk { info, label, removable: d.is_removable(), home: false, no })
         })
         // One disk can be in several places. The first is the plainest.
