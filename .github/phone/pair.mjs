@@ -3,7 +3,8 @@
 // from another network. Then looks at the disks and picks a project's folder.
 // node pair.mjs <masterbrain> <folder for pictures> [near]
 // With "near", the part over the public relays is left out.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { machine, picturesTo, play, sleep, until } from "./chrome.mjs";
 
@@ -118,6 +119,34 @@ await play(async () => {
   await laptop.page.picture("6-folders", "#projects");
   const { folders } = await laptop.ask("folders", { path: code });
   if (folders.map((f) => `${f.name} ${f.project}`).join() !== "my-erp true,photos false") throw new Error("folders: " + JSON.stringify(folders));
+  // A folder goes straight to the host, which has to have a place for it first.
+  // Neither may be in masterbrain's own folder, which is never given out.
+  const place = mkdtempSync(join(tmpdir(), "files-"));
+  const [inbox, erp] = [join(place, "in"), join(place, "my-erp")];
+  mkdirSync(erp);
+  writeFileSync(join(erp, "MyErp.sln"), "");
+  writeFileSync(join(erp, ".env"), "PASSWORD=1");
+  await host.ask("files_set", { share: null, inbox });
+  await until("the laptop to hear of the place", async () => (await laptop.ask("state")).overview.machines.some((m) => m.name === "HOME-PC" && m.resources.files.takes));
+  await laptop.page.press("檔案");
+  await until("the host to be chosen", () => laptop.page.js("const s = document.querySelectorAll('#send select')[1]; const o = [...(s?.options || [])].find((o) => o.textContent.startsWith('HOME-PC')); if (!o) return false; s.value = o.value; s.dispatchEvent(new Event('change')); return true;"));
+  await laptop.page.type("#send input[type=text]", join(code, "my-erp"));
+  await laptop.page.press("看看要傳什麼");
+  await laptop.page.sees("這是 masterbrain 自己的資料夾");
+  await laptop.page.type("#send input[type=text]", erp);
+  await laptop.page.press("看看要傳什麼");
+  await laptop.page.sees("這些不會傳");
+  await laptop.page.picture("6b-what-goes", "#send");
+  await laptop.page.press("傳到 HOME-PC");
+  await until("the files to be there", async () => (await laptop.ask("files"))[0]?.state === "done");
+  if (readdirSync(join(inbox, "my-erp")).join() !== "MyErp.sln") throw new Error("came over: " + readdirSync(join(inbox, "my-erp")));
+  await laptop.page.sees("放在 HOME-PC 的");
+  await laptop.page.picture("6c-sent", "#page-files");
+  await host.page.press("檔案");
+  await host.page.sees("別台傳來的檔案放在");
+  await host.page.picture("6d-inbox", "#page-files");
+  console.log("A folder went to the host, without its secrets.");
+
   await host.page.press("電腦群");
   await host.page.picture("7-machines", "#page-computers");
   await laptop.page.press("電腦群");

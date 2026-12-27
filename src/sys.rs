@@ -89,6 +89,7 @@ impl Sampler {
             remote: Default::default(),
             kits: vec![],
             install: Default::default(),
+            files: Default::default(),
         }
     }
 

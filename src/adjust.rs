@@ -7,11 +7,13 @@
 //! What could let someone else in, or decide in the person's place, is not here
 //! at all: pairing and removing computers, who may approve, whether a computer
 //! lets others set it up, passwords of VMs, the relay and new versions. Merging
-//! is not here either.
+//! is not here either. Neither is which folders a computer opens to the others, nor
+//! where it puts files that they send.
 
 use crate::config::Home;
 use crate::daemon::Ask;
-use crate::mcp::{Client, Said, answered, ask, entry, fits, overview, put_to_person, word};
+use crate::files::{Item, Listing, Measured, Moving, size};
+use crate::mcp::{Client, Said, answered, ask, entry, fits, overview, put_to_person, unseen, word};
 use crate::project::{Project, check_name};
 use crate::proto::*;
 use crate::t;
@@ -97,6 +99,38 @@ pub fn tools() -> Vec<Value> {
             }),
             json!(["id"]),
         ),
+        entry(
+            "list_files",
+            "What is in a folder of one of the user's computers. On another computer only the folders that the user has opened to the others there. Without a path, where to start.",
+            true,
+            json!({ "machine": text("Its name from list_machines"), "path": text("The full path of the folder, as that computer writes it") }),
+            json!(["machine"]),
+        ),
+        entry(
+            "send_files",
+            "Copy a file or folder from one of the user's computers straight to another. It goes into the folder that the user chose for this there, never replaces anything, and is not opened or run. The user is shown what goes where and asked first. Returns an id for transfers.",
+            false,
+            json!({
+                "path": text("The full path of the file or folder, as the computer that has it writes it"),
+                "to": text("The computer it goes to, by its name from list_machines"),
+                "from": text("The computer that has it. Leave out for this one"),
+            }),
+            json!(["path", "to"]),
+        ),
+        entry(
+            "transfers",
+            "How far files that were sent between computers are, and where they were put.",
+            true,
+            json!({ "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 45, "description": "Wait up to this long for those that are under way to end" } }),
+            json!([]),
+        ),
+        entry(
+            "transfer_control",
+            "Stop files that are being sent, or go on with some that stopped or failed, which the user is asked about first. What has arrived is not sent again.",
+            false,
+            json!({ "id": text("Id from send_files or transfers"), "stop": flag("true to stop, false to go on") }),
+            json!(["id", "stop"]),
+        ),
     ]
 }
 
@@ -126,6 +160,17 @@ pub async fn tool(home: &Home, client: &Client, name: &str, args: &Value) -> Res
             Ok("Sent again. Use status to follow it.".into())
         }
         "logs" => logs(home, &need("id")?, &text("job"), args["lines"].as_u64().unwrap_or(100).clamp(1, 400) as usize).await,
+        "list_files" => list_files(home, &need("machine")?, &text("path")).await,
+        "send_files" => send_files(home, client, &text("from"), &need("to")?, &need("path")?).await,
+        "transfers" => transfers(home, args["wait_seconds"].as_u64().unwrap_or(0).min(45)).await,
+        "transfer_control" => {
+            let (id, stop) = (need("id")?, args["stop"].as_bool().context("missing stop")?);
+            if stop {
+                ask(home, &Ask::FilesStop { id }).await?;
+                return Ok("It is stopped. What has arrived is kept for a week.".into());
+            }
+            go_on(home, client, &id).await
+        }
         n => bail!("unknown tool {n}"),
     }
 }
@@ -200,7 +245,7 @@ fn find(s: &Value, name: &str) -> Result<(String, bool)> {
         return Ok((d["id"].as_str().context("no id")?.into(), d["owner"] == true));
     }
     // Any but a control computer knows only itself.
-    ensure!(s["name"] == name && s["me"].is_string(), "no computer called \"{name}\" can be set up from here. Only a control computer can set up others.");
+    ensure!(s["name"] == name && s["me"].is_string(), "no computer called \"{name}\" can be reached from here. Only a control computer can reach the others.");
     Ok((s["me"].as_str().unwrap_or_default().into(), false))
 }
 
@@ -234,9 +279,7 @@ async fn set_machine(home: &Home, client: &Client, args: &Value) -> Result<Strin
 
 /// The lines of a file, so that none of them can pass for a line of the question.
 fn quoted(text: &str) -> Vec<String> {
-    // Also those that are not seen, or that turn the direction of the rest around.
-    let unseen = |c: char| (c.is_control() && c != '\t') || matches!(c as u32, 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff);
-    text.lines().map(|l| format!("| {}", l.chars().map(|c| if unseen(c) { char::REPLACEMENT_CHARACTER } else { c }).collect::<String>())).collect()
+    text.lines().map(|l| format!("| {}", l.chars().map(|c| if unseen(c) && c != '\t' { char::REPLACEMENT_CHARACTER } else { c }).collect::<String>())).collect()
 }
 
 async fn add_project(home: &Home, client: &Client, path: &str, settings: &str) -> Result<String> {
@@ -310,6 +353,114 @@ async fn set_this_computer(home: &Home, client: &Client, args: &Value) -> Result
         ask(home, &Ask::Autostart { on }).await?;
     }
     Ok("The user agreed. It is changed.".into())
+}
+
+async fn list_files(home: &Home, machine: &str, path: &str) -> Result<String> {
+    let s = ask(home, &Ask::State).await?;
+    let (id, _) = find(&s, machine)?;
+    let l: Listing = serde_json::from_value(ask(home, &Ask::FilesLook { machine: id, path: path.into() }).await?)?;
+    if l.items.is_empty() {
+        return Ok(if path.is_empty() { format!("{machine} has not opened any folder to the others. The user can do that on its own page, under Files.") } else { "It is empty.".into() });
+    }
+    let line = |i: &Item| if path.is_empty() { word(&i.path) } else { format!("{}{}", word(&i.name), if i.dir { " (folder)".into() } else { format!("  {}", size(i.size)) }) };
+    let mut out: Vec<String> = l.items.iter().take(300).map(line).collect();
+    if l.more || l.items.len() > 300 {
+        out.push("... and more".into());
+    }
+    Ok(out.join("\n"))
+}
+
+async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &str) -> Result<String> {
+    let s = ask(home, &Ask::State).await?;
+    let from = if from.is_empty() { s["name"].as_str().unwrap_or_default() } else { from };
+    let ((a, _), (b, _)) = (find(&s, from)?, find(&s, to)?);
+    let path = path.trim().trim_matches('"').to_string();
+    let m: Measured = serde_json::from_value(ask(home, &Ask::FilesWeigh { from: a.clone(), to: b.clone(), path, anyway: false }).await?)?;
+    let some = |l: &[String], most: usize, all: usize| {
+        let mut out = quoted(&l.iter().take(most).map(|n| word(n)).collect::<Vec<_>>().join("\n"));
+        if all > most.min(l.len()) {
+            out.push(t!("| ……共 {} 個", "| ... {} in all", all));
+        }
+        out
+    };
+    ensure!(
+        m.count > 0,
+        "All of it looks like keys, passwords or database copies, so nothing is sent from here. The user can send it on the masterbrain page, under Files, on the computer that has it."
+    );
+    let mut lines = vec![
+        t!("masterbrain 要把檔案傳到另一台電腦：", "masterbrain is to send files to another computer:"),
+        t!("從 {}：{}", "From {}: {}", word(from), word(&m.path)),
+        t!("到 {} 的收件資料夾，名稱是 {}", "To the folder for this on {}, as {}", word(to), word(&m.name)),
+        t!("{} 個檔案，共 {}", "{} files, {}", m.count, size(m.bytes)),
+    ];
+    if !m.single {
+        lines.extend(some(&m.some, 5, m.count as usize));
+    }
+    if !m.held.is_empty() {
+        lines.push(t!("這些不會傳，因為看起來像密碼、金鑰或資料庫備份：", "These stay behind, because they look like passwords, keys or database copies:"));
+        lines.extend(some(&m.held, 5, m.held.len()));
+    }
+    if !m.left.is_empty() {
+        lines.push(t!("另外有 {} 個讀不到或檔名不能用的不會傳", "{} more stay behind, because they cannot be read or their names cannot be used", m.left.len()));
+    }
+    lines.push(t!("不會蓋掉那邊的檔案，也不會打開或執行。", "Nothing there is replaced, and nothing is opened or run."));
+    agreed(client, &lines).await?;
+    let v = ask(home, &Ask::FilesSend { from: a, to: b, path: m.path, anyway: false, seen: m.seen }).await?;
+    let mut out = format!("The user agreed. Transfer {} has started: {} files, {}. Use transfers to follow it.", v["id"].as_str().unwrap_or_default(), m.count, size(m.bytes));
+    if !m.held.is_empty() {
+        out += &format!("\nStayed behind, as they look like secrets or database copies: {}", m.held.iter().take(20).map(|h| word(h)).collect::<Vec<_>>().join(", "));
+    }
+    if !m.left.is_empty() {
+        out += &format!("\nStayed behind, as they cannot be read or carried: {}", m.left.iter().take(20).map(|h| word(h)).collect::<Vec<_>>().join(", "));
+    }
+    Ok(out)
+}
+
+/// A computer's name, by its id.
+fn name_in(s: &Value, id: &str) -> String {
+    let mut all = s["devices"].as_array().into_iter().flatten().chain(s["overview"]["machines"].as_array().into_iter().flatten());
+    all.find(|d| d["id"] == id).and_then(|d| d["name"].as_str()).unwrap_or("?").to_string()
+}
+
+async fn go_on(home: &Home, client: &Client, id: &str) -> Result<String> {
+    let s = ask(home, &Ask::State).await?;
+    let all: Vec<Moving> = serde_json::from_value(ask(home, &Ask::Files).await?)?;
+    let m = all.iter().find(|m| m.id == id).with_context(|| format!("no transfer {id}"))?;
+    ensure!(m.over() && m.state != "done", "it is {}", m.state);
+    let lines = [
+        t!("masterbrain 要接著傳這些檔案：", "masterbrain is to go on sending these files:"),
+        word(&m.name),
+        t!("從 {} 到 {}", "From {} to {}", word(&name_in(&s, &m.from)), word(&name_in(&s, &m.to))),
+        t!("{} 個檔案，共 {}，已傳 {}", "{} files, {}, of which {} are there", m.count, size(m.bytes), size(m.done)),
+    ];
+    agreed(client, &lines).await?;
+    ask(home, &Ask::FilesAgain { id: id.into() }).await?;
+    Ok("The user agreed. It goes on. Use transfers to follow it.".into())
+}
+
+async fn transfers(home: &Home, wait: u64) -> Result<String> {
+    let s = ask(home, &Ask::State).await?;
+    let name = |id: &str| name_in(&s, id);
+    let start = std::time::Instant::now();
+    let all: Vec<Moving> = loop {
+        let all: Vec<Moving> = serde_json::from_value(ask(home, &Ask::Files).await?)?;
+        if start.elapsed().as_secs() >= wait || all.iter().all(Moving::over) {
+            break all;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    };
+    let line = |m: &Moving| {
+        let mut out = format!("{} [{}] {} from {} to {}: {} of {}", m.id, m.state, word(&m.name), name(&m.from), name(&m.to), size(m.done), size(m.bytes));
+        if !m.place.is_empty() {
+            out += &format!("\n  put in {}", word(&m.place));
+        }
+        if !m.error.is_empty() {
+            out += &format!("\n  {}", word(&m.error));
+        }
+        out
+    };
+    let out: Vec<String> = all.iter().take(15).map(line).collect();
+    Ok(if out.is_empty() { "Nothing has been sent.".into() } else { out.join("\n") })
 }
 
 async fn stop_everything(home: &Home, client: &Client, stop: bool) -> Result<String> {

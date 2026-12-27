@@ -1,3 +1,4 @@
-- When you approve from Claude Code, the window has only two buttons, to accept or to decline. There is nothing to choose first.
-- Under Computers, every computer is listed on the left. Choose one to see on the right how it is doing and to set it up. The whole page is wider too.
-- masterbrain has an icon of its own.
+- Files: send files or folders straight from one computer to another. A broken transfer goes on where it was. Nothing is replaced, and what looks like a password, a key or a database copy is held back.
+- Each computer decides on its own Files page whether it takes files and which folders it opens. Both are off at first.
+- You can tell Claude “send this folder to pc”. A window lists what would go first.
+- The host and the computers that exchange files all need this version.

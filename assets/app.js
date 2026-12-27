@@ -63,7 +63,7 @@ function say(text, bad) {
 
 // ---- Pages ----
 
-const PAGES = { work: ["工作", "Work"], computers: ["電腦群", "Computers"], projects: ["專案", "Projects"], settings: ["設定", "Settings"] };
+const PAGES = { work: ["工作", "Work"], computers: ["電腦群", "Computers"], files: ["檔案", "Files"], projects: ["專案", "Projects"], settings: ["設定", "Settings"] };
 let page = sessionStorage.getItem("page");
 if (!Object.hasOwn(PAGES, page)) page = "work";
 
@@ -1066,6 +1066,132 @@ function projects() {
   ];
 }
 
+// ---- Files from one computer to another ----
+const sending = { from: "", to: "", at: null, weighed: null, anyway: false };
+let moves = null;
+const nameOf = (id) => group().find((m) => m.id === id)?.name || T("已移除的電腦", "a computer that was removed");
+function size(bytes) {
+  for (const [unit, n, digits] of [["GB", 2 ** 30, 1], ["MB", 2 ** 20, 1], ["KB", 2 ** 10, 0]]) if (bytes >= n) return (bytes / n).toFixed(digits) + " " + unit;
+  return bytes + " B";
+}
+
+/** One folder's content, to go through and choose from. `use` marks what can be chosen. */
+function browser(v, open, up, use) {
+  return el("div", { class: "browse" },
+    el("div", { class: "row" }, el("b", { class: "grow code" }, v.path || T("選一個地方開始", "Choose where to start")),
+      v.path && button(T("上一層", "Up"), up),
+      v.path && button(T("選這整個資料夾", "Choose this whole folder"), () => use(v.path), "main")),
+    el("div", { class: "folders" },
+      v.items.map((i) => button([i.dir ? "📁 " : "", i.name, !i.dir && el("span", { class: "dim small" }, "  " + size(i.size))].filter(Boolean), () => (i.dir ? open(i.path) : use(i.path)), "folder")),
+      !v.items.length && dim(v.path ? T("裡面是空的。", "It is empty.") : T("這台還沒開放任何資料夾。要到它自己的頁面，在「檔案」開放。", "This computer has not opened any folder. That is done on its own page, under Files."))),
+    v.more && dim(T("只列出前 1000 個。", "Only the first 1000 are listed.")));
+}
+
+function sendFiles() {
+  if (S.role === "new") return null;
+  const head = el("h2", {}, T("把檔案傳到另一台電腦", "Send files to another computer"));
+  if (!S.overview?.owner) return [head, p(T("只有指揮電腦能傳檔案。這台可以在下面決定要不要開放資料夾和收檔案。", "Only a control computer can send files. Below, this one can open folders to it and take files."))];
+  const all = group();
+  if (all.length < 2) return [head, p(T("先在「電腦群」加一台電腦。", "Add a computer first, under Computers."))];
+  if (!all.some((m) => m.id === sending.from)) sending.from = S.me;
+  if (!all.some((m) => m.id === sending.to) || sending.to === sending.from) sending.to = all.find((m) => m.id !== sending.from).id;
+  const from = all.find((m) => m.id === sending.from), to = all.find((m) => m.id === sending.to);
+  const which = (value, label, change) => {
+    const s = el("select", { class: "short", "aria-label": label }, all.map((m) => el("option", { value: m.id, selected: m.id === value }, m.name + (m.id === S.me ? T("（這台）", " (this one)") : "") + (m.online ? "" : T("（離線）", " (offline)")))));
+    s.addEventListener("change", () => { s.blur(); change(s.value); sending.weighed = null; draw(); });
+    return s;
+  };
+  const look = async (path) => { sending.weighed = null; sending.at = await ask("files_look", { machine: sending.from, path }); };
+  const weigh = async (path) => { sending.weighed = await ask("files_weigh", { from: sending.from, to: sending.to, path, anyway: sending.anyway }); };
+  const old = (m) => m.online && !m.resources?.files?.at?.id;
+  const why = [from, to].map((m) => (!m.online ? T(`${m.name} 現在離線。`, `${m.name} is offline.`) : old(m) ? T(`${m.name} 或主機要先更新，才能傳檔案。`, `${m.name} or the host has to be updated before files can be sent.`) : "")).find(Boolean)
+    || (!to.resources.files.takes && to.id !== S.me && T(`${to.name} 還沒設定收件資料夾。請到 ${to.name} 自己的頁面，在「檔案」選一個。`, `${to.name} takes no files yet. Choose a folder for them on its own page, under Files.`));
+  const path = el("input", { type: "text", "aria-label": T("完整路徑", "Full path"), placeholder: from.resources?.os === "windows" ? "D:\\資料\\報價單" : "/Users/me/Documents" });
+  const w = sending.weighed;
+  return [head,
+    el("div", { class: "card" },
+      el("div", { class: "row" }, T("從", "From"),
+        which(sending.from, T("從哪一台", "From which computer"), (id) => { if (id === sending.to) sending.to = sending.from; sending.from = id; sending.at = null; sending.anyway = false; }), T("到", "to"),
+        which(sending.to, T("到哪一台", "To which computer"), (id) => { sending.anyway = false; if (id === sending.from) { sending.from = sending.to; sending.at = null; } sending.to = id; })),
+      why ? el("div", { class: "amber" }, why) : w ? weighed(w, from, to, weigh) : [
+        el("div", { class: "row" }, button(T("選檔案或資料夾…", "Choose a file or folder…"), () => look(""), "main"), dim(T("或貼上完整路徑：", "or paste its full path:")), el("div", { class: "grow" }, path), button(T("看看要傳什麼", "See what would be sent"), () => weigh(path.value.trim().replace(/^"|"$/g, "")))),
+        sending.at && browser(sending.at, look, () => look(sending.at.up || ""), weigh)])];
+}
+
+/** What is about to go, for a last look. */
+function weighed(w, from, to, again) {
+  const names = (l, n) => el("ul", {}, l.slice(0, n).map((x) => el("li", { class: "code" }, x)), l.length > n && el("li", { class: "dim" }, T(`……共 ${l.length} 個`, `... ${l.length} in all`)));
+  const back = el("button", { type: "button" }, T("重選", "Choose again"));
+  back.addEventListener("click", () => { sending.weighed = null; sending.anyway = false; draw(); });
+  const anyway = el("input", { type: "checkbox", checked: sending.anyway });
+  anyway.addEventListener("change", async () => {
+    sending.anyway = anyway.checked;
+    await again(w.path).catch((e) => say(e.message, true));
+    draw();
+  });
+  return [
+    el("div", { class: "found" }, el("div", {}, el("b", {}, w.name), " ", T(`${w.count} 個檔案，共 ${size(w.bytes)}`, `${w.count} files, ${size(w.bytes)}`)), dim(`${from.name}: ${w.path}`),
+      !w.single && w.count > 0 && names(w.count > w.some.length ? [...w.some, T(`……共 ${w.count} 個`, `... ${w.count} in all`)] : w.some, 9)),
+    w.held.length > 0 && el("div", { class: "found" },
+      el("div", { class: "amber" }, sending.anyway ? T("這些看起來像密碼、金鑰或資料庫備份，也會一起傳：", "These look like passwords, keys or database copies, and are sent too:") : T("這些不會傳，因為看起來像密碼、金鑰或資料庫備份：", "These stay behind, because they look like passwords, keys or database copies:")), names(w.held, 8),
+      from.id === S.me ? el("label", { class: "check" }, anyway, T("我確定，這些也要傳", "I am sure: send these too")) : dim(T(`要傳這些的話，請在 ${from.name} 自己的頁面上傳。`, `To send these, do it on the page of ${from.name} itself.`))),
+    w.left.length > 0 && el("div", { class: "found" }, el("div", { class: "dim" }, T("這些不會傳，因為讀不到，或檔名不是每台電腦都能用：", "These stay behind, because they cannot be read or not every computer can have such a name:")), names(w.left, 5)),
+    p(T(`會放進 ${to.name} 的收件資料夾。不會蓋掉那邊的檔案，也不會打開或執行。`, `It goes into the folder for this on ${to.name}. Nothing there is replaced, and nothing is opened or run.`)),
+    el("div", { class: "row acts" }, w.count > 0 && button(T(`傳到 ${to.name}`, `Send to ${to.name}`), async () => {
+      await ask("files_send", { from: from.id, to: to.id, path: w.path, anyway: sending.anyway, seen: w.seen });
+      Object.assign(sending, { weighed: null, at: null, anyway: false });
+      return T("開始傳了。", "It is on its way.");
+    }, "main"), back)];
+}
+
+const MOVE = { going: ["傳送中", "Sending", "blue"], waiting: ["等連線", "Waiting for a connection", "amber"], done: ["完成", "Done", "green"], failed: ["沒有傳完", "Not finished", "red"], stopped: ["已停止", "Stopped", "dim"] };
+function movesView() {
+  if (!moves?.length) return null;
+  return [el("h2", {}, T("傳送紀錄", "Sent files")), ...moves.slice(0, 20).map((m) => {
+    const on = m.state === "going" || m.state === "waiting", mine = S.overview?.owner;
+    return el("div", { class: "card" },
+      el("div", { class: "row" }, el("b", {}, m.name), dim(`${nameOf(m.from)} → ${nameOf(m.to)}`), el("span", { class: "badge " + (MOVE[m.state]?.[2] || "") }, pick(MOVE, m.state)), el("span", { class: "grow" }),
+        on && mine && button(T("停止", "Stop"), () => ask("files_stop", { id: m.id })),
+        !on && m.state !== "done" && mine && button(T("繼續傳", "Go on"), () => ask("files_again", { id: m.id }))),
+      m.state !== "done" && meter(m.done, m.bytes || 1),
+      dim(m.state === "done" ? size(m.bytes) : `${size(m.done)} / ${size(m.bytes)}`, m.place && T(`，放在 ${nameOf(m.to)} 的 ${m.place}`, `, put in ${m.place} on ${nameOf(m.to)}`)),
+      m.error && el("div", { class: "red" }, m.error));
+  })];
+}
+
+/** What the others may take from this computer, and where it puts what they send. */
+function share() {
+  if (S.role === "new" || !S.files) return null;
+  const f = S.files;
+  const box = el("div");
+  const choose = async (at, use) => {
+    const v = await ask("folders", { path: at });
+    const close = el("button", { type: "button" }, T("關閉", "Close"));
+    close.addEventListener("click", () => box.replaceChildren());
+    box.replaceChildren(el("div", { class: "browse" },
+      el("div", { class: "row" }, el("b", { class: "grow code" }, v.path || T("選一個地方開始", "Choose where to start")), v.path && button(T("上一層", "Up"), () => choose(v.up || "", use)), close),
+      el("div", { class: "folders" }, v.folders.map((d) => button(d.name, () => choose(d.path, use), "folder")), !v.folders.length && dim(T("裡面沒有其他資料夾。", "There are no folders in it."))),
+      v.path && el("div", { class: "row acts" }, button(T("就用這個資料夾", "Use this folder"), () => use(v.path), "main"))));
+  };
+  const set = (what) => ask("files_set", { share: null, inbox: null, ...what });
+  return [
+    el("h2", {}, T("這台電腦的檔案設定", "Files on this computer")),
+    p(T("這裡只能在這台電腦的這一頁改。別台不能改，Claude 也沒有改這裡的工具。", "This can only be changed on this page, on this computer. Others cannot change it, and Claude has no tool for it.")),
+    el("div", { class: "two" },
+      el("div", { class: "card" }, el("h3", {}, T("收檔案", "Taking files")),
+        f.inbox ? [p(T("別台傳來的檔案放在：", "Files from other computers go into:"), " ", el("span", { class: "code" }, f.inbox))] : p(T("現在不收別台傳來的檔案。", "This computer takes no files from others now.")),
+        el("div", { class: "row" },
+          !f.inbox && f.usual && button(T("收，放在「下載」裡", "Take them, into Downloads"), () => set({ inbox: f.usual }), "main"),
+          button(T("選別的資料夾…", "Choose another folder…"), () => choose("", (path) => set({ inbox: path }))),
+          f.inbox && button(T("不再收", "Take no more"), () => set({ inbox: "" })))),
+      el("div", { class: "card" }, el("h3", {}, T("讓指揮電腦來拿檔案", "Letting a control computer take files")),
+        f.share.length ? [p(T("指揮電腦看得到這些資料夾裡的所有檔案，也能拿走：", "A control computer can see and take everything in these folders:")),
+          ...f.share.map((d) => el("div", { class: "row" }, el("span", { class: "code grow" }, d), button(T("收回", "Take back"), () => set({ share: f.share.filter((x) => x !== d) }))))]
+          : p(T("現在沒有開放任何資料夾。", "No folder is open now.")),
+        button(T("開放一個資料夾…", "Open a folder…"), () => choose("", (path) => set({ share: [...f.share, path] }))))),
+    box];
+}
+
 /** What the chosen computer is among the others. */
 function devices() {
   if (!S.devices) return null;
@@ -1296,6 +1422,9 @@ function draw() {
   const c = S.check;
   part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0]], here);
   part("other", [S.role, !!c, S.is_host, S.remote, S.autostart, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], other);
+  part("send", [S.role, S.me, o?.owner, sending, group().map((m) => [m.id, m.name, m.online, m.resources?.files?.takes, !!m.resources?.files?.at?.id])], sendFiles);
+  part("moves", [moves, o?.owner, group().map((m) => [m.id, m.name])], movesView);
+  part("share", [S.role, S.files], share);
   part("projects", [S.role, S.projects], projects);
   part("ai", [S.role, !!S.check, Object.keys(S.projects || {})[0], S.claude?.connected], ai);
   part("devices", [on?.id, S.devices, S.host_id], devices);
@@ -1309,6 +1438,7 @@ async function refresh(force) {
   loading = true;
   try {
     S = await ask("state");
+    if (page === "files" && S.role !== "new" && !publishing) moves = await ask("files").catch(() => moves);
     draw();
     if ($("message").dataset.gone) {
       delete $("message").dataset.gone;

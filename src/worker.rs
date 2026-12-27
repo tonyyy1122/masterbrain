@@ -3,6 +3,7 @@
 use crate::blobs::Store;
 use crate::config::{Config, Home};
 use crate::disks::Disk;
+use crate::files::Files;
 use crate::net::Link;
 use crate::project::{self, Project};
 use crate::proto::*;
@@ -47,6 +48,7 @@ pub struct Worker {
     key: iroh::SecretKey,
     trust: Arc<Trust>,
     updates: Arc<Updates>,
+    files: Arc<Files>,
     home: Home,
     store: Store,
     active: Mutex<HashMap<String, Running>>,
@@ -74,7 +76,7 @@ impl Worker {
         self.follow(SyncReply { start: vec![a], ..Default::default() });
     }
 
-    pub fn new(home: Home, link: Link, key: iroh::SecretKey, trust: Arc<Trust>, updates: Arc<Updates>) -> Result<Arc<Worker>> {
+    pub fn new(home: Home, link: Link, key: iroh::SecretKey, trust: Arc<Trust>, updates: Arc<Updates>, files: Arc<Files>) -> Result<Arc<Worker>> {
         Ok(Arc::new(Worker {
             store: Store::at(home.path("cache"))?,
             home,
@@ -82,6 +84,7 @@ impl Worker {
             key,
             trust,
             updates,
+            files,
             active: Default::default(),
             resting: Default::default(),
             setting: Default::default(),
@@ -148,6 +151,7 @@ impl Worker {
         r.vms = s.1.vms.clone();
         r.update = self.updates.view();
         r.remote = crate::remote::view(&self.home, &config);
+        r.files = self.files.view(&config);
         (r.kits, r.install) = (crate::install::offer(&r.tools), crate::install::view());
         *self.latest.lock().unwrap() = r.clone();
         Ok(r)
