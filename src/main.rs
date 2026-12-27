@@ -20,6 +20,7 @@ mod ledger;
 mod mcp;
 mod near;
 mod net;
+mod notify;
 mod phone;
 mod powershell;
 mod project;

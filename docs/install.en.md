@@ -131,6 +131,8 @@ Connect it where you talk to Claude, usually the control computer.
 
 You can change settings by asking too, such as “let pc run tests and use at most 70% of its memory”, “add this folder to masterbrain” or “stop all work for now”. Claude Code opens a window that lists the change, and nothing changes until you choose **Accept**. Pairing computers, who may approve, VMs, the relay, updates and merging stay on the page. If your program cannot open such a window, make the change on the page as well.
 
+When work that was sent from this computer is done or failed, a notice says so, also while the page is closed. What is done within a minute is not mentioned. To turn this off, untick **Tell me when work is done or failed** in **Settings**.
+
 ## 7. Send files
 
 1. On the computer that is to take files, open its own **Files** page and press **Take them, into Downloads**, or choose another folder.

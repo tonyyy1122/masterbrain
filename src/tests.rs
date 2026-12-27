@@ -552,7 +552,7 @@ async fn a_control_computer_sets_up_the_others() {
     let grants = || pc.d.home.load().unwrap().grants;
     // Nobody has allowed it there.
     assert!(laptop.ask(builds()).await.is_err());
-    let allow = |on| Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: None, remote: Some(on) };
+    let allow = |on| Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: None, remote: Some(on), notify: None };
     pc.ask(allow(true)).await.unwrap();
     let mut sent = false;
     for _ in 0..100 {
@@ -1462,7 +1462,7 @@ async fn a_removed_owner_neither_pushes_nor_blocks_a_version() {
     let real = publish(&page, "9.0.0", &release::tests::key());
     let key = crate::secret::machine_key(&lost.d.home).unwrap();
     let group = host.d.trust.get().unwrap().group;
-    host.ask(Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: Some(false), remote: None }).await.unwrap();
+    host.ask(Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: Some(false), remote: None, notify: None }).await.unwrap();
     // The thief wants to stay on this version for ever.
     let block = Signed::new(&key, &Wanted { group: group.clone(), seq: u64::MAX, at: now(), release: None }).unwrap();
     lost.d.live_link().await.call(&Request::Want { note: block.clone() }).await.unwrap();

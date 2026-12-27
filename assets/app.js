@@ -1012,6 +1012,12 @@ function other() {
         return el("label", { class: "check" }, i, T("開機登入後自動執行", "Start when you sign in to this computer"));
       })(),
       (() => {
+        const i = el("input", { type: "checkbox", checked: S.notify });
+        i.addEventListener("change", async () => { try { await ask("settings", { notify: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
+        return el("label", { class: "check top" }, i, el("span", {}, T("工作做完或失敗時通知我", "Tell me when work is done or failed"),
+          dim(T("從這台送出的工作，頁面沒打開也會通知。一分鐘內就做完的不通知。", "For work sent from here, also while this page is closed. What is done within a minute is not mentioned."))));
+      })(),
+      (() => {
         const i = el("input", { type: "checkbox", checked: S.remote.on });
         i.addEventListener("change", async () => { try { await ask("settings", { remote: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
         return el("label", { class: "check top" }, i, el("span", {}, T("可以從指揮電腦設定這台", "A control computer may set this one up"),
@@ -1429,7 +1435,7 @@ function draw() {
   part("set", [on?.id, r && [r.os, r.grants, r.vms, r.remote?.on, r.version, r.tools, r.kits, r.install, !!r.vmware, !!r.hyperv, r.gpus?.length, r.disks?.map((d) => [d.path, d.work, d.no, d.free_mb >> 10])], S.setting?.[on?.id], S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, o?.machines.find((m) => m.id === S.host_id)?.resources.version], setMachine);
   const c = S.check;
   part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.gpus?.length, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0]], here);
-  part("other", [S.role, !!c, S.is_host, S.remote, S.autostart, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], other);
+  part("other", [S.role, !!c, S.is_host, S.remote, S.autostart, S.notify, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], other);
   part("send", [S.role, S.me, o?.owner, sending, group().map((m) => [m.id, m.name, m.online, m.resources?.files?.takes, !!m.resources?.files?.at?.id])], sendFiles);
   part("moves", [moves, o?.owner, group().map((m) => [m.id, m.name])], movesView);
   part("share", [S.role, S.files], share);

@@ -77,6 +77,7 @@ pub fn tools() -> Vec<Value> {
                 "language": { "type": "string", "enum": ["zh", "en"], "description": "Language of masterbrain" },
                 "start_at_sign_in": flag("Start masterbrain when the user signs in"),
                 "take_updates": flag("Change to a new version once the user agrees to it on a control computer"),
+                "notices": flag("Show a notice of the system's when work sent from here is done or failed"),
             }),
             json!([]),
         ),
@@ -331,8 +332,9 @@ async fn remove_project(home: &Home, client: &Client, name: &str) -> Result<Stri
 
 async fn set_this_computer(home: &Home, client: &Client, args: &Value) -> Result<String> {
     let (lang, start, updates) = (args["language"].as_str(), args["start_at_sign_in"].as_bool(), args["take_updates"].as_bool());
+    let notify = args["notices"].as_bool();
     ensure!(lang.is_none_or(|l| l == "zh" || l == "en"), "language is zh or en");
-    ensure!(lang.is_some() || start.is_some() || updates.is_some(), "nothing to change was given");
+    ensure!(lang.is_some() || start.is_some() || updates.is_some() || notify.is_some(), "nothing to change was given");
     let s = ask(home, &Ask::State).await?;
     let on = |on: bool| if on { t!("開", "on") } else { t!("關", "off") };
     let mut lines = vec![t!("masterbrain 要改這台電腦的設定：", "masterbrain is to change its settings on this computer:")];
@@ -347,10 +349,13 @@ async fn set_this_computer(home: &Home, client: &Client, args: &Value) -> Result
         let what = t!("在指揮電腦上同意新版後，讓這台自動換", "Change to a new version here once you agree to it on a control computer");
         lines.push(change(&what, Some(on(s["updates"]["on"] == true)), &on(b)));
     }
+    if let Some(b) = notify {
+        lines.push(change(&t!("工作做完或失敗時通知", "Show a notice when work is done or failed"), Some(on(s["notify"] == true)), &on(b)));
+    }
     agreed(client, &lines).await?;
-    if lang.is_some() || updates.is_some() {
+    if lang.is_some() || updates.is_some() || notify.is_some() {
         let lang = lang.map(str::to_string);
-        ask(home, &Ask::Settings { lang, relay: None, keep_awake: None, work_dir: None, updates, remote: None }).await?;
+        ask(home, &Ask::Settings { lang, relay: None, keep_awake: None, work_dir: None, updates, remote: None, notify }).await?;
     }
     if let Some(on) = start {
         ask(home, &Ask::Autostart { on }).await?;

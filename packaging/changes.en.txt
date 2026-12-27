@@ -1,4 +1,4 @@
-- Files: send files or folders straight from one computer to another. A broken transfer goes on where it was. Nothing is replaced, and what looks like a password, a key or a database copy is held back.
-- Each computer decides on its own Files page whether it takes files and which folders it opens. Both are off at first.
-- You can tell Claude “send this folder to pc”. A window lists what would go first.
-- The host and the computers that exchange files all need this version.
+- Graphics cards: 3D rendering and similar work says how much graphics memory it needs, and goes to a computer whose NVIDIA card has that much free. Each card does one job at a time.
+- The cards are listed under Computers. You set how much of them may be used; 0 keeps jobs off.
+- A notice tells you when work sent from this computer is done or failed. You can turn it off in Settings.
+- To use a graphics card, the host and the computer with the card both need this version.
