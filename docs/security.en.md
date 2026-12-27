@@ -15,7 +15,7 @@ This page comes from the author's own review. It is not an independent audit.
 
 - A new computer is a work computer at first. Whether it may send work too is up to you.
 - The host can do work itself, once you tick what it may do, as for any other computer.
-- The host starts as a control computer. Once there is another one, you can take approving away from the host under **Paired computers**, and it is best to do so.
+- The host starts as a control computer. Once there is another one, you can take approving away from the host under **Computers**, and it is best to do so.
 - A host without the right to approve cannot send work. Whether it goes on building and testing is up to you; see **A host that works but may not approve** below.
 - One control computer always stays. If all of them are lost, nobody can approve, and you have to set up and pair again.
 
@@ -117,19 +117,19 @@ And:
 - **Builds on a control computer.** They run under the same account, so a bad program could approve things as you. Leave builds to computers that only work. Safer still, run masterbrain under a Windows account with few rights.
 - **Someone who breaks into a computer that does work.** It can hand back bad results, or say that a test passed when it did not.
 - **Anyone, or any AI, that can run commands on a control computer.** It can do what you can, and that includes setting up computers that allow it. The tools given to Claude cannot pair or merge, only reach projects that you added, and approve or change something only after you have said yes in a window, but letting Claude Code run any command without asking takes that protection away.
-- **Settings that approve for you.** When a new task is sent from Claude Code, masterbrain has it open a window that asks you. The question and the answer do not go through the AI, only a clear **Approve** counts, only a control computer asks, and what is too long to be sure that all of it shows can only be approved on the page. But that program passes the answer on: with an `Elicitation` hook in Claude Code that answers by itself, nobody has looked. Do not set one up for masterbrain.
+- **Settings that approve for you.** When a new task is sent from Claude Code, masterbrain has it open a window that asks you. The question and the answer do not go through the AI, only **Accept** counts and not declining, closing the window or no answer, only a control computer asks, and what is too long to be sure that all of it shows can only be approved on the page. But that program passes the answer on: with an `Elicitation` hook in Claude Code that answers by itself, nobody has looked. Do not set one up for masterbrain.
 - **Programs that hide from cancelling.** Cancelling stops what a job started, but a program that means to get away may stay behind.
-- **Settings changed from Claude.** Claude can ask to change what a computer may do and how much of it is used, to have a tool installed, to add or remove a project, to change the language, the start at sign-in and updates here, and to stop or resume all work. The same window opens each time. masterbrain itself writes what it says there, a new `masterbrain.toml` is shown whole, and nothing changes without **Approve**. A program that cannot show the window cannot change anything. Another computer still has to allow being set up. Pairing and removing computers, who may approve, that permission itself, VM passwords, the relay, agreeing to a new version and merging are only on the page: a hurried click there could let someone else in, or let things run that you have not looked at.
+- **Settings changed from Claude.** Claude can ask to change what a computer may do and how much of it is used, to have a tool installed, to add or remove a project, to change the language, the start at sign-in and updates here, and to stop or resume all work. The same window opens each time. masterbrain itself writes what it says there, a new `masterbrain.toml` is shown whole, and nothing changes without **Accept**. A program that cannot show the window cannot change anything. Another computer still has to allow being set up. Pairing and removing computers, who may approve, that permission itself, VM passwords, the relay, agreeing to a new version and merging are only on the page: a hurried click there could let someone else in, or let things run that you have not looked at.
 - **What an AI is shown.** When Claude checks progress it sees error summaries and the latest line of output, which go to Anthropic. It can also read up to 400 of the last lines of a job's log, for finding out why it failed. The rest of the log, and screenshots, stay on your computers unless you have it fetch and open them. Passwords are blanked where they are recognised, but do not let programs print real ones. Settings files such as `web.config` are needed for building and are sent as they are.
 
 ## When a change takes effect
 
-After you remove a computer, take back an approval or take approving away, each computer goes by it once it has connected and received the new list. Those that have not are named under **Paired computers**. Each computer signs that itself, so the host cannot answer for it.
+After you remove a computer, take back an approval or take approving away, each computer goes by it once it has connected and received the new list. Those that have not are named at the top of **Computers**. Each computer signs that itself, so the host cannot answer for it.
 
 ## When a computer is lost
 
 1. Remove it on a control computer. If the host is off, do so as soon as it is on.
-2. If it was a control computer, look through **Paired computers** and **Approved tasks** and take off what you do not recognise. What it approved earlier does not end by itself.
+2. If it was a control computer, look through **Computers** and **Approved tasks** and take off what you do not recognise. What it approved earlier does not end by itself.
 3. Code that it already holds cannot be called back, so keep disks encrypted on computers you carry.
 
 ## Merging and git
