@@ -107,6 +107,8 @@ Connect it where you talk to Claude, usually the control computer.
 - **Claude Code:** press **Connect Claude Code** and open it again. The Code tab in the desktop app uses this one too.
 - **ChatGPT desktop or Codex:** in **Settings**, **MCP servers**, add a STDIO server with the full path of masterbrain as the command and `mcp` as its argument.
 
+You can change settings by asking too, such as “let pc run tests and use at most 70% of its memory”, “add this folder to masterbrain” or “stop all work for now”. Claude Code opens a window that lists the change, and nothing changes until you choose **Approve**. Pairing computers, who may approve, VMs, the relay, updates and merging stay on the page. If your program cannot open such a window, make the change on the page as well.
+
 ## Relays
 
 When two networks cannot connect directly, encrypted traffic goes through a relay. iroh's free public relays are used unless you change it; they are meant for trying things out.

@@ -115,6 +115,8 @@
 - **Claude Code：** 在頁面按**接上 Claude Code**，再重新打開它。桌面版的 Code 分頁也是用這個。
 - **ChatGPT 桌面版或 Codex：** 在它的**設定**的 **MCP servers** 新增一個 STDIO 伺服器。指令填 masterbrain 的完整路徑，參數填 `mcp`。Windows 的路徑是 `%LOCALAPPDATA%\masterbrain\bin\masterbrain.exe`，請把 `%LOCALAPPDATA%` 換成實際的資料夾。
 
+設定也可以用講的，例如「讓 pc 可以跑測試，記憶體最多用 70%」「把這個資料夾加進 masterbrain」「先停掉所有工作」。Claude Code 會跳出視窗列出要改什麼，選**核准**才會改。配對電腦、誰能核准、虛擬機、中繼站、更新和合併，還是要到頁面上做。不能跳視窗的程式，也請到頁面上改。
+
 ## 中繼站
 
 兩邊網路連不通時，會經過中繼站轉送加密後的內容。預設用 iroh 的免費公用中繼站，適合試用。
