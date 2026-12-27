@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>masterbrain</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <div class="head">
   <header>
-    <h1>masterbrain</h1>
+    <h1><img src="/icon.svg" alt="" width="28" height="28">masterbrain</h1>
     <span id="who" class="dim small"></span>
     <span class="grow"></span>
     <span id="state"></span>
@@ -34,16 +35,23 @@
   </div>
   <div id="page-computers" hidden>
     <section id="phone"></section>
-    <section id="machines"></section>
-    <section id="devices"></section>
     <section id="behind"></section>
+    <div class="group">
+      <section id="machines"></section>
+      <div id="one">
+        <section id="machine"></section>
+        <section id="set"></section>
+        <section id="here"></section>
+        <section id="devices"></section>
+      </div>
+    </div>
   </div>
   <div id="page-projects" hidden>
     <section id="projects"></section>
     <section id="ai"></section>
   </div>
   <div id="page-settings" hidden>
-    <section id="here"></section>
+    <section id="other"></section>
     <section id="approved"></section>
   </div>
 </main>

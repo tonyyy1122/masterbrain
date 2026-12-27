@@ -81,8 +81,8 @@ impl Client {
         let id = format!("ask-{}", self.asked.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
         self.waiting().insert(id.clone(), tx);
-        let choice = json!({ "type": "string", "title": t!("你的決定", "Your decision"), "enum": [yes(), t!("先不要", "Not now")] });
-        let form = json!({ "type": "object", "properties": { "decision": choice }, "required": ["decision"] });
+        // No fields: the window's own two buttons, to accept or to decline, are the whole answer.
+        let form = json!({ "type": "object", "properties": {} });
         self.say(&json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": { "message": message, "requestedSchema": form } }));
         let Ok(answer) = tokio::time::timeout(PATIENCE, rx).await else {
             self.waiting().remove(&id);
@@ -90,17 +90,12 @@ impl Client {
             return Said::No;
         };
         match answer {
-            Ok(a) if a["result"]["action"] == "accept" && a["result"]["content"]["decision"] == yes().as_str() => Said::Yes,
+            Ok(a) if a["result"]["action"] == "accept" => Said::Yes,
             // The client could not show it after all.
             Ok(a) if a["result"].is_null() => Said::NotAsked,
             _ => Said::No,
         }
     }
-}
-
-/// The answer that approves.
-pub fn yes() -> String {
-    t!("核准", "Approve")
 }
 
 pub fn entry(name: &str, description: &str, read_only: bool, props: Value, required: Value) -> Value {

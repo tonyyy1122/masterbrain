@@ -1029,6 +1029,8 @@ async fn asked_by_ai(n: &Node, tool: &str, args: Value, answer: Value) -> (Resul
             while let Some(line) = said.recv().await {
                 let v: Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(v["method"], "elicitation/create");
+                // Nothing to fill in: only to accept or to decline.
+                assert_eq!(v["params"]["requestedSchema"], json!({ "type": "object", "properties": {} }));
                 shown.lock().unwrap().push(v["params"]["message"].as_str().unwrap().to_string());
                 assert!(client.hear(&json!({ "jsonrpc": "2.0", "id": v["id"], "result": answer }).to_string()));
             }
@@ -1069,9 +1071,9 @@ async fn an_ai_changes_settings_only_after_a_clear_yes() {
         for no in [
             json!({ "action": "decline" }),
             json!({ "action": "cancel" }),
-            json!({ "action": "accept" }),
-            json!({ "action": "accept", "content": { "decision": "something else" } }),
-            json!({ "action": "decline", "content": { "decision": crate::mcp::yes() } }),
+            json!({ "action": "something else" }),
+            json!({ "content": { "action": "accept" } }),
+            json!({ "action": "decline", "content": { "action": "accept" } }),
         ] {
             let (told, shown) = asked_by_ai(&host, tool, args.clone(), no.clone()).await;
             assert!(told.unwrap_err().to_string().contains("did not agree"), "{tool} {no}");
@@ -1084,7 +1086,7 @@ async fn an_ai_changes_settings_only_after_a_clear_yes() {
         assert_eq!(now().await, before, "{tool}");
     }
 
-    let yes = json!({ "action": "accept", "content": { "decision": crate::mcp::yes() } });
+    let yes = json!({ "action": "accept" });
     // What is too long to be seen at once is for the page.
     let long = json!({ "path": path, "settings": build(&"echo a long one; ".repeat(300)) });
     let (told, shown) = asked_by_ai(&host, "add_project", long, yes.clone()).await;
@@ -1120,15 +1122,15 @@ async fn only_a_clear_yes_in_the_clients_window_approves() {
         tokio::spawn(server);
     }
     let approved = async || host.ask(Ask::Approvals).await.unwrap()["approvals"].as_array().unwrap().iter().filter(|a| a["approved"] != 0).count();
-    let yes = json!({ "action": "accept", "content": { "decision": crate::mcp::yes() } });
+    let yes = json!({ "action": "accept" });
 
     let dir = host.project(&build("echo one"));
     for no in [
         json!({ "action": "decline" }),
         json!({ "action": "cancel" }),
-        json!({ "action": "accept" }),
-        json!({ "action": "accept", "content": { "decision": "something else" } }),
-        json!({ "action": "decline", "content": { "decision": crate::mcp::yes() } }),
+        json!({ "action": "something else" }),
+        json!({ "content": { "action": "accept" } }),
+        json!({ "action": "decline", "content": { "action": "accept" } }),
     ] {
         let (told, shown) = sent_by_ai(&host, &dir, no.clone()).await;
         assert!(told.contains("did not approve") && shown.len() == 1, "{no}: {told}");
