@@ -97,7 +97,7 @@ A project is a folder with your code. A computer without code needs none.
 
 On the computer that holds the code, press **Choose a folder…** under **Add a project**, go down to the folder and press **Use this folder**. You can also paste its path and press **Look at this folder**. masterbrain recognises .NET projects and proposes settings; look them over and press **Add**.
 
-Before the first run, a control computer's page lists everything the task does and waits for your approval. What is approved is listed under **Approved tasks**, where you can take it back.
+Before the first run, a control computer's page lists everything the task does and waits for your approval. If you send it from Claude Code on a control computer, a window there asks you as well, and you can choose **Approve** in it. If none opens, if you chose **Not now**, or if the task is too long to show there, approve it on the page. What is approved is listed under **Approved tasks**, where you can take it back.
 
 ## 6. Connect Claude
 

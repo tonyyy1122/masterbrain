@@ -1003,6 +1003,82 @@ async fn a_machine_that_only_works_sees_only_its_own_jobs() {
     }
 }
 
+/// Sends a project the way an AI does, with a person at the client who gives this
+/// answer to every question. Returns what the AI is told and what the person was shown.
+async fn sent_by_ai(n: &Node, dir: &std::path::Path, answer: Value) -> (String, Vec<String>) {
+    let home = n.d.home.clone();
+    let path = dir.to_str().unwrap().to_string();
+    home.update(|c| {
+        c.projects.insert("demo".into(), path.clone());
+        Ok(())
+    })
+    .unwrap();
+    let (out, mut said) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let client = Arc::new(crate::mcp::Client::new(out));
+    client.hear(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"elicitation":{}}}}"#);
+    let shown = Arc::new(std::sync::Mutex::new(vec![]));
+    let person = tokio::spawn({
+        let (client, shown) = (client.clone(), shown.clone());
+        async move {
+            while let Some(line) = said.recv().await {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(v["method"], "elicitation/create");
+                shown.lock().unwrap().push(v["params"]["message"].as_str().unwrap().to_string());
+                assert!(client.hear(&json!({ "jsonrpc": "2.0", "id": v["id"], "result": answer }).to_string()));
+            }
+        }
+    });
+    let told = crate::mcp::tool(&home, &client, "run", &json!({ "target": "demo" })).await.unwrap();
+    person.abort();
+    let shown = shown.lock().unwrap().clone();
+    (told, shown)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_clear_yes_in_the_clients_window_approves() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    host.ask(Ask::Device { id: host.id_of("pc").await, owner: false, submit: true, work: true }).await.unwrap();
+    for n in [&host, &pc] {
+        let (_, server) = crate::daemon::serve(n.d.clone(), std::future::pending()).await.unwrap();
+        tokio::spawn(server);
+    }
+    let approved = async || host.ask(Ask::Approvals).await.unwrap()["approvals"].as_array().unwrap().iter().filter(|a| a["approved"] != 0).count();
+    let yes = json!({ "action": "accept", "content": { "decision": crate::mcp::yes() } });
+
+    let dir = host.project(&build("echo one"));
+    for no in [
+        json!({ "action": "decline" }),
+        json!({ "action": "cancel" }),
+        json!({ "action": "accept" }),
+        json!({ "action": "accept", "content": { "decision": "something else" } }),
+        json!({ "action": "decline", "content": { "decision": crate::mcp::yes() } }),
+    ] {
+        let (told, shown) = sent_by_ai(&host, &dir, no.clone()).await;
+        assert!(told.contains("did not approve") && shown.len() == 1, "{no}: {told}");
+        assert_eq!(approved().await, 0, "{no}");
+    }
+
+    // A computer that may only send is not even asked.
+    let (told, shown) = sent_by_ai(&pc, &pc.project(&build("echo one")), yes.clone()).await;
+    assert!(told.contains("WAITING FOR THE USER") && shown.is_empty(), "{told}");
+    assert_eq!(approved().await, 0);
+
+    // What is too long to be seen at once is for the page.
+    let long = host.project(&build(&"echo a long one; ".repeat(300)));
+    let (told, shown) = sent_by_ai(&host, &long, yes.clone()).await;
+    assert!(told.contains("WAITING FOR THE USER") && shown.is_empty(), "{told}");
+    assert_eq!(approved().await, 0);
+
+    let dir = host.project(&build("echo one"));
+    let (told, shown) = sent_by_ai(&host, &dir, yes.clone()).await;
+    assert!(told.contains("just approved") && shown[0].contains("echo one"), "{told}\n{shown:?}");
+    assert_eq!(approved().await, 1);
+    // The same task is not asked about again.
+    let (told, shown) = sent_by_ai(&host, &dir, yes).await;
+    assert!(shown.is_empty() && !told.contains("approve"), "{told}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_cannot_touch_jobs_that_are_not_its_own() {
     let host = Node::host(&lan()).await;
