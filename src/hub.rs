@@ -1119,7 +1119,7 @@ impl Hub {
                 changed = true;
                 continue;
             }
-            out.start.push(Assignment { id: j.id.clone(), order, index: j.index, vm: j.vm.clone(), keep: j.keep });
+            out.start.push(Assignment { id: j.id.clone(), order, index: j.index, vm: j.vm.clone(), gpu: j.gpu.clone(), keep: j.keep });
         }
         if changed || !out.start.is_empty() {
             self.save(inner);
@@ -1333,7 +1333,7 @@ impl Hub {
                     (job.reason, job.why) = (String::new(), vec![]);
                     job.step = t!("準備檔案", "getting files");
                     (job.machine, job.machine_name, job.vm) = (p.machine, machine_name, p.vm);
-                    (job.reserved_mb, job.reserved_cpus) = (p.reserve_mb, p.cpus);
+                    (job.reserved_mb, job.reserved_cpus, job.gpu) = (p.reserve_mb, p.cpus, p.gpu);
                 }
                 Err((why, could_wait)) => {
                     job.reason = if why.is_empty() {
@@ -1464,6 +1464,7 @@ fn loads(saved: &Saved) -> HashMap<String, Vec<Load>> {
             used_mb: j.mem_mb,
             cpus: j.reserved_cpus,
             vm: j.vm.clone(),
+            gpu: j.gpu.clone(),
         });
     }
     out
@@ -1546,6 +1547,7 @@ fn blank_job(id: &str, work: &str, project: &str, name: String, task: Task, appr
         lost: false,
         reserved_mb: 0,
         reserved_cpus: 0,
+        gpu: String::new(),
         mem_mb: 0,
         peak_mb: 0,
         step: String::new(),

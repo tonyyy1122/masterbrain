@@ -1177,7 +1177,7 @@ impl Daemon {
             }
 
             Ask::Grants { grants } => {
-                Set { memory_percent: Some(grants.memory_percent), cpu_percent: Some(grants.cpu_percent), ..Default::default() }.check()?;
+                Set { memory_percent: Some(grants.memory_percent), cpu_percent: Some(grants.cpu_percent), gpu_percent: Some(grants.gpu_percent), ..Default::default() }.check()?;
                 self.home.update(|c| {
                     c.grants = grants;
                     Ok(())

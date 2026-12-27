@@ -10,6 +10,7 @@ mod disks;
 mod dotnet;
 mod files;
 mod git;
+mod gpu;
 mod guest;
 mod hub;
 mod hyperv;

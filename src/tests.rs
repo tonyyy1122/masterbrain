@@ -353,9 +353,53 @@ async fn a_host_that_was_broken_into_cannot_make_others_run_anything_new() {
     let victim = pc.dir.path().join("victim");
     write(&victim, "mine.txt", "x");
     let path = victim.to_string_lossy().into_owned();
-    pc.d.live_worker().await.take(Assignment { id: path.clone(), order: real, index: 0, vm: String::new(), keep: false });
+    pc.d.live_worker().await.take(Assignment { id: path.clone(), order: real, index: 0, vm: String::new(), gpu: String::new(), keep: false });
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(victim.join("mine.txt").exists() && pc.d.live_worker().await.turned_down(&path).is_none());
+}
+
+/// Two jobs want a card, and the machine has one, so the second waits for the first.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_has_a_graphics_card_to_itself() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let toml = build("echo card=$CUDA_VISIBLE_DEVICES; mkdir -p out; while [ ! -e \"$GO\" ]; do sleep 0.1; done")
+        .replace("memory_mb = 100", "memory_mb = 100, gpu_mb = 4000")
+        .replace("run = [", &format!("env = {{ GO = '{}' }}, run = [", pc.dir.path().join("go").display()));
+    let dir = host.project(&toml);
+    // A stand-in for NVIDIA's program, which finds nothing yet.
+    let smi = pc.dir.path().join("nvidia-smi");
+    script(&smi, "#!/bin/sh\nexit 1\n");
+    pc.d.home
+        .update(|c| {
+            c.tools.insert("nvidia-smi".into(), smi.to_string_lossy().into_owned());
+            Ok(())
+        })
+        .unwrap();
+    pc.grant(|g| g.build = true).await;
+    pc.ask(Ask::Recheck).await.unwrap();
+    let first = id(&host.run(dir.to_str().unwrap()).await);
+    host.approve_all().await;
+    let why = |part: String| move |_: &Work, j: &[Job]| j[0].state == State::Queued && j[0].why.iter().any(|w| w.contains(&part));
+    host.wait(&first, "the reason", why("NVIDIA".into())).await;
+
+    script(&smi, "#!/bin/sh\necho 'GPU-aa, 8192, 100, 0, Card A'\n");
+    pc.ask(Ask::Recheck).await.unwrap();
+    let (_, jobs) = host.wait(&first, "the first to run", |_, j| j[0].last_line.starts_with("card=")).await;
+    assert_eq!((jobs[0].gpu.as_str(), jobs[0].last_line.as_str()), ("GPU-aa", "card=GPU-aa"));
+    let second = id(&host.run(dir.to_str().unwrap()).await);
+    host.wait(&second, "the second to queue", why(crate::t!("正在做別的工作", "taken by another job"))).await;
+    write(pc.dir.path(), "go", "");
+    for w in [&first, &second] {
+        host.wait(w, "both to be done", |_, j| j[0].state == State::Succeeded).await;
+    }
+
+    // Not when the person at that machine keeps jobs off the card.
+    pc.grant(|g| (g.build, g.gpu_percent) = (true, 0)).await;
+    let third = id(&host.run(dir.to_str().unwrap()).await);
+    let (_, jobs) = host.wait(&third, "the last to queue", |_, j| !j[0].why.is_empty() || j[0].state == State::Succeeded).await;
+    assert!(jobs[0].state == State::Queued && jobs[0].gpu.is_empty(), "{:?}", jobs[0].why);
 }
 
 /// The host makes up the result of one step to get its own script into the next.

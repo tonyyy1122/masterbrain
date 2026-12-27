@@ -99,6 +99,28 @@ On the computer that holds the code, open **Projects** and press **Choose a fold
 
 Before the first run, **Work** on a control computer's page lists everything the task does and waits for your approval. If you have approved a task of that name before, it marks what has changed, and **Show all of it** opens the rest. If you send it from Claude Code on a control computer, a window there asks you as well, and **Accept** in it approves the task. If none opens, if you chose **Decline**, or if the task is too long to show there, approve it on the page. What is approved is listed in **Settings** under **Approved tasks**, where you can take it back.
 
+### 3D rendering and other work on a graphics card
+
+A computer with an NVIDIA card and its driver shows the card under **Computers**. A task that needs one says how much graphics memory it wants, in `gpu_mb`:
+
+```toml
+[tasks.render]
+kind = "build"
+needs = { memory_mb = 8192, cpus = 4, gpu_mb = 6144, tools = ["blender"] }
+timeout_minutes = 600
+outputs = ["render/**"]
+steps = [
+  { name = "render", run = ["blender", "-b", "scene.blend", "-E", "CYCLES", "-o", "//render/frame_####", "-F", "PNG", "-s", "1", "-e", "250", "-a", "--", "--cycles-device", "OPTIX"] },
+]
+```
+
+- **It runs in the background.** This is for rendering, not for modelling on another computer's screen.
+- **The scene has to be complete.** Keep textures in the project's folder or packed into the scene, or they are missing on the other computer.
+- **One job for each card.** Others wait. The limit is set next to those for memory and the processor: 90% unless you change it, and 0 keeps jobs off the card.
+- **Blender** is found where its installer puts it. Another program can be given by its full path.
+- **Only jobs that ask for a card are counted.** A program could use one without `gpu_mb`; masterbrain does not prevent that.
+- **The host and the computer with the card** both need 0.8.
+
 ## 6. Connect Claude
 
 Connect it where you talk to Claude, usually the control computer.

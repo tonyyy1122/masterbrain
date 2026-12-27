@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use sysinfo::{Disks, System};
 
 /// Build tools that are looked for on every machine.
-pub const TOOLS: &[&str] = &["dotnet", "msbuild", "node", "npm", "java", "mvn", "gradle", "go", "cargo", "cmake", "make", "gcc", "python", "python3", "claude"];
+pub const TOOLS: &[&str] = &["dotnet", "msbuild", "node", "npm", "java", "mvn", "gradle", "go", "cargo", "cmake", "make", "gcc", "python", "python3", "blender", "claude"];
 
 /// Something was installed, so that the tools are looked for again.
 pub fn tools_changed() {
@@ -29,6 +29,7 @@ pub struct Sampler {
     tools_at: Option<Instant>,
     /// As last seen, with their names.
     pub disks: Vec<Disk>,
+    cards: crate::gpu::Cards,
     /// Filled in a little later, because asking it takes a moment.
     pub claude: std::sync::Arc<std::sync::Mutex<Option<ClaudeCode>>>,
 }
@@ -37,7 +38,7 @@ impl Sampler {
     pub fn new() -> Sampler {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
-        Sampler { sys, busy: None, last: Instant::now(), tools: BTreeMap::new(), tools_at: None, disks: vec![], claude: Default::default() }
+        Sampler { sys, busy: None, last: Instant::now(), tools: BTreeMap::new(), tools_at: None, disks: vec![], cards: Default::default(), claude: Default::default() }
     }
 
     pub fn read(&mut self, config: &Config, home: &Home) -> Resources {
@@ -79,6 +80,7 @@ impl Sampler {
             cpu_busy: busy,
             disk_free_mb,
             disks: self.disks.iter().map(|d| crate::proto::DiskInfo { no: !d.no.is_empty(), ..d.info.clone() }).collect(),
+            gpus: self.cards.read(config),
             tools: self.tools.clone(),
             vmware: None,
             hyperv: None,
@@ -95,6 +97,7 @@ impl Sampler {
 
     pub fn recheck_tools(&mut self) {
         self.tools_at = None;
+        self.cards.recheck();
     }
 }
 
@@ -241,7 +244,7 @@ fn look_at_claude(path: &str) -> ClaudeCode {
 }
 
 /// What a program prints, unless it takes too long.
-fn within(mut c: std::process::Command, limit: Duration) -> Option<String> {
+pub fn within(mut c: std::process::Command, limit: Duration) -> Option<String> {
     use std::process::Stdio;
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = child.stdout.take()?;
@@ -287,6 +290,11 @@ pub fn find_tools(config: &Config) -> BTreeMap<String, String> {
         Some(p) => out.insert("dotnet".into(), p.to_string_lossy().into_owned()),
         None => out.remove("dotnet"),
     };
+    if !out.contains_key("blender")
+        && let Some(p) = blender()
+    {
+        out.insert("blender".into(), p.to_string_lossy().into_owned());
+    }
     // The msbuild that Mono installs elsewhere cannot build what this is for.
     if cfg!(windows) {
         if let Some(p) = visual_studio_msbuild() {
@@ -303,6 +311,23 @@ pub fn find_tools(config: &Config) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// The newest Blender where its installer puts it, which is not in the PATH.
+fn blender() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Some(PathBuf::from("/Applications/Blender.app/Contents/MacOS/Blender")).filter(|p| p.is_file());
+    }
+    newest_blender(&PathBuf::from(std::env::var_os("ProgramFiles").filter(|_| cfg!(windows))?).join("Blender Foundation"))
+}
+
+fn newest_blender(dir: &Path) -> Option<PathBuf> {
+    let version = |p: &Path| -> Vec<u32> {
+        let name = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+    };
+    let all = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path().join("blender.exe"));
+    all.filter(|p| p.is_file()).max_by_key(|p| version(p))
 }
 
 /// The first .NET that can build. Many programs bring one that only runs things.
@@ -449,6 +474,17 @@ mod tests {
         assert!(r.cpus > 0 && (0.0..=1.0).contains(&r.cpu_busy), "{r:?}");
         assert!(r.disk_free_mb > 0 && r.disks.iter().any(|d| d.work && d.total_mb >= d.free_mb), "{r:?}");
         assert!(!r.grants.any());
+    }
+
+    #[test]
+    fn the_newest_blender_is_taken() {
+        let d = temp();
+        for v in ["Blender 4.5", "Blender 4.10", "Blender 3.6"] {
+            write(&d.path().join(v), "blender.exe", "");
+        }
+        std::fs::create_dir(d.path().join("Blender 9.9")).unwrap();
+        assert_eq!(newest_blender(d.path()), Some(d.path().join("Blender 4.10").join("blender.exe")));
+        assert_eq!(newest_blender(&d.path().join("nowhere")), None);
     }
 
     #[test]

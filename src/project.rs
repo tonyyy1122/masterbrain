@@ -157,6 +157,10 @@ pub fn check_task(name: &str, t: &Task) -> Result<()> {
         ensure!(t.needs.memory_mb > 0, t!("{}：要填 needs.memory_mb，才能按記憶體派工", "{}: set needs.memory_mb, so it can be placed by memory", name));
         ensure!(t.vm.is_none(), t!("{}：只有 vmtest 能寫 vm", "{}: only a vmtest may have vm", name));
     }
+    ensure!(
+        t.needs.gpu_mb == 0 || matches!(t.kind, Kind::Build | Kind::Test),
+        t!("{}：只有 build 和 test 能用顯示卡（needs.gpu_mb）", "{}: only a build or a test may use a graphics card (needs.gpu_mb)", name)
+    );
     patterns(&t.outputs)?;
     check_text(name, t)
 }

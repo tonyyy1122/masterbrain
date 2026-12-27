@@ -436,6 +436,7 @@ function taskText(t) {
   if (t.needs.cpus) need.push(T(`${t.needs.cpus} 核心`, `${t.needs.cpus} cores`));
   if (t.needs.machine) need.push(t.needs.machine);
   if (t.needs.disk_mb) need.push(T(`硬碟 ${gb(t.needs.disk_mb)}`, `${gb(t.needs.disk_mb)} of disk`));
+  if (t.needs.gpu_mb) need.push(T(`顯示卡 ${gb(t.needs.gpu_mb)}`, `${gb(t.needs.gpu_mb)} on a graphics card`));
   if (t.needs.tools?.length) need.push(...t.needs.tools);
   if (need.length) out.push(dim(T("需要：", "Needs: ") + list(need)));
   if (t.kind === "develop") {
@@ -471,7 +472,7 @@ function leaves(v, at = "", out = new Map()) {
 }
 
 const FIELD = {
-  kind: ["種類", "Kind"], "needs.os": ["系統", "System"], "needs.memory_mb": ["記憶體（MB）", "Memory (MB)"], "needs.cpus": ["核心", "Cores"], "needs.disk_mb": ["硬碟（MB）", "Disk (MB)"],
+  kind: ["種類", "Kind"], "needs.os": ["系統", "System"], "needs.memory_mb": ["記憶體（MB）", "Memory (MB)"], "needs.cpus": ["核心", "Cores"], "needs.disk_mb": ["硬碟（MB）", "Disk (MB)"], "needs.gpu_mb": ["顯示記憶體（MB）", "Graphics memory (MB)"],
   "needs.tools": ["工具", "Tools"], "needs.machine": ["只在這台", "Only on"], outputs: ["帶回", "Brings back"], timeout_minutes: ["最多幾分鐘", "At most, minutes"],
 };
 const PART = { name: ["名稱", "name"], run: ["命令", "command"], dir: ["資料夾", "folder"] };
@@ -748,7 +749,12 @@ function machine() {
         meter(r.total_mb - r.free_mb, r.total_mb, m.limit_mb),
         el("div", { class: "small" }, T(`還能派 ${gb(m.available_mb)}`, `${gb(m.available_mb)} left to hand out`), m.jobs_mb ? T(`，工作預留 ${gb(m.jobs_mb)}`, `, ${gb(m.jobs_mb)} reserved by jobs`) : ""),
         el("div", { class: "small later" }, T(`處理器：${Math.round(r.cpu_busy * 100)}%（${r.cpus} 核心），上限 ${g.cpu_percent}%`, `Processor: ${Math.round(r.cpu_busy * 100)}% of ${r.cpus} cores, limit ${g.cpu_percent}%`)),
-        meter(r.cpu_busy, 1, g.cpu_percent / 100)),
+        meter(r.cpu_busy, 1, g.cpu_percent / 100),
+        (r.gpus || []).map((c) => [
+          el("div", { class: "small later" }, c.name),
+          el("div", { class: "small" }, T(`顯示記憶體：已用 ${gb(c.used_mb)} / ${gb(c.total_mb)}，`, `Graphics memory: ${gb(c.used_mb)} of ${gb(c.total_mb)} used, `),
+            g.gpu_percent ? T(`上限 ${g.gpu_percent}%`, `limit ${g.gpu_percent}%`) : T("不給工作用", "not for jobs"), T(`，忙碌 ${Math.round(c.busy * 100)}%`, `, ${Math.round(c.busy * 100)}% busy`)),
+          meter(c.used_mb, c.total_mb, (c.total_mb * g.gpu_percent) / 100)])),
       r.disks?.length > 0 && el("div", {}, r.disks.map((k) => [
         el("div", { class: "small" }, T(`${diskName(k.path)} 剩 ${gb(k.free_mb)}，共 ${gb(k.total_mb)}`, `${diskName(k.path)} ${gb(k.free_mb)} free of ${gb(k.total_mb)}`), k.work && r.disks.length > 1 && T("（放工作）", " (for work)")),
         meter(k.total_mb - k.free_mb, k.total_mb)]))),
@@ -787,11 +793,11 @@ function mayDo(g, r, send, said) {
     return el("label", { class: "check top" }, i, el("span", {}, text, why && dim(why)));
   };
   const num = (k, name) => {
-    const i = el("input", { type: "number", min: 10, max: k === "cpu_percent" ? 100 : 95, value: g[k], "aria-label": name });
+    const i = el("input", { type: "number", min: k === "gpu_percent" ? 0 : 10, max: k === "memory_percent" ? 95 : 100, value: g[k], "aria-label": name });
     i.addEventListener("change", () => { i.blur(); send({ [k]: Number(i.value) }); });
     return i;
   };
-  const memory = T("總記憶體最多用到", "Total memory in use, at most"), cpu = T("處理器最多用到", "Processor in use, at most");
+  const memory = T("總記憶體最多用到", "Total memory in use, at most"), cpu = T("處理器最多用到", "Processor in use, at most"), gpu = T("顯示記憶體最多用到", "Graphics memory in use, at most");
   return el("div", { class: "two wide" }, el("div", {},
     box("build", T("編譯", "Builds")), box("test", T("測試", "Tests")),
     box("vmtest", T("在虛擬機裡測試", "Tests in a VM"), !r.vmware && !r.hyperv ? (r.os === "windows" ? T("這台沒有 VMware，也沒有打開 Hyper-V", "There is no VMware here, and Hyper-V is not turned on") : T("這台沒有 VMware", "There is no VMware here")) : r.hyperv?.looking ? T("還在看有哪些虛擬機", "still looking which VMs there are") : !r.vmware && !r.hyperv.ready ? T("這個帳號還不能用 Hyper-V", "Hyper-V cannot be used yet") : !(r.vms || []).some((v) => v.test) ? said.vm : ""),
@@ -799,6 +805,7 @@ function mayDo(g, r, send, said) {
     said.claude), el("div", {},
     el("div", { class: "row" }, memory, num("memory_percent", memory), "%"),
     el("div", { class: "row" }, cpu, num("cpu_percent", cpu), "%"),
+    r.gpus?.length > 0 && el("div", { class: "row" }, gpu, num("gpu_percent", gpu), "%", dim(T("0 是不給工作用", "0 keeps jobs off the card"))),
     said.disk,
     missing(r, send, said.asked)));
 }
@@ -967,6 +974,7 @@ function here() {
           line(true, `${c.os_version || osName(c.os)}, ${c.arch}`),
           line(c.total_mb >= 8000, T(`記憶體 ${gb(c.total_mb)}，現在剩 ${gb(c.free_mb)}`, `${gb(c.total_mb)} memory, ${gb(c.free_mb)} free now`)),
           line(true, T(`處理器 ${c.cpus} 核心`, `${c.cpus} processor cores`)),
+          (c.gpus || []).map((g) => line(true, T(`${g.name}，顯示記憶體 ${gb(g.total_mb)}`, `${g.name}, ${gb(g.total_mb)} of its own`))),
           line(tools.length > 0, T("編譯工具：", "Build tools: ") + (list(tools) || T("沒找到", "none found"))),
           c.os === "windows" && !tools.includes("msbuild") && line(false, T("沒找到 MSBuild。舊版 .NET Framework 專案需要 Visual Studio 或 Build Tools。", "MSBuild was not found. Old .NET Framework projects need Visual Studio or its Build Tools.")),
           v && line(v.ready, `${v.product} ${v.version}` + (v.ready ? T(`，找到 ${c.vms.filter((x) => !x.hyperv).length} 個虛擬機`, `, ${c.vms.filter((x) => !x.hyperv).length} VMs found`) : "")),
@@ -1416,11 +1424,11 @@ function draw() {
   const on = page === "computers" ? picked() : null, r = on?.resources;
   $("here").hidden = on?.id !== S.me;
   part("machines", [on?.id, group().map((m) => [m.id, m.name, doing(m), m.resources && [m.resources.free_mb >> 8, Math.round(m.resources.cpu_busy * 20), m.resources.grants.cpu_percent], m.limit_mb]), S.host_id, S.devices?.length, !!S.adding || !!S.left], machines);
-  part("machine", [on?.id, S.devices?.map((d) => [d.id, d.owner]), S.host_id, on && [on.online, on.name, on.available_mb >> 7, on.jobs_mb, on.limit_mb], r && [r.free_mb >> 7, Math.round(r.cpu_busy * 20), r.grants, r.vms, r.version, r.disks?.map((d) => [d.path, d.work, d.free_mb >> 9])], o?.jobs.filter((j) => j.machine === on?.id && (j.state === "running" || j.state === "kept")).map((j) => [j.id, j.step]), Math.floor(tick / 12)], machine);
+  part("machine", [on?.id, S.devices?.map((d) => [d.id, d.owner]), S.host_id, on && [on.online, on.name, on.available_mb >> 7, on.jobs_mb, on.limit_mb], r && [r.free_mb >> 7, Math.round(r.cpu_busy * 20), r.gpus?.map((c) => [c.id, c.used_mb >> 7, Math.round(c.busy * 20)]), r.grants, r.vms, r.version, r.disks?.map((d) => [d.path, d.work, d.free_mb >> 9])], o?.jobs.filter((j) => j.machine === on?.id && (j.state === "running" || j.state === "kept")).map((j) => [j.id, j.step]), Math.floor(tick / 12)], machine);
   // Without what changes all the time, so that it is not redrawn under a question.
-  part("set", [on?.id, r && [r.os, r.grants, r.vms, r.remote?.on, r.version, r.tools, r.kits, r.install, !!r.vmware, !!r.hyperv, r.disks?.map((d) => [d.path, d.work, d.no, d.free_mb >> 10])], S.setting?.[on?.id], S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, o?.machines.find((m) => m.id === S.host_id)?.resources.version], setMachine);
+  part("set", [on?.id, r && [r.os, r.grants, r.vms, r.remote?.on, r.version, r.tools, r.kits, r.install, !!r.vmware, !!r.hyperv, r.gpus?.length, r.disks?.map((d) => [d.path, d.work, d.no, d.free_mb >> 10])], S.setting?.[on?.id], S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, o?.machines.find((m) => m.id === S.host_id)?.resources.version], setMachine);
   const c = S.check;
-  part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0]], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.gpus?.length, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0]], here);
   part("other", [S.role, !!c, S.is_host, S.remote, S.autostart, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], other);
   part("send", [S.role, S.me, o?.owner, sending, group().map((m) => [m.id, m.name, m.online, m.resources?.files?.takes, !!m.resources?.files?.at?.id])], sendFiles);
   part("moves", [moves, o?.owner, group().map((m) => [m.id, m.name])], movesView);
