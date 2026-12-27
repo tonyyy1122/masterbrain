@@ -1,6 +1,3 @@
-- The page has four tabs: Work, Computers, Projects and Settings. Which computers are busy, and how many tasks wait for you, is always in sight.
-- When you approve a task that has changed, you see what is different from the one you approved before. The whole is one press away.
-- A new task sent from Claude Code opens a window there that asks you to approve it, so you need not go to the page.
-- You can ask Claude to change settings: what a computer does and how much of it is used, installing tools, adding and removing projects, stopping and resuming work. A window asks you each time, and nothing changes until you approve.
-- You can ask Claude to run a failed task again, or to read the last lines of its log.
-- Tasks can be narrowed to one project, or to those that failed.
+- When you approve from Claude Code, the window has only two buttons, to accept or to decline. There is nothing to choose first.
+- Under Computers, every computer is listed on the left. Choose one to see on the right how it is doing and to set it up. The whole page is wider too.
+- masterbrain has an icon of its own.
