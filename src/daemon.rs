@@ -1824,6 +1824,7 @@ fn web(daemon: Arc<Daemon>, door: Door) -> axum::Router {
         .route("/", file("text/html; charset=utf-8", include_str!("../assets/index.html")))
         .route("/app.js", file("text/javascript; charset=utf-8", include_str!("../assets/app.js")))
         .route("/app.css", file("text/css; charset=utf-8", include_str!("../assets/app.css")))
+        .route("/icon.svg", file("image/svg+xml", include_str!("../assets/icon.svg")))
         .route("/enter", post(enter))
         .route("/api", post(api))
         .layer(axum::middleware::from_fn(guard))
