@@ -42,7 +42,7 @@ The code is good for 14 days and for one laptop. Add other computers from the la
 
 - **The host cannot be reached:** it may be asleep or without a network. That does not count as a wrong try.
 - **After 10 wrong tries, when it has expired, or without the phone:** it has to be opened again at the host.
-- **The phone is lost before the laptop is in:** whoever finds it has to unlock it first. Go to the host soon, press **Close it**, and look through **Paired computers** for any that you do not recognise.
+- **The phone is lost before the laptop is in:** whoever finds it has to unlock it first. Go to the host soon, press **Close it**, and look through **Paired computers** under **Computers** for any that you do not recognise.
 - **The host uses a relay of its own:** its address is shown too. Take it down and enter it on the laptop under **Does the host use a relay of its own?**
 
 ## 3. Add the other computers
@@ -60,7 +60,7 @@ Add the laptop you carry first, as a **Control computer**. From then on you can 
 - **The host uses a relay of its own:** with the 9 digits, enter its address too.
 - **The new computer is still on 0.4:** open **Use the long pairing code** on the host and copy all of it.
 
-Once the laptop is in, its page suggests taking approving away from the host. You can also find the host under **Paired computers** on its page and press **Take approving from the host** there. Then nobody who breaks into the host can make the others run what you have not approved. It can go on building and testing, with some [limits](security.en.md#a-host-that-works-but-may-not-approve).
+Once the laptop is in, its page suggests taking approving away from the host. You can also open **Computers** on its page, find the host under **Paired computers** and press **Take approving from the host** there. Then nobody who breaks into the host can make the others run what you have not approved. It can go on building and testing, with some [limits](security.en.md#a-host-that-works-but-may-not-approve).
 
 The others become work computers, which only do what they are given. To send work from one of them, press **Let it send work too**.
 
@@ -70,12 +70,12 @@ Computers know each other by key and not by network address, so they reconnect b
 
 On the control computer, under **Computers**, open **Set up** for each one and tick the work it may do. Whatever is not ticked is never sent to it. You can also tick this on the computer's own page.
 
-- **It says that this is not allowed yet:** on that computer's own page, under **Other**, tick **A control computer may set this one up**. Once is enough. New computers ask when they join.
-- **What it has found on itself:** see **What was found** on its own page.
+- **It says that this is not allowed yet:** on that computer's own page, in **Settings** under **Other**, tick **A control computer may set this one up**. Once is enough. New computers ask when they join.
+- **What it has found on itself:** see **What was found** in **Settings** on its own page.
 
 To let Claude Code edit code on a computer, it has to be installed and signed in there. masterbrain looks for your own and otherwise uses the one that comes with Claude Desktop. If something is missing, the page says what to do.
 
-With several disks, choose the one for work under **Disks**. The files of builds and tests go there, where only your account can read them, and are deleted afterwards. When you change it, running work finishes where it is. Files that were received are also kept for 14 days in masterbrain's own folder, so that they need not be sent again.
+With several disks, choose the one for work in **Settings** under **Disks**. The files of builds and tests go there, where only your account can read them, and are deleted afterwards. When you change it, running work finishes where it is. Files that were received are also kept for 14 days in masterbrain's own folder, so that they need not be sent again.
 
 For tests in a VM, go to that computer's own page and press **Mark for testing** next to a VM. Testing reverts it to the snapshot and loses everything since, so never pick a VM you work in.
 
@@ -95,16 +95,16 @@ If a build tool is missing, open **Tools that are not there** and press **Instal
 
 A project is a folder with your code. A computer without code needs none.
 
-On the computer that holds the code, press **Choose a folder…** under **Add a project**, go down to the folder and press **Use this folder**. You can also paste its path and press **Look at this folder**. masterbrain recognises .NET projects and proposes settings; look them over and press **Add**.
+On the computer that holds the code, open **Projects** and press **Choose a folder…** under **Add a project**, go down to the folder and press **Use this folder**. You can also paste its path and press **Look at this folder**. masterbrain recognises .NET projects and proposes settings; look them over and press **Add**.
 
-Before the first run, a control computer's page lists everything the task does and waits for your approval. What is approved is listed under **Approved tasks**, where you can take it back.
+Before the first run, **Work** on a control computer's page lists everything the task does and waits for your approval. If you have approved a task of that name before, it marks what has changed, and **Show all of it** opens the rest. What is approved is listed in **Settings** under **Approved tasks**, where you can take it back.
 
 ## 6. Connect Claude
 
 Connect it where you talk to Claude, usually the control computer.
 
-- **Claude Desktop:** press **Connect Claude Desktop** on the page and then **Install** in Claude. In a chat, say “build my-erp with masterbrain”.
-- **Claude Code:** press **Connect Claude Code** and open it again. The Code tab in the desktop app uses this one too.
+- **Claude Desktop:** press **Connect Claude Desktop** in **Projects** on the page and then **Install** in Claude. In a chat, say “build my-erp with masterbrain”.
+- **Claude Code:** press **Connect Claude Code** in the same place and open it again. The Code tab in the desktop app uses this one too.
 - **ChatGPT desktop or Codex:** in **Settings**, **MCP servers**, add a STDIO server with the full path of masterbrain as the command and `mcp` as its argument.
 
 ## Relays
@@ -155,4 +155,4 @@ Project folders, branches and `masterbrain.toml` stay as they are. Work that had
 
 ## Removing it
 
-Untick **Start when you sign in**, press **Quit masterbrain**, and delete the program and its folder: `%LOCALAPPDATA%\masterbrain` on Windows, `~/Library/Application Support/masterbrain` on a Mac.
+In **Settings**, untick **Start when you sign in**, press **Quit masterbrain**, and delete the program and its folder: `%LOCALAPPDATA%\masterbrain` on Windows, `~/Library/Application Support/masterbrain` on a Mac.
