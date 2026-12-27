@@ -684,12 +684,12 @@ function vmLine(v) {
   return el("div", { class: "vm small" }, `${v.name}: ${gb(v.memory_mb)}, ${v.running ? T("開著", "on") : T("關著", "off")}${v.test ? T("（測試用）", ", for testing") : ""}`);
 }
 
-/** Those that have reported, those that are only paired, and this one in any case. */
+/** This one first, then those that have reported and those that are only paired. */
 function group() {
   const all = [...(S.overview?.machines || [])];
   for (const d of S.devices || []) if (!all.some((m) => m.id === d.id)) all.push({ id: d.id, name: d.name, os: d.os });
   if (S.me && !all.some((m) => m.id === S.me)) all.push({ id: S.me, name: S.name, online: true });
-  return all;
+  return all.sort((a, b) => (b.id === S.me) - (a.id === S.me));
 }
 
 let chosen = sessionStorage.getItem("machine");
@@ -697,7 +697,7 @@ let chosen = sessionStorage.getItem("machine");
 /** The computer that the right side is about. */
 function picked() {
   const all = group();
-  return all.find((m) => m.id === chosen) || (S.overview?.owner && all.find((m) => m.id !== S.me)) || all.find((m) => m.id === S.me) || all[0];
+  return all.find((m) => m.id === chosen) || all[0];
 }
 
 function choose(id) {

@@ -53,6 +53,8 @@ await play(async () => {
   // The laptop says what the host may do, on its own page.
   const set = (what) => laptop.page.js(`const d = document.querySelector("#set"); ${what}`);
   await laptop.page.press("電腦群");
+  // This computer comes first, and the host is chosen from the list.
+  await until("the host in the list", () => laptop.page.js("const b = [...document.querySelectorAll('.machine')]; const h = b.find((x) => x.textContent.startsWith('HOME-PC')); h?.click(); return b[0]?.textContent.startsWith('LAPTOP') && !!h;"));
   await laptop.page.sees("設定 HOME-PC");
   await set("[...d.querySelectorAll('label')].find((l) => l.textContent.startsWith('編譯')).querySelector('input').click()");
   await until("the host to go by it", async () => (await host.ask("state")).grants.build);
