@@ -1,9 +1,6 @@
-- No more long pairing code: computers on the same network find each other, others need 9 digits, and then you compare one number.
-- Every disk is listed with what is free, and you can choose the one that work goes on.
-- Every computer can be set up from a control computer: what it does, how much of it may be used, and which disk the work goes on. Computers you already have need one tick on their own page first.
-- A host that may not approve can go on building and testing, if you want that.
-- Tests can run in Hyper-V VMs too, not only in VMware.
-- If a computer lacks .NET, Node.js, Claude Code or the Visual Studio build tools, one press installs them, also from a control computer.
-- Projects can be added by clicking through folders.
-- Claude Code is found however it was installed, also the one inside Claude Desktop, and you are told if it is not signed in.
-- Clearer names: control computer, host, work computer. The page explains how to give orders from Claude and what projects are for.
+- The page has four tabs: Work, Computers, Projects and Settings. Which computers are busy, and how many tasks wait for you, is always in sight.
+- When you approve a task that has changed, you see what is different from the one you approved before. The whole is one press away.
+- A new task sent from Claude Code opens a window there that asks you to approve it, so you need not go to the page.
+- You can ask Claude to change settings: what a computer does and how much of it is used, installing tools, adding and removing projects, stopping and resuming work. A window asks you each time, and nothing changes until you approve.
+- You can ask Claude to run a failed task again, or to read the last lines of its log.
+- Tasks can be narrowed to one project, or to those that failed.
