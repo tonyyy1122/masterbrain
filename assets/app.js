@@ -1216,8 +1216,10 @@ function draw() {
   }
   part("joining", S.joining, joining);
   part("last", [S.devices?.find((d) => d.id === S.host_id)?.owner, S.is_host], last);
-  // On the first page while it is in use, or while this is the only computer.
-  const first = !!(wizard || S.phone?.open || S.devices?.length === 1);
+  // On every page while it is in use, while this is the only computer, and for a day
+  // after someone came in or tried to.
+  const past = S.phone?.past, news = ["used", "locked"].includes(past?.why) && Date.now() / 1000 - past.at < 86400;
+  const first = !!(wizard || S.phone?.open || S.devices?.length === 1 || news);
   if (first !== ($("phone").parentElement.tagName === "MAIN")) first ? $("last").after($("phone")) : $("page-computers").prepend($("phone"));
   part("phone", [S.phone, wizard, S.reachable, S.autostart, S.devices?.map((d) => [d.id, d.owner])], phone);
   part("adding", [S.adding, S.left, S.devices?.length, S.pending?.length, S.relay, S.adding && Math.floor(tick / 6)], adding);

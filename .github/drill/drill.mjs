@@ -228,8 +228,12 @@ try {
   if (process.env.CHROME) {
     // The usual page says nothing about publishing.
     await look();
+    for (const tab of ["Work", "Computers", "Projects", "Settings"]) {
+      await page.press(tab);
+      if (/publish/i.test(await page.text())) throw new Error(tab + " says something about publishing");
+    }
     await page.sees("This computer");
-    if (/publish/i.test(await page.text()) || (await page.js("return document.querySelector('#publisher').childNodes.length + document.querySelector('#tosign').childNodes.length"))) throw new Error("the usual page shows the publisher's part");
+    if ((await page.js("return document.querySelector('#publisher').childNodes.length + document.querySelector('#tosign').childNodes.length"))) throw new Error("the usual page shows the publisher's part");
     // Making keys: they have to be put back in before the public halves are shown.
     await look("/publish");
     await until("the publisher's part", () => page.js("const d = document.querySelector('#publisher details'); if (d) d.open = true; return !!d"));
