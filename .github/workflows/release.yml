@@ -73,7 +73,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if git ls-remote --exit-code origin "refs/tags/v$version"; then echo "version $version is out already; raise it in Cargo.toml"; exit 1; fi
           files/masterbrain-linux release-list files packaging "$(cat packaging/oldest.txt)" | tee said.txt
-          number=$(cut -d' ' -f2,3 said.txt)
+          number=$(cut -d' ' -f2-7 said.txt)
           python3 -I packaging/notices.py files/THIRD-PARTY-NOTICES.txt
           { cat packaging/changes.zh.txt; echo; cat packaging/changes.en.txt; echo; echo "Windows: masterbrain.exe · Mac: masterbrain-mac.zip"; } > notes.txt
           gh release create "v$version" --draft --target "$GITHUB_SHA" --title "masterbrain $version" --notes-file notes.txt files/*
