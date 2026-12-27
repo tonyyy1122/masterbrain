@@ -131,7 +131,7 @@ pub enum Ask {
         path: String,
         #[serde(default)]
         anyway: bool,
-        list: String,
+        seen: String,
     },
     FilesAgain {
         id: String,
@@ -574,7 +574,11 @@ impl Daemon {
     /// Stops taking work, or takes it again. Says whether nothing is going on here.
     pub async fn rest(&self, yes: bool) -> bool {
         let live = self.live.read().await;
-        let idle = live.as_ref().is_none_or(|l| l.worker.rest(yes) && l.files.idle());
+        // Files can take hours. Until they are there, other work goes on as well.
+        let idle = live.as_ref().is_none_or(|l| {
+            let still = l.files.idle();
+            l.worker.rest(yes && still) && still
+        });
         let joining = self.joining.lock().unwrap().is_some();
         let pairing = self.pairing.lock().unwrap().codes.values().any(|c| c.until > now() && c.used.is_none()) || !self.pair_pending().is_empty();
         idle && !joining && !pairing && self.doing.load(Ordering::Relaxed) == 0
@@ -1209,9 +1213,9 @@ impl Daemon {
                 let (files, o) = self.files().await?;
                 Ok(json!(files.weigh(&o, &from, &to, &path, anyway).await?))
             }
-            Ask::FilesSend { from, to, path, anyway, list } => {
+            Ask::FilesSend { from, to, path, anyway, seen } => {
                 let (files, o) = self.files().await?;
-                Ok(json!({ "id": files.send(&o, &from, &to, &path, anyway, &list).await? }))
+                Ok(json!({ "id": files.send(&o, &from, &to, &path, anyway, &seen).await? }))
             }
             Ask::FilesAgain { id } => {
                 let (files, o) = self.files().await?;

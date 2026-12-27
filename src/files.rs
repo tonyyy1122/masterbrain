@@ -10,7 +10,8 @@
 
 use crate::blobs::{safe_join, seen_as};
 use crate::config::{Home, read_json, write_json};
-use crate::net::{addr_of, addr_of_text, not_paired, read_msg, read_small, write_msg};
+use crate::mcp::unseen;
+use crate::net::{addr_of, addr_of_text, not_paired, read_msg, read_small, read_up_to, write_msg};
 use crate::proto::*;
 use crate::t;
 use crate::trust::{CLOCK_SLACK, Note, Trust};
@@ -32,12 +33,20 @@ const CHUNK: usize = 256 * 1024;
 const MAX_FILES: usize = 50_000;
 /// A yes counts for this long, also for going on after a break.
 const LIFETIME: u64 = 2 * 24 * 3600;
-/// Without a byte for this long, it is given up.
+/// When nobody can be reached for this long, it is given up.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
+/// Connected, but without a byte for this long. One end may have to read a large file
+/// again, for its hash, while the other waits.
+const STILL: Duration = Duration::from_secs(20 * 60);
+/// Connections that one machine may have here at a time.
+const CONNECTIONS: usize = 12;
 /// In place of the length of a piece: the reason why no more comes.
 const NO_MORE: u32 = u32::MAX;
 const SENT: &str = "sent-files.json";
 const TAKEN: &str = "taken-files.json";
+const OFF: &str = "stopped-files.json";
+/// Marks masterbrain's own folder, so that it is known by whatever path one comes to it.
+const OWN: &str = ".masterbrain-home";
 const PART: &str = ".masterbrain-";
 
 /// What a control computer lets go from one machine to another, once.
@@ -59,6 +68,8 @@ pub struct Carry {
     pub list: String,
     /// The person wants files too that look like secrets.
     pub anyway: bool,
+    /// Goes up each time that the person lets it go on. Stopping it ends all up to that.
+    pub turn: u64,
     pub at: u64,
 }
 
@@ -67,7 +78,7 @@ impl Note for Carry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Entry {
+pub struct Entry {
     path: String,
     size: u64,
     at: u64,
@@ -81,7 +92,6 @@ pub struct Measured {
     pub single: bool,
     pub count: u64,
     pub bytes: u64,
-    pub list: String,
     /// The first few, for showing.
     pub some: Vec<String>,
     /// Look like secrets or database copies. They stay behind, unless the person
@@ -89,6 +99,10 @@ pub struct Measured {
     pub held: Vec<String>,
     /// Stay behind because they cannot be read, or not be written elsewhere.
     pub left: Vec<String>,
+    /// A hash over the list of files.
+    pub list: String,
+    /// A hash over all of the above, to tell whether it is still what the person saw.
+    pub seen: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,7 +177,7 @@ pub enum FileAsk {
     /// Connect to the other one and begin.
     Start { note: Signed, peer: HostAddr },
     Progress,
-    Stop { id: String },
+    Stop { id: String, turn: u64 },
     /// From the other end of a transfer. The files follow in the same stream.
     Carry { note: Signed },
 }
@@ -174,7 +188,8 @@ pub enum FileSay {
     Ok,
     Error { message: String },
     Listing { listing: Listing },
-    Measured { measured: Measured },
+    /// With the list itself, so that nobody has to be believed about what is in it.
+    Measured { path: String, name: String, single: bool, files: Vec<Entry>, held: Vec<String>, left: Vec<String> },
     Progress { all: Vec<Moving> },
     /// All of it has arrived, now or before, and is here.
     There { place: String },
@@ -212,7 +227,24 @@ pub struct Files {
     key: SecretKey,
     ep: Endpoint,
     going: Mutex<BTreeMap<String, Going>>,
-    conns: tokio::sync::Mutex<HashMap<String, Connection>>,
+    conns: Mutex<HashMap<String, Connection>>,
+    /// How many connections each machine has here.
+    guests: Mutex<HashMap<String, usize>>,
+    /// Held while something that has arrived gets its name.
+    naming: tokio::sync::Mutex<()>,
+}
+
+/// Leaves nothing on the list as going on, however its work ends.
+struct Ends<'a>(&'a Files, &'a str, u64);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.note(self.1, self.2, |m| {
+            if !m.over() {
+                m.state = "failed".into();
+            }
+        });
+    }
 }
 
 fn hash_of(list: &[Entry]) -> Result<String> {
@@ -226,6 +258,10 @@ fn plain(p: &Path) -> String {
         Some(rest) => format!(r"\\{rest}"),
         None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
     }
+}
+
+fn seconds(at: std::io::Result<std::time::SystemTime>) -> u64 {
+    at.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
 
 /// Elsewhere a backslash is a letter like any other, and stays one.
@@ -243,7 +279,8 @@ fn is_device(part: &str) -> bool {
 
 /// Whether every computer can have a file of this name.
 fn can_go(rel: &str) -> bool {
-    safe_join(Path::new("/x"), rel).is_ok() && !rel.split('/').any(is_device) && !rel.chars().any(|c| c.is_control() || "<>\"|?*".contains(c))
+    // Without letters that are not seen, or that make a name read another way than it is.
+    safe_join(Path::new("/x"), rel).is_ok() && !rel.split('/').any(is_device) && !rel.chars().any(|c| unseen(c) || "<>\"|?*".contains(c))
 }
 
 /// A name for one file or folder. The name of a whole disk has a colon in it.
@@ -272,7 +309,7 @@ fn walk(root: &Path, own: &Path, anyway: bool) -> Result<(Vec<Entry>, Measured)>
             note.lock().unwrap().push(slashes(e.path().strip_prefix(&top).unwrap_or(e.path())));
         }
         // Never masterbrain's own keys.
-        !git && e.path() != own
+        !git && e.path() != own && !(e.file_type().is_some_and(|t| t.is_dir()) && e.path().join(OWN).exists())
     });
     for e in w.build() {
         let e = match e {
@@ -300,8 +337,7 @@ fn walk(root: &Path, own: &Path, anyway: bool) -> Result<(Vec<Entry>, Measured)>
             }
         }
         if let Ok(meta) = e.metadata() {
-            let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            m.bytes += meta.len();
+            let at = seconds(meta.modified());
             list.push(Entry { path: shown, size: meta.len(), at });
         } else {
             m.left.push(shown);
@@ -313,10 +349,27 @@ fn walk(root: &Path, own: &Path, anyway: bool) -> Result<(Vec<Entry>, Measured)>
     }
     m.left.append(&mut skipped.lock().unwrap());
     list.sort_by(|a, b| a.path.cmp(&b.path));
-    m.count = list.len() as u64;
-    m.list = hash_of(&list)?;
-    m.some = list.iter().take(8).map(|e| e.path.clone()).collect();
+    m.sum_up(&list)?;
     Ok((list, m))
+}
+
+impl Measured {
+    /// What the list says, and nothing that anyone says about it.
+    fn sum_up(&mut self, list: &[Entry]) -> Result<()> {
+        self.count = list.len() as u64;
+        self.bytes = list.iter().fold(0, |n, e| n.saturating_add(e.size));
+        self.list = hash_of(list)?;
+        self.some = list.iter().take(8).map(|e| e.path.clone()).collect();
+        self.seen.clear();
+        self.seen = data_encoding::HEXLOWER.encode(&Sha256::digest(serde_json::to_vec(&self)?));
+        Ok(())
+    }
+}
+
+/// Whether a list of files from another machine is one that can be gone by.
+fn fine(list: &[Entry], single: bool) -> bool {
+    let mut names = HashSet::new();
+    list.len() <= MAX_FILES && (!single || list.len() <= 1) && list.iter().all(|e| can_go(&e.path) && names.insert(seen_as(&e.path)))
 }
 
 /// A size for a person to read.
@@ -336,14 +389,29 @@ pub fn usual_inbox() -> String {
     user.map(|u| u.join("Downloads").join("masterbrain").to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// A place in the folder that nothing has yet: "name", "name (2)" and so on.
-fn free_place(inbox: &Path, name: &str) -> Result<PathBuf> {
+/// A place in the folder that nothing has yet: "name", "name (2)" and so on. For a file
+/// it is taken at once, so that nothing that comes there meanwhile is written over. A
+/// folder never takes the place of anything but an empty one.
+fn free_place(inbox: &Path, name: &str, single: bool) -> Result<PathBuf> {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && e.len() <= 8 => (s, format!(".{e}")),
         _ => (name, String::new()),
     };
     let names = (1..1000).map(|n| if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") });
-    names.map(|n| inbox.join(n)).find(|p| std::fs::symlink_metadata(p).is_err()).context("too many of that name")
+    for place in names.map(|n| inbox.join(n)) {
+        if std::fs::symlink_metadata(&place).is_ok() {
+            continue;
+        }
+        if single {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&place) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        return Ok(place);
+    }
+    bail!("too many of that name")
 }
 
 async fn say(tx: &mut SendStream, what: &FileSay) -> Result<()> {
@@ -356,7 +424,8 @@ async fn say(tx: &mut SendStream, what: &FileSay) -> Result<()> {
 
 impl Files {
     pub fn new(home: Home, trust: Arc<Trust>, key: SecretKey, ep: Endpoint) -> Arc<Files> {
-        Arc::new(Files { home, trust, key, ep, going: Default::default(), conns: Default::default() })
+        let _ = std::fs::write(home.path(OWN), "This folder holds masterbrain's keys. It is never sent to another computer.\n");
+        Arc::new(Files { home, trust, key, ep, going: Default::default(), conns: Default::default(), guests: Default::default(), naming: Default::default() })
     }
 
     fn me(&self) -> String {
@@ -405,7 +474,7 @@ impl Files {
             let real = std::fs::canonicalize(p).with_context(|| t!("打不開這個資料夾：{}", "that folder cannot be opened: {}", p))?;
             ensure!(real.is_dir(), t!("這不是資料夾：{}", "that is not a folder: {}", p));
             ensure!(real.parent().is_some(), t!("請選一個資料夾，不要選整顆硬碟", "choose a folder rather than a whole disk"));
-            ensure!(!real.starts_with(self.own()), t!("這是 masterbrain 自己的資料夾，裡面有鑰匙", "that is masterbrain's own folder, which holds its keys"));
+            self.not_own(&real)?;
             Ok(real)
         };
         for p in share.iter().flatten() {
@@ -441,8 +510,15 @@ impl Files {
             ensure!(open, t!("那台沒有開放這個位置：{}", "that computer has not opened this place to others: {}", path));
         }
         let real = real.with_context(|| t!("找不到 {}", "{} was not found", path))?;
-        ensure!(!real.starts_with(self.own()), t!("這是 masterbrain 自己的資料夾，裡面有鑰匙", "that is masterbrain's own folder, which holds its keys"));
+        self.not_own(&real)?;
         Ok(real)
+    }
+
+    /// Also when one comes to it by a network name or another name of the disk.
+    fn not_own(&self, real: &Path) -> Result<()> {
+        let own = real.starts_with(self.own()) || real.ancestors().any(|a| a.join(OWN).exists());
+        ensure!(!own, t!("這是 masterbrain 自己的資料夾，裡面有鑰匙", "that is masterbrain's own folder, which holds its keys"));
+        Ok(())
     }
 
     fn inbox(&self, by: &str) -> Result<PathBuf> {
@@ -483,11 +559,11 @@ impl Files {
         Ok(Listing { path: plain(&dir), up: Some(up.unwrap_or_default()), items, more })
     }
 
-    fn measure(&self, path: &str, who: &str, anyway: bool) -> Result<Measured> {
-        let mut m = walk(&self.may_take(path, who)?, &self.own(), anyway && who == self.me())?.1;
+    fn measure(&self, path: &str, who: &str, anyway: bool) -> Result<FileSay> {
+        let (files, mut m) = walk(&self.may_take(path, who)?, &self.own(), anyway && who == self.me())?;
         m.held.truncate(200);
         m.left.truncate(200);
-        Ok(m)
+        Ok(FileSay::Measured { path: m.path, name: m.name, single: m.single, files, held: m.held, left: m.left })
     }
 
     // ---- Requests from other machines, and from this one ----
@@ -513,14 +589,34 @@ impl Files {
     /// Answers one machine until it leaves. Its key was proven in the handshake.
     pub async fn serve(self: Arc<Self>, conn: Connection) {
         let who = conn.remote_id().to_string();
+        {
+            let mut guests = self.guests.lock().unwrap();
+            let n = guests.entry(who.clone()).or_default();
+            if *n >= CONNECTIONS {
+                conn.close(503u32.into(), b"busy");
+                return;
+            }
+            *n += 1;
+        }
+        self.clone().attend(&who, conn).await;
+        let mut guests = self.guests.lock().unwrap();
+        if let Some(n) = guests.get_mut(&who) {
+            *n -= 1;
+            if *n == 0 {
+                guests.remove(&who);
+            }
+        }
+    }
+
+    async fn attend(self: Arc<Self>, who: &str, conn: Connection) {
         loop {
             // Looked at again each time, as it may have been removed meanwhile.
-            if conn.alpn() != ALPN_FILES || !self.trust.get().is_ok_and(|r| r.members.contains_key(&who)) {
+            if conn.alpn() != ALPN_FILES || !self.trust.get().is_ok_and(|r| r.members.contains_key(who)) {
                 conn.close(403u32.into(), b"not paired");
                 return;
             }
             let Ok((tx, rx)) = conn.accept_bi().await else { return };
-            let (me, who) = (self.clone(), who.clone());
+            let (me, who) = (self.clone(), who.to_string());
             tokio::spawn(async move { me.request(&who, tx, rx).await });
         }
     }
@@ -547,13 +643,12 @@ impl Files {
         match ask {
             FileAsk::Look { path } => Ok(FileSay::Listing { listing: tokio::task::spawn_blocking(move || me.look(&path, &by)).await?? }),
             FileAsk::Measure { path, anyway } => {
-                Ok(FileSay::Measured { measured: tokio::task::spawn_blocking(move || me.measure(&path, &by, anyway)).await?? })
+                tokio::task::spawn_blocking(move || me.measure(&path, &by, anyway)).await?
             }
             FileAsk::Start { note, peer } => {
                 ensure!(note.by == who, "signed by another machine");
                 let c = self.check(&note)?;
-                let other = self.other(&c)?;
-                ensure!(peer.id == other, "that is another machine");
+                ensure!(self.caller(&c, &note.by)? == (self.me().as_str(), peer.id.as_str()), "that is another machine");
                 let (stop, turn) = self.begin(&c, &note.by).await?;
                 tokio::spawn(async move { me.run(c, note, peer, stop, turn).await });
                 Ok(FileSay::Ok)
@@ -562,7 +657,10 @@ impl Files {
                 let going = self.going.lock().unwrap();
                 Ok(FileSay::Progress { all: going.values().filter(|g| g.by == who).map(|g| g.now.clone()).collect() })
             }
-            FileAsk::Stop { id } => {
+            FileAsk::Stop { id, turn } => {
+                ensure!(valid_id(&id), "bad id");
+                // Also for one that is not going on just now, or the other end could go on with it.
+                self.record(OFF, |all: &mut Vec<(String, u64, u64)>| all.push((id.clone(), now(), turn)))?;
                 if let Some(g) = self.going.lock().unwrap().get(&id).filter(|g| g.by == who) {
                     g.stop.send_replace(true);
                 }
@@ -581,6 +679,8 @@ impl Files {
         ensure!(c.group == rules.group && valid_id(&c.id), "that is for another group of machines");
         ensure!(c.from != c.to && rules.members.contains_key(&c.from) && rules.members.contains_key(&c.to), "no such device");
         ensure!(!c.name.contains('/') && can_go(&c.name), "bad name {:?}", c.name);
+        let off: Vec<(String, u64, u64)> = read_json(&self.home.path(OFF))?.unwrap_or_default();
+        ensure!(!off.iter().any(|(id, _, turn)| *id == c.id && *turn >= c.turn), t!("這次傳送已經停止", "this transfer was stopped"));
         ensure!(
             c.at <= now() + CLOCK_SLACK && now() <= c.at + LIFETIME,
             t!(
@@ -591,15 +691,23 @@ impl Files {
         Ok(c)
     }
 
-    /// The machine at the other end, if this one is at an end at all.
-    fn other(&self, c: &Carry) -> Result<String> {
-        let me = self.me();
-        if c.from == me {
-            Ok(c.to.clone())
-        } else {
-            ensure!(c.to == me, "that is for other machines");
-            Ok(c.from.clone())
-        }
+    /// Which end connects, and which is connected to. The host can always be found, and
+    /// the control computer that signed it is not always easy to reach.
+    fn caller<'a>(&self, c: &'a Carry, by: &str) -> Result<(&'a str, &'a str)> {
+        let host = self.trust.get()?.host;
+        let from_calls = c.to == host || (c.from != host && c.from == by);
+        Ok(if from_calls { (c.from.as_str(), c.to.as_str()) } else { (c.to.as_str(), c.from.as_str()) })
+    }
+
+    /// Adds to one of the lists that say which notes count no more. What is on them is
+    /// kept until the notes are too old anyway.
+    fn record<T: Serialize + serde::de::DeserializeOwned>(&self, file: &str, f: impl FnOnce(&mut Vec<(String, u64, T)>)) -> Result<()> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<(String, u64, T)> = read_json(&self.home.path(file))?.unwrap_or_default();
+        all.retain(|(_, at, _)| now().saturating_sub(*at) < LIFETIME + 2 * CLOCK_SLACK);
+        f(&mut all);
+        write_json(&self.home.path(file), &all)
     }
 
     /// What has arrived here lately: its id, when, and where it was put.
@@ -631,17 +739,33 @@ impl Files {
         bail!("it is still going on")
     }
 
-    /// Waits until the person stops it, or one of those who are in it no longer belongs here.
-    async fn called_off(&self, c: &Carry, by: &str, mut stop: watch::Receiver<bool>) {
+    /// Waits for a reason to end it: the person stops it, one of those who are in it no
+    /// longer belongs here, the yes is too old, or the other end does nothing.
+    async fn called_off(&self, c: &Carry, by: &str, mut stop: watch::Receiver<bool>) -> Error {
+        let (mut moved, mut before) = (Instant::now(), 0);
         loop {
             let gone = self.trust.get().is_ok_and(|r| !r.owner(by) || !r.members.contains_key(&c.from) || !r.members.contains_key(&c.to));
             if gone || *stop.borrow_and_update() {
-                return;
+                return stuck("stopped");
+            }
+            if now() > c.at + LIFETIME + CLOCK_SLACK {
+                return stuck(t!("兩天內沒有傳完。按「繼續傳」可以接著傳", "it did not get done within two days; it can be told to go on"));
+            }
+            let done = self.done(&c.id);
+            if done != before {
+                (moved, before) = (Instant::now(), done);
+            }
+            if moved.elapsed() > STILL {
+                return anyhow!(t!("另一台電腦沒有反應", "the other computer does not respond"));
             }
             if matches!(timeout(Duration::from_secs(5), stop.changed()).await, Ok(Err(_))) {
-                return;
+                return stuck("stopped");
             }
         }
+    }
+
+    fn done(&self, id: &str) -> u64 {
+        self.going.lock().unwrap().get(id).map_or(0, |g| g.now.done)
     }
 
     fn note(&self, id: &str, turn: u64, f: impl FnOnce(&mut Moving)) {
@@ -660,14 +784,15 @@ impl Files {
 
     /// At the end that connects. Goes on by itself after a break.
     async fn run(self: Arc<Self>, c: Carry, note: Signed, peer: HostAddr, stop: watch::Receiver<bool>, turn: u64) {
+        let _ends = Ends(&self, &c.id, turn);
         let (mut last, mut before) = (Instant::now(), 0);
         let r = loop {
             let r = tokio::select! {
                 r = self.once(&c, &note, &peer, turn) => r,
-                () = self.called_off(&c, &note.by, stop.clone()) => Err(stuck("stopped")),
+                e = self.called_off(&c, &note.by, stop.clone()) => Err(e),
             };
             let Err(e) = r else { break Ok(()) };
-            let done = self.going.lock().unwrap().get(&c.id).map_or(0, |g| g.now.done);
+            let done = self.done(&c.id);
             if done != before {
                 (last, before) = (Instant::now(), done);
             }
@@ -677,7 +802,7 @@ impl Files {
             self.note(&c.id, turn, |m| m.state = "waiting".into());
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_secs(5)) => {}
-                () = self.called_off(&c, &note.by, stop.clone()) => {}
+                _ = self.called_off(&c, &note.by, stop.clone()) => {}
             }
         };
         let by_person = *stop.borrow();
@@ -713,7 +838,7 @@ impl Files {
     /// Whether the machine that called may go on with this, or where it is if all has arrived before.
     async fn let_in(&self, who: &str, note: &Signed) -> Result<std::result::Result<(Carry, watch::Receiver<bool>, u64), String>> {
         let c = self.check(note)?;
-        ensure!(self.other(&c)? == who, "that is for other machines");
+        ensure!(self.caller(&c, &note.by)? == (who, self.me().as_str()), "that is for other machines");
         if c.to == self.me()
             && let Some((_, _, place)) = self.taken().into_iter().find(|(id, ..)| *id == c.id)
         {
@@ -726,13 +851,14 @@ impl Files {
     /// At the end that was connected to. Only the one that called tries again, and an
     /// end in the middle of a file is not explained, as that could pass for a part of it.
     async fn other_end(&self, c: Carry, by: &str, tx: &mut SendStream, rx: &mut RecvStream, stop: watch::Receiver<bool>, turn: u64) {
+        let _ends = Ends(self, &c.id, turn);
         let work = async {
             write_msg(tx, &FileSay::Ok).await?;
             self.carry(&c, by, tx, rx, turn).await
         };
         let r = tokio::select! {
             r = work => r,
-            () = self.called_off(&c, by, stop.clone()) => Err(stuck("stopped")),
+            e = self.called_off(&c, by, stop.clone()) => Err(e),
         };
         let r = r.map_err(|e| {
             let known = e.downcast_ref::<Stuck>().is_some();
@@ -780,7 +906,7 @@ impl Files {
         // A zero says that the list comes, where a reason could have come.
         tx.write_u32(0).await?;
         write_msg(tx, &list).await?;
-        let have = match read_msg::<FileSay>(rx).await? {
+        let have = match read_up_to::<FileSay>(rx, 2 * 1024 * 1024).await? {
             FileSay::Have { of } if of.len() == list.len() => of,
             FileSay::There { place } => {
                 self.note(&c.id, turn, |m| m.place = place);
@@ -818,8 +944,9 @@ impl Files {
                 at += n as u64;
                 self.note(&c.id, turn, |m| m.done += n as u64);
             }
-            // Something may have been added at its end.
-            if f.read(&mut buf[..1]).await.unwrap_or(0) != 0 {
+            // Something may have been added at its end, or written into its middle.
+            let is = f.metadata().await.map_err(|x| stuck(format!("{}: {x}", e.path)))?;
+            if is.len() != e.size || seconds(is.modified()) != e.at {
                 return Err(changed());
             }
             tx.write_u32(0).await?;
@@ -845,31 +972,33 @@ impl Files {
         Self::go_on(rx.read_u32().await?, rx).await?;
         let list: Vec<Entry> = read_msg(rx).await?;
         let total: u64 = list.iter().map(|e| e.size).fold(0, u64::saturating_add);
-        let mut names = HashSet::new();
-        let fine = hash_of(&list)? == c.list && list.len() as u64 == c.count && total == c.bytes;
-        if !fine || !list.iter().all(|e| can_go(&e.path) && names.insert(seen_as(&e.path))) || (c.single && list.len() != 1) {
+        if hash_of(&list)? != c.list || list.len() as u64 != c.count || total != c.bytes || !fine(&list, c.single) || list.is_empty() {
             return Err(stuck(t!("收到的清單和核准的不一樣", "the list is not the one that was approved")));
         }
         let part = inbox.join(format!("{PART}{}", c.id));
         std::fs::create_dir_all(&part).map_err(stuck)?;
-        let mut have = vec![];
+        let (mut have, mut new) = (vec![], vec![]);
         for e in &list {
-            let len = std::fs::symlink_metadata(safe_join(&part, &e.path).map_err(stuck)?).map_or(0, |m| m.len());
-            have.push(if len > e.size { 0 } else { len });
+            let len = std::fs::symlink_metadata(safe_join(&part, &e.path).map_err(stuck)?).ok().map(|m| m.len());
+            new.push(len.is_none());
+            have.push(len.filter(|l| *l <= e.size).unwrap_or(0));
         }
         let need = (total - have.iter().sum::<u64>()) / 1024 / 1024;
         let free = crate::sys::disk_free(&inbox);
-        if need + 1024 > free {
+        // Zero is what a folder on the network says.
+        if free > 0 && need + 1024 > free {
             return Err(stuck(t!("收件的硬碟空間不夠：要 {} MB，剩 {} MB", "not enough room on the disk it goes to: {} MB needed, {} MB free", need, free)));
         }
         write_msg(tx, &FileSay::Have { of: have.clone() }).await?;
         self.note(&c.id, turn, |m| m.done = 0);
         let mut buf = vec![0u8; CHUNK];
-        for (e, have) in list.iter().zip(have) {
+        for ((e, have), new) in list.iter().zip(have).zip(new) {
             let path = safe_join(&part, &e.path).map_err(stuck)?;
             let bad = |x: std::io::Error| stuck(format!("{}: {x}", e.path));
             std::fs::create_dir_all(path.parent().unwrap_or(&part)).map_err(bad)?;
-            let mut f = tokio::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).await.map_err(bad)?;
+            // One that was not there a moment ago and is now has another name on the list
+            // that this disk takes for the same.
+            let mut f = tokio::fs::OpenOptions::new().read(true).write(true).create_new(new).open(&path).await.map_err(bad)?;
             let (mut hash, mut at) = (Sha256::new(), 0u64);
             while at < have {
                 let want = (have - at).min(CHUNK as u64) as usize;
@@ -907,26 +1036,35 @@ impl Files {
                 // Next time it is fetched from its beginning.
                 bail!(t!("{} 傳壞了，會重傳", "{} arrived damaged and is sent again", e.path));
             }
-            let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(e.at));
+            if let Some(at) = UNIX_EPOCH.checked_add(Duration::from_secs(e.at)) {
+                let _ = f.set_modified(at);
+            }
+            // Many small ones would take very long.
+            if c.single || e.size > 1024 * 1024 {
+                f.sync_all().map_err(bad)?;
+            }
         }
         // All of it is here and right. Only now does it get its name.
-        let place = free_place(&inbox, &c.name).map_err(stuck)?;
+        let _naming = self.naming.lock().await;
+        let place = free_place(&inbox, &c.name, c.single).map_err(stuck)?;
         let whole = if c.single { safe_join(&part, &list[0].path).map_err(stuck)? } else { part.clone() };
         // On Windows a virus scanner may still have its hands on it.
         for n in 1.. {
             match std::fs::rename(&whole, &place) {
                 Ok(()) => break,
-                Err(e) if n == 20 => return Err(stuck(e)),
+                Err(e) if n == 20 => {
+                    if c.single {
+                        let _ = std::fs::remove_file(&place);
+                    }
+                    return Err(stuck(e));
+                }
                 Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
             }
         }
         if c.single {
             let _ = std::fs::remove_dir_all(&part);
         }
-        let mut taken = self.taken();
-        taken.retain(|(_, at, _)| now().saturating_sub(*at) < LIFETIME + 2 * CLOCK_SLACK);
-        taken.push((c.id.clone(), now(), plain(&place)));
-        write_json(&self.home.path(TAKEN), &taken).map_err(stuck)?;
+        self.record(TAKEN, |all| all.push((c.id.clone(), now(), plain(&place)))).map_err(stuck)?;
         Ok(plain(&place))
     }
 
@@ -948,16 +1086,13 @@ impl Files {
             return self.answer(&at.id, ask).await;
         }
         let away = || t!("連不上那台電腦", "that computer cannot be reached");
-        let conn = {
-            let mut conns = self.conns.lock().await;
-            match conns.get(&at.id).filter(|c| c.close_reason().is_none()) {
-                Some(c) => c.clone(),
-                None => {
-                    let c =
-                        timeout(Duration::from_secs(25), self.ep.connect(addr_of_text(at)?, ALPN_FILES)).await.ok().and_then(Result::ok).with_context(away)?;
-                    conns.insert(at.id.clone(), c.clone());
-                    c
-                }
+        let open = self.conns.lock().unwrap().get(&at.id).filter(|c| c.close_reason().is_none()).cloned();
+        let conn = match open {
+            Some(c) => c,
+            None => {
+                let c = timeout(Duration::from_secs(25), self.ep.connect(addr_of_text(at)?, ALPN_FILES)).await.ok().and_then(Result::ok).with_context(away)?;
+                self.conns.lock().unwrap().insert(at.id.clone(), c.clone());
+                c
             }
         };
         let said = timeout(Duration::from_secs(120), async {
@@ -972,7 +1107,7 @@ impl Files {
             Ok(Ok(s)) => Ok(s),
             broken => {
                 // The next one connects anew.
-                self.conns.lock().await.remove(&at.id);
+                self.conns.lock().unwrap().remove(&at.id);
                 match broken {
                     Ok(Err(e)) => bail!("{}: {e:#}", away()),
                     _ => bail!(away()),
@@ -1011,17 +1146,21 @@ impl Files {
                 b.name
             )
         );
-        let FileSay::Measured { measured } = self.on(&a.resources.files.at, FileAsk::Measure { path: path.into(), anyway }).await? else {
-            bail!("unexpected reply")
-        };
-        ensure!(measured.count > 0 || !measured.held.is_empty(), t!("裡面沒有可以傳的檔案", "there are no files in it that could be sent"));
-        Ok(measured)
+        let said = self.on(&a.resources.files.at, FileAsk::Measure { path: path.into(), anyway }).await?;
+        let FileSay::Measured { path, name, single, files, held, left } = said else { bail!("unexpected reply") };
+        // Counted here. What another machine says about its list is not taken over.
+        ensure!(fine(&files, single) && can_go(&name) && !name.contains('/'), "that computer gave a list that cannot be right");
+        ensure!(!path.chars().any(unseen), t!("路徑裡有看不見的字元，不能傳", "there are letters in the path that cannot be seen, so it is not sent"));
+        let mut m = Measured { path, name, single, held, left, ..Default::default() };
+        m.sum_up(&files)?;
+        ensure!(m.count > 0 || !m.held.is_empty(), t!("裡面沒有可以傳的檔案", "there are no files in it that could be sent"));
+        Ok(m)
     }
 
-    /// Signs and starts what the person has agreed to. `seen` is the list they saw.
+    /// Signs and starts what the person has agreed to. `seen` names what they saw.
     pub async fn send(self: &Arc<Self>, o: &Overview, from: &str, to: &str, path: &str, anyway: bool, seen: &str) -> Result<String> {
         let m = self.weigh(o, from, to, path, anyway).await?;
-        ensure!(m.list == seen, t!("檔案剛改過，請再看一次", "the files have just changed; look at them again"));
+        ensure!(m.seen == seen, t!("檔案剛改過，請再看一次", "the files have just changed; look at them again"));
         ensure!(m.count > 0, t!("裡面沒有可以傳的檔案", "there are no files in it that could be sent"));
         let id: String = (0..10).map(|_| rand::random_range(b'a'..=b'z') as char).collect();
         let c = Carry {
@@ -1036,6 +1175,7 @@ impl Files {
             bytes: m.bytes,
             list: m.list,
             anyway: anyway && from == self.me(),
+            turn: 1,
             at: now(),
         };
         let note = Signed::new(&self.key, &c)?;
@@ -1044,16 +1184,8 @@ impl Files {
         Ok(id)
     }
 
-    /// Which end connects. The host can always be found, and this machine is not
-    /// always easy to reach.
-    fn caller<'a>(&self, c: &'a Carry) -> Result<(&'a str, &'a str)> {
-        let (host, me) = (self.trust.get()?.host, self.me());
-        let from_calls = c.to == host || (c.from != host && c.from == me);
-        Ok(if from_calls { (c.from.as_str(), c.to.as_str()) } else { (c.to.as_str(), c.from.as_str()) })
-    }
-
     async fn start(self: &Arc<Self>, o: &Overview, c: &Carry, note: &Signed) -> Result<()> {
-        let (caller, other) = self.caller(c)?;
+        let (caller, other) = self.caller(c, &note.by)?;
         let peer = self.machine(o, other)?.resources.files.at.clone();
         self.on(&self.machine(o, caller)?.resources.files.at, FileAsk::Start { note: note.clone(), peer }).await.map(drop)
     }
@@ -1072,14 +1204,16 @@ impl Files {
         Ok(out)
     }
 
-    /// Goes on with one that failed or was stopped. The yes has to be recent enough.
+    /// Goes on with one that failed or was stopped, as the person has just asked for that.
     pub async fn again(self: &Arc<Self>, o: &Overview, id: &str) -> Result<()> {
         let s = self.keep(|all| all.iter().find(|s| s.last.id == id).cloned())?.context("no such transfer")?;
-        let c = self.check(&s.note)?;
-        self.start(o, &c, &s.note).await?;
+        let c: Carry = s.note.open()?;
+        let c = Carry { turn: c.turn + 1, at: now(), ..c };
+        let note = Signed::new(&self.key, &c)?;
+        self.start(o, &c, &note).await?;
         self.keep(|all| {
             for s in all.iter_mut().filter(|s| s.last.id == id) {
-                s.last = Moving::new(&c);
+                *s = SentFiles { note: note.clone(), last: Moving::new(&c) };
             }
         })
     }
@@ -1087,8 +1221,22 @@ impl Files {
     pub async fn stop(self: &Arc<Self>, o: &Overview, id: &str) -> Result<()> {
         let s = self.keep(|all| all.iter().find(|s| s.last.id == id).cloned())?.context("no such transfer")?;
         let c: Carry = s.note.open()?;
-        let (caller, _) = self.caller(&c)?;
-        self.on(&self.machine(o, caller)?.resources.files.at, FileAsk::Stop { id: id.into() }).await.map(drop)
+        let (caller, other) = self.caller(&c, &s.note.by)?;
+        // Both, so that neither can go on with it alone.
+        let (a, b) = tokio::join!(self.tell_stop(o, caller, &c), self.tell_stop(o, other, &c));
+        if a.is_err() && b.is_ok() {
+            // Nobody is there to say how it ended.
+            self.keep(|all| {
+                for s in all.iter_mut().filter(|s| s.last.id == id && !s.last.over()) {
+                    s.last.state = "stopped".into();
+                }
+            })?;
+        }
+        a.or(b)
+    }
+
+    async fn tell_stop(self: &Arc<Self>, o: &Overview, machine: &str, c: &Carry) -> Result<()> {
+        self.on(&self.machine(o, machine)?.resources.files.at, FileAsk::Stop { id: c.id.clone(), turn: c.turn }).await.map(drop)
     }
 
     /// Those that were started here, and those that go on here for someone else.
@@ -1097,7 +1245,7 @@ impl Files {
         let mut asked: HashMap<String, Option<Vec<Moving>>> = HashMap::new();
         for s in sent.iter_mut().filter(|s| !s.last.over()) {
             let c: Carry = s.note.open()?;
-            let caller = self.caller(&c)?.0.to_string();
+            let caller = self.caller(&c, &s.note.by)?.0.to_string();
             if !asked.contains_key(&caller) {
                 let said = match self.machine(o, &caller) {
                     Ok(m) => timeout(Duration::from_secs(8), self.on(&m.resources.files.at, FileAsk::Progress)).await.ok().and_then(Result::ok),
@@ -1108,7 +1256,11 @@ impl Files {
             match asked.get(&caller).and_then(Option::as_ref) {
                 None => s.last.state = "waiting".into(),
                 Some(all) => match all.iter().find(|m| m.id == c.id) {
-                    Some(m) => s.last = Moving { at: s.last.at, ..m.clone() },
+                    Some(m) => {
+                        // Only how far it is. What it is about is known here.
+                        let short = |t: &str| -> String { t.chars().map(|c| if unseen(c) { ' ' } else { c }).take(1000).collect() };
+                        (s.last.state, s.last.done, s.last.error, s.last.place) = (m.state.clone(), m.done, short(&m.error), short(&m.place));
+                    }
                     // It has started anew since.
                     None => (s.last.state, s.last.error) = ("failed".into(), t!("masterbrain 在傳到一半時關掉了", "masterbrain was closed half-way")),
                 },
@@ -1142,7 +1294,7 @@ mod tests {
         for n in ["a.txt", "報價/第 1 版.xlsx", ".gitignore", "console.log", "com10.txt"] {
             assert!(can_go(n), "{n}");
         }
-        for n in ["", "a:b", "nul", "x/CON.txt", "com1", "a?.txt", "a/../b", "/a", "a.", "a ", "x/.git/hooks", "GIT~1/x", "a\\b", "a\nb"] {
+        for n in ["", "a:b", "nul", "x/CON.txt", "com1", "a?.txt", "a/../b", "/a", "a.", "a ", "x/.git/hooks", "GIT~1/x", "a\\b", "a\nb", "a\u{202e}fdp.exe"] {
             assert!(!can_go(n), "{n:?}");
         }
     }
@@ -1154,8 +1306,11 @@ mod tests {
             write(d.path(), n, "x");
         }
         for (n, want) in [("a.txt", "a (3).txt"), ("b.txt", "b.txt"), (".env", ".env (2)"), ("folder", "folder (2)")] {
-            assert_eq!(free_place(d.path(), n).unwrap(), d.path().join(want));
+            assert_eq!(free_place(d.path(), n, false).unwrap(), d.path().join(want));
         }
+        // For a file the place is taken at once.
+        let two = [(); 2].map(|()| free_place(d.path(), "c.txt", true).unwrap());
+        assert_eq!(two, ["c.txt", "c (2).txt"].map(|n| d.path().join(n)));
     }
 
     #[test]

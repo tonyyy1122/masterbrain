@@ -289,7 +289,7 @@ impl Hub {
         let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await else { return };
         let id = conn.remote_id().to_string();
         let mut slot = Some(slot);
-        let _guest = if conn.alpn() == ALPN_MAIN {
+        let mut guest = if conn.alpn() == ALPN_MAIN {
             None
         } else {
             let Ok(g) = guests.try_acquire_owned() else {
@@ -321,6 +321,7 @@ impl Hub {
             return;
         }
         drop(slot);
+        guest.take();
         if conn.alpn() == ALPN_FILES {
             files.serve(conn).await;
             return;

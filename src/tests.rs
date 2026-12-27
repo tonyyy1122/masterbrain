@@ -2276,8 +2276,8 @@ impl Node {
         self.ask(Ask::FilesWeigh { from: from.into(), to: to.into(), path: path.into(), anyway: false }).await
     }
     async fn send(&self, from: &str, to: &str, path: &str) -> Result<String> {
-        let list = self.weigh(from, to, path).await?["list"].as_str().unwrap().to_string();
-        let v = self.ask(Ask::FilesSend { from: from.into(), to: to.into(), path: path.into(), anyway: false, list }).await?;
+        let seen = self.weigh(from, to, path).await?["seen"].as_str().unwrap().to_string();
+        let v = self.ask(Ask::FilesSend { from: from.into(), to: to.into(), path: path.into(), anyway: false, seen }).await?;
         Ok(v["id"].as_str().unwrap().into())
     }
     async fn arrived(&self, id: &str) -> Value {
@@ -2344,9 +2344,9 @@ async fn files_go_straight_from_one_machine_to_another() {
     assert_eq!(std::fs::read_to_string(Path::new(&to).join("Out").join("h.txt")).unwrap(), "from the host");
 
     // What changed after the person looked does not go.
-    let list = laptop.weigh(&l, &p, &from).await.unwrap()["list"].as_str().unwrap().to_string();
+    let seen = laptop.weigh(&l, &p, &from).await.unwrap()["seen"].as_str().unwrap().to_string();
     write(Path::new(&from), "late.txt", "x");
-    assert!(laptop.ask(Ask::FilesSend { from: l, to: p, path: from, anyway: false, list }).await.is_err());
+    assert!(laptop.ask(Ask::FilesSend { from: l, to: p, path: from, anyway: false, seen }).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2404,6 +2404,7 @@ async fn a_machine_only_gives_what_its_own_person_opened() {
         bytes: 3,
         list: String::new(),
         anyway: false,
+        turn: 1,
         at: now(),
     };
     let key = |n: &Node| crate::secret::machine_key(&n.d.home).unwrap();
@@ -2417,11 +2418,16 @@ async fn a_machine_only_gives_what_its_own_person_opened() {
         ("old", Signed::new(&key(&laptop), &Carry { at: now() - 3 * 24 * 3600, ..c.clone() }).unwrap()),
         ("another group", Signed::new(&key(&laptop), &Carry { group: "x".into(), ..c.clone() }).unwrap()),
         ("a name that leads elsewhere", Signed::new(&key(&laptop), &Carry { name: "..".into(), ..c.clone() }).unwrap()),
-        ("a stranger", Signed::new(&key(&laptop), &Carry { to: iroh::SecretKey::generate().public().to_string(), ..c }).unwrap()),
+        ("a stranger", Signed::new(&key(&laptop), &Carry { to: iroh::SecretKey::generate().public().to_string(), ..c.clone() }).unwrap()),
     ];
     for (why, note) in bad {
         assert!(files.check(&note).is_err(), "{why}");
     }
+    // Once stopped, the same note is worth nothing. Only a new one goes on with it.
+    assert!(files.answer(&p, FileAsk::Stop { id: c.id.clone(), turn: 1 }).await.is_err() && files.check(&good).is_ok());
+    files.answer(&l, FileAsk::Stop { id: c.id.clone(), turn: 1 }).await.unwrap();
+    assert!(files.check(&good).is_err());
+    assert!(files.check(&Signed::new(&key(&laptop), &Carry { turn: 2, ..c }).unwrap()).is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2448,9 +2454,97 @@ async fn a_transfer_that_was_stopped_goes_on_where_it_was() {
         std::fs::write(&part, raw).unwrap();
     }
     host.ask(Ask::FilesAgain { id: id.clone() }).await.unwrap();
-    assert_eq!(host.arrived(&id).await["state"], "done");
+    let end = host.arrived(&id).await;
+    assert_eq!(end["state"], "done", "{end}");
     assert!(std::fs::read(Path::new(&to).join("Big").join("big.bin")).unwrap() == big);
     assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1, "it is there once");
+}
+
+/// Speaks for a machine that someone else has taken over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_that_does_not_play_fair_gets_nowhere() {
+    use crate::files::{Carry, FileAsk, FileSay};
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let (h, p) = (host.d.me().unwrap(), pc.d.me().unwrap());
+    let to = host.folder("In");
+    host.exchange(&[], &to).await;
+    host.knows(&[(&h, false, true)]).await;
+    let at = host.view().await.machines.into_iter().find(|m| m.id == h).unwrap().resources.files.at;
+    pc.d.stop().await;
+    let key = |n: &Node| crate::secret::machine_key(&n.d.home).unwrap();
+    let ep = net::endpoint(key(&pc), &lan(), false).await.unwrap();
+    let conn = ep.connect(net::addr_of_text(&at).unwrap(), ALPN_FILES).await.unwrap();
+    let files = host.d.live_files().await;
+    let hex = |b: &[u8]| data_encoding::HEXLOWER.encode(&Sha256::digest(b));
+
+    // The latest time there is, and more in it than was said.
+    let list = format!(r#"[{{"path":"a.txt","size":3,"at":{}}}]"#, u64::MAX);
+    let note = |id: &str, bytes: u64| {
+        let c = Carry {
+            group: host.d.trust.get().unwrap().group,
+            id: id.into(),
+            from: p.clone(),
+            to: h.clone(),
+            path: "/x/a.txt".into(),
+            name: "a.txt".into(),
+            single: true,
+            count: 1,
+            bytes,
+            list: hex(list.as_bytes()),
+            anyway: false,
+            turn: 1,
+            at: now(),
+        };
+        Signed::new(&key(&host), &c).unwrap()
+    };
+    let open = async |note: Signed| {
+        let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+        net::write_msg(&mut tx, &FileAsk::Carry { note }).await.unwrap();
+        let said: FileSay = net::read_small(&mut rx).await.unwrap();
+        (tx, rx, said)
+    };
+    for (id, bytes) in [("good", 3), ("more", 2)] {
+        let (mut tx, mut rx, said) = open(note(id, bytes)).await;
+        assert!(matches!(said, FileSay::Ok));
+        tx.write_u32(0).await.unwrap();
+        tx.write_u32(list.len() as u32).await.unwrap();
+        tx.write_all(list.as_bytes()).await.unwrap();
+        let said: FileSay = net::read_small(&mut rx).await.unwrap();
+        if id == "more" {
+            assert!(matches!(said, FileSay::Error { .. }), "{said:?}");
+            continue;
+        }
+        assert!(matches!(said, FileSay::Have { .. }), "{said:?}");
+        tx.write_u32(3).await.unwrap();
+        tx.write_all(b"abc").await.unwrap();
+        tx.write_u32(0).await.unwrap();
+        tx.write_all(&Sha256::digest(b"abc")).await.unwrap();
+        let said: FileSay = net::read_small(&mut rx).await.unwrap();
+        assert!(matches!(said, FileSay::There { .. }), "{said:?}");
+    }
+    // The same yes brings nothing more.
+    assert!(matches!(open(note("good", 3)).await.2, FileSay::There { .. }));
+    assert_eq!(std::fs::read_dir(&to).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(), 1);
+
+    // One that says nothing any more can be stopped here, and cannot begin again.
+    let quiet = open(note("quiet", 3)).await;
+    assert!(matches!(quiet.2, FileSay::Ok) && !files.idle());
+    files.answer(&h, FileAsk::Stop { id: "quiet".into(), turn: 1 }).await.unwrap();
+    for n in 0.. {
+        if files.idle() {
+            break;
+        }
+        assert!(n < 100, "it still counts as going on");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(matches!(open(note("quiet", 3)).await.2, FileSay::Error { .. }));
+    // Nor may it ask for anything else.
+    let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+    net::write_msg(&mut tx, &FileAsk::Look { path: String::new() }).await.unwrap();
+    assert!(matches!(net::read_small::<FileSay>(&mut rx).await.unwrap(), FileSay::Error { .. }));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2475,5 +2569,9 @@ async fn an_ai_sends_files_only_after_a_clear_yes() {
     let (told, shown) = asked_by_ai(&host, "transfers", json!({ "wait_seconds": 30 }), json!({})).await;
     let told = told.unwrap();
     assert!(told.contains("[done]") && told.contains("to pc") && shown.is_empty(), "{told}");
+    // Going on with one is asked about as well, but not when there is nothing left to do.
+    let id = told.split(' ').next().unwrap().to_string();
+    let (told, shown) = asked_by_ai(&host, "transfer_control", json!({ "id": id, "stop": false }), json!({ "action": "accept" })).await;
+    assert!(told.is_err() && shown.is_empty());
     assert!(Path::new(&to).join("Plans").join("a.txt").is_file() && !Path::new(&to).join("Plans").join("my.key").exists());
 }

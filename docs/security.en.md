@@ -49,7 +49,8 @@ Each computer decides for itself what it may be used for. On its own page you ca
 The two computers send files straight to each other, encrypted all the way. Where they cannot reach each other directly, a relay passes on what only they can read. The host tells each where the other is, and never gets the files.
 
 - **Only a control computer can send:** once you have seen what would go and agreed, it signs from which computer, to which, which file or folder, and a fingerprint of the whole list with names, sizes and times. Both ends check that for themselves. If a file changes after you looked, nothing is sent.
-- **A yes counts once:** a transfer that broke off can go on for 2 days, but the yes cannot be used for anything else. The same one is not taken twice.
+- **A yes counts once:** a transfer that broke off goes on by itself for up to 2 days, but the yes cannot be used for anything else, and the same one is not taken twice. When you press stop, neither end accepts that yes any more; it takes another from you, with **Go on**.
+- **The list is counted here:** the control computer in front of you works out the number of files, their size and the fingerprint from the list itself, rather than believe the other computer.
 - **Each computer decides for itself:** which folders others may take from, and where it puts what it is sent, are only set on its own page, under **Files**. Both are off at first. Claude has no tool for changing them.
 - **Nothing beside that:** links, `..` and the like do not lead out of an open folder, and masterbrain's own folder with its keys is never given out.
 - **Nothing is replaced:** a second one of the same name becomes “name (2)”. Files get their names only once all of them are there and the SHA-256 of each is right. masterbrain does not open or run them.

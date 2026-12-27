@@ -13,7 +13,7 @@
 use crate::config::Home;
 use crate::daemon::Ask;
 use crate::files::{Item, Listing, Measured, Moving, size};
-use crate::mcp::{Client, Said, answered, ask, entry, fits, overview, put_to_person, word};
+use crate::mcp::{Client, Said, answered, ask, entry, fits, overview, put_to_person, unseen, word};
 use crate::project::{Project, check_name};
 use crate::proto::*;
 use crate::t;
@@ -126,7 +126,7 @@ pub fn tools() -> Vec<Value> {
         ),
         entry(
             "transfer_control",
-            "Stop files that are being sent, or go on with some that stopped or failed. What has arrived is not sent again.",
+            "Stop files that are being sent, or go on with some that stopped or failed, which the user is asked about first. What has arrived is not sent again.",
             false,
             json!({ "id": text("Id from send_files or transfers"), "stop": flag("true to stop, false to go on") }),
             json!(["id", "stop"]),
@@ -165,8 +165,11 @@ pub async fn tool(home: &Home, client: &Client, name: &str, args: &Value) -> Res
         "transfers" => transfers(home, args["wait_seconds"].as_u64().unwrap_or(0).min(45)).await,
         "transfer_control" => {
             let (id, stop) = (need("id")?, args["stop"].as_bool().context("missing stop")?);
-            ask(home, &if stop { Ask::FilesStop { id } } else { Ask::FilesAgain { id } }).await?;
-            Ok(if stop { "It is stopped. What has arrived is kept for a week." } else { "It goes on. Use transfers to follow it." }.into())
+            if stop {
+                ask(home, &Ask::FilesStop { id }).await?;
+                return Ok("It is stopped. What has arrived is kept for a week.".into());
+            }
+            go_on(home, client, &id).await
         }
         n => bail!("unknown tool {n}"),
     }
@@ -276,9 +279,7 @@ async fn set_machine(home: &Home, client: &Client, args: &Value) -> Result<Strin
 
 /// The lines of a file, so that none of them can pass for a line of the question.
 fn quoted(text: &str) -> Vec<String> {
-    // Also those that are not seen, or that turn the direction of the rest around.
-    let unseen = |c: char| (c.is_control() && c != '\t') || matches!(c as u32, 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff);
-    text.lines().map(|l| format!("| {}", l.chars().map(|c| if unseen(c) { char::REPLACEMENT_CHARACTER } else { c }).collect::<String>())).collect()
+    text.lines().map(|l| format!("| {}", l.chars().map(|c| if unseen(c) && c != '\t' { char::REPLACEMENT_CHARACTER } else { c }).collect::<String>())).collect()
 }
 
 async fn add_project(home: &Home, client: &Client, path: &str, settings: &str) -> Result<String> {
@@ -389,7 +390,7 @@ async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &s
     let mut lines = vec![
         t!("masterbrain 要把檔案傳到另一台電腦：", "masterbrain is to send files to another computer:"),
         t!("從 {}：{}", "From {}: {}", word(from), word(&m.path)),
-        t!("到 {} 的收件資料夾", "To the folder for this on {}", word(to)),
+        t!("到 {} 的收件資料夾，名稱是 {}", "To the folder for this on {}, as {}", word(to), word(&m.name)),
         t!("{} 個檔案，共 {}", "{} files, {}", m.count, size(m.bytes)),
     ];
     if !m.single {
@@ -404,7 +405,7 @@ async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &s
     }
     lines.push(t!("不會蓋掉那邊的檔案，也不會打開或執行。", "Nothing there is replaced, and nothing is opened or run."));
     agreed(client, &lines).await?;
-    let v = ask(home, &Ask::FilesSend { from: a, to: b, path: m.path, anyway: false, list: m.list }).await?;
+    let v = ask(home, &Ask::FilesSend { from: a, to: b, path: m.path, anyway: false, seen: m.seen }).await?;
     let mut out = format!("The user agreed. Transfer {} has started: {} files, {}. Use transfers to follow it.", v["id"].as_str().unwrap_or_default(), m.count, size(m.bytes));
     if !m.held.is_empty() {
         out += &format!("\nStayed behind, as they look like secrets or database copies: {}", m.held.iter().take(20).map(|h| word(h)).collect::<Vec<_>>().join(", "));
@@ -415,12 +416,31 @@ async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &s
     Ok(out)
 }
 
+/// A computer's name, by its id.
+fn name_in(s: &Value, id: &str) -> String {
+    let mut all = s["devices"].as_array().into_iter().flatten().chain(s["overview"]["machines"].as_array().into_iter().flatten());
+    all.find(|d| d["id"] == id).and_then(|d| d["name"].as_str()).unwrap_or("?").to_string()
+}
+
+async fn go_on(home: &Home, client: &Client, id: &str) -> Result<String> {
+    let s = ask(home, &Ask::State).await?;
+    let all: Vec<Moving> = serde_json::from_value(ask(home, &Ask::Files).await?)?;
+    let m = all.iter().find(|m| m.id == id).with_context(|| format!("no transfer {id}"))?;
+    ensure!(m.over() && m.state != "done", "it is {}", m.state);
+    let lines = [
+        t!("masterbrain 要接著傳這些檔案：", "masterbrain is to go on sending these files:"),
+        word(&m.name),
+        t!("從 {} 到 {}", "From {} to {}", word(&name_in(&s, &m.from)), word(&name_in(&s, &m.to))),
+        t!("{} 個檔案，共 {}，已傳 {}", "{} files, {}, of which {} are there", m.count, size(m.bytes), size(m.done)),
+    ];
+    agreed(client, &lines).await?;
+    ask(home, &Ask::FilesAgain { id: id.into() }).await?;
+    Ok("The user agreed. It goes on. Use transfers to follow it.".into())
+}
+
 async fn transfers(home: &Home, wait: u64) -> Result<String> {
     let s = ask(home, &Ask::State).await?;
-    let name = |id: &str| {
-        let d = s["devices"].as_array().into_iter().flatten().chain(s["overview"]["machines"].as_array().into_iter().flatten()).find(|d| d["id"] == id);
-        d.and_then(|d| d["name"].as_str()).unwrap_or("a computer that was removed").to_string()
-    };
+    let name = |id: &str| name_in(&s, id);
     let start = std::time::Instant::now();
     let all: Vec<Moving> = loop {
         let all: Vec<Moving> = serde_json::from_value(ask(home, &Ask::Files).await?)?;
@@ -435,7 +455,7 @@ async fn transfers(home: &Home, wait: u64) -> Result<String> {
             out += &format!("\n  put in {}", word(&m.place));
         }
         if !m.error.is_empty() {
-            out += &format!("\n  {}", m.error);
+            out += &format!("\n  {}", word(&m.error));
         }
         out
     };

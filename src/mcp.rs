@@ -358,10 +358,20 @@ pub fn fits(text: &str) -> bool {
     text.chars().count() <= 2500 && text.lines().count() <= 40
 }
 
+/// Letters that are not seen, or that turn the direction of the others around.
+pub fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32, 0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff | 0xfff9..=0xfffb | 0xe0000..=0xe0fff)
+}
+
 /// One word of a command, in quotes if it could be taken for something else.
 pub fn word(s: &str) -> String {
-    let bare = !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'');
-    if bare { s.into() } else { json!(s).to_string() }
+    let bare = !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || unseen(c) || c == '"' || c == '\'');
+    if bare {
+        return s.into();
+    }
+    // JSON itself lets some of those through.
+    json!(s).to_string().chars().map(|c| if unseen(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
 }
 
 /// Everything that is approved, not only the commands. The types are taken apart

@@ -1112,7 +1112,7 @@ function sendFiles() {
     el("div", { class: "card" },
       el("div", { class: "row" }, T("從", "From"),
         which(sending.from, T("從哪一台", "From which computer"), (id) => { if (id === sending.to) sending.to = sending.from; sending.from = id; sending.at = null; sending.anyway = false; }), T("到", "to"),
-        which(sending.to, T("到哪一台", "To which computer"), (id) => { if (id === sending.from) { sending.from = sending.to; sending.at = null; } sending.to = id; })),
+        which(sending.to, T("到哪一台", "To which computer"), (id) => { sending.anyway = false; if (id === sending.from) { sending.from = sending.to; sending.at = null; } sending.to = id; })),
       why ? el("div", { class: "amber" }, why) : w ? weighed(w, from, to, weigh) : [
         el("div", { class: "row" }, button(T("選檔案或資料夾…", "Choose a file or folder…"), () => look(""), "main"), dim(T("或貼上完整路徑：", "or paste its full path:")), el("div", { class: "grow" }, path), button(T("看看要傳什麼", "See what would be sent"), () => weigh(path.value.trim().replace(/^"|"$/g, "")))),
         sending.at && browser(sending.at, look, () => look(sending.at.up || ""), weigh)])];
@@ -1138,7 +1138,7 @@ function weighed(w, from, to, again) {
     w.left.length > 0 && el("div", { class: "found" }, el("div", { class: "dim" }, T("這些不會傳，因為讀不到，或檔名不是每台電腦都能用：", "These stay behind, because they cannot be read or not every computer can have such a name:")), names(w.left, 5)),
     p(T(`會放進 ${to.name} 的收件資料夾。不會蓋掉那邊的檔案，也不會打開或執行。`, `It goes into the folder for this on ${to.name}. Nothing there is replaced, and nothing is opened or run.`)),
     el("div", { class: "row acts" }, w.count > 0 && button(T(`傳到 ${to.name}`, `Send to ${to.name}`), async () => {
-      await ask("files_send", { from: from.id, to: to.id, path: w.path, anyway: sending.anyway, list: w.list });
+      await ask("files_send", { from: from.id, to: to.id, path: w.path, anyway: sending.anyway, seen: w.seen });
       Object.assign(sending, { weighed: null, at: null, anyway: false });
       return T("開始傳了。", "It is on its way.");
     }, "main"), back)];
