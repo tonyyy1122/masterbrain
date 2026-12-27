@@ -307,6 +307,13 @@ try {
   await asks(3);
   tool.kill();
 
+  // Its page is gone each time the laptop tries 0.4.3 again, so nobody signs there before
+  // it has given up. Where there is no page, release() waits that out instead.
+  if (process.env.CHROME) await until("the laptop to give up on 0.4.3", async () => {
+    const { trouble } = JSON.parse(readFileSync(join(laptop.home, "updates.json")));
+    return trouble.tries >= 3 && !laptop.app().trial && (await laptop.ask("state")).version === "0.4.1";
+  }, 240);
+
   // The power goes on the pc just as it changes over.
   await release("0.4.4");
   await until("the pc to change over", async () => pc.app().trial?.from, 120);
