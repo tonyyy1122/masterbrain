@@ -1223,7 +1223,10 @@ impl Files {
         let c: Carry = s.note.open()?;
         let (caller, other) = self.caller(&c, &s.note.by)?;
         // Both, so that neither can go on with it alone.
-        let (a, b) = tokio::join!(self.tell_stop(o, caller, &c), self.tell_stop(o, other, &c));
+        // First the one that connects, or it would take the other's no for a failure. But
+        // it may not be one that listens.
+        let a = timeout(Duration::from_secs(5), self.tell_stop(o, caller, &c)).await.unwrap_or_else(|_| Err(anyhow!("no answer")));
+        let b = self.tell_stop(o, other, &c).await;
         if a.is_err() && b.is_ok() {
             // Nobody is there to say how it ended.
             self.keep(|all| {
