@@ -47,10 +47,52 @@ async function ask(op, args = {}) {
 }
 const host = (op, args = {}) => ask("host", { request: { op, ...args } });
 
+let quiet = 0;
+/** At the bottom of the window, so that it is seen wherever the button was. */
 function say(text, bad) {
   const m = $("message");
-  m.textContent = text;
+  clearTimeout(quiet);
   m.className = bad ? "red" : "";
+  if (!text) return m.replaceChildren();
+  const close = el("button", { type: "button", "aria-label": T("關閉", "Close") }, "×");
+  close.addEventListener("click", () => say(""));
+  m.replaceChildren(el("span", { class: "grow" }, text), close);
+  // What went wrong stays until it is closed.
+  if (!bad) quiet = setTimeout(() => say(""), 20000);
+}
+
+// ---- Pages ----
+
+const PAGES = { work: ["工作", "Work"], computers: ["電腦", "Computers"], projects: ["專案", "Projects"], settings: ["設定", "Settings"] };
+let page = sessionStorage.getItem("page");
+if (!Object.hasOwn(PAGES, page)) page = "work";
+
+function go(to) {
+  sessionStorage.setItem("page", (page = to));
+  scrollTo({ top: 0 });
+  draw();
+}
+
+const unapproved = () => (S.approvals || []).filter((a) => !a.approved);
+
+function nav() {
+  const n = unapproved().length;
+  return Object.keys(PAGES).map((k) => {
+    const b = el("button", { type: "button" }, pick(PAGES, k), k === "work" && n > 0 && el("span", { class: "count", "aria-label": T(`${n} 個等你核准`, `${n} waiting for your approval`) }, n));
+    if (k === page) b.setAttribute("aria-current", "page");
+    b.addEventListener("click", () => go(k));
+    return b;
+  });
+}
+
+/** Each computer in a word, whatever page is open. */
+function state() {
+  const jobs = S.overview?.jobs || [];
+  return (S.overview?.machines || []).map((m) => {
+    const busy = jobs.some((j) => j.machine === m.id && (j.state === "running" || j.state === "kept"));
+    const [color, text] = !m.online ? ["dim", T("離線", "offline")] : busy ? ["blue", T("工作中", "working")] : ["green", T("閒著", "idle")];
+    return el("span", { class: "state " + color }, el("i", { class: m.online ? "on" : "" }), `${m.name} ${text}`);
+  });
 }
 
 /** A button that shows it is working and reports what went wrong. */
@@ -144,7 +186,7 @@ async function join(code) {
   const byPhone = !/MB2-/i.test(code) && code.replace(/[\s-]/g, "").length > 15;
   const remote = $("join-remote").checked;
   const r = await ask("join", { code, name: $("join-name").value, relay: $("join-relay").value, remote });
-  return T(`已加入 ${r.host}。`, `Joined ${r.host}.`) + (byPhone ? "" : remote ? T("它可以做什麼，在指揮電腦上選就好，或在下面選。", " Choose what it may do on the control computer, or below.") : T("接著在下面選這台電腦可以做什麼。", " Next, choose below what this computer may do."));
+  return T(`已加入 ${r.host}。`, `Joined ${r.host}.`) + (byPhone ? "" : remote ? T("它可以做什麼，在指揮電腦上選就好，或在這裡的「設定」選。", " Choose what it may do on the control computer, or here under Settings.") : T("接著到「設定」選這台電腦可以做什麼。", " Next, choose under Settings what this computer may do."));
 }
 
 /** Whether this computer lets a control computer choose what it does. */
@@ -303,7 +345,7 @@ function phone() {
       button(T("拍好了", "I have the picture"), () => { wizard = null; }, "main"));
   }
   const said = !open && past && {
-    used: T(`${past.name} 已經加入（${date(past.at)}），入口關掉了。不是你的電腦，就在下面移除它。`, `${past.name} has joined (${date(past.at)}), so this is closed. If that is not your computer, remove it below.`),
+    used: T(`${past.name} 已經加入（${date(past.at)}），入口關掉了。不是你的電腦，就到「電腦」移除它。`, `${past.name} has joined (${date(past.at)}), so this is closed. If that is not your computer, remove it under Computers.`),
     locked: T(`輸錯太多次，入口關掉了（${date(past.at)}）。`, `Closed after too many wrong digits (${date(past.at)}).`),
     expired: T("入口過期了。", "This has expired."),
     closed: T("入口關掉了。", "This is closed."),
@@ -412,14 +454,79 @@ function taskText(t) {
   return out;
 }
 
+/** Everything in a task that is set, by where it is. Nothing is picked out, so a field that is new later shows too. */
+function leaves(v, at = "", out = new Map()) {
+  const quote = (x) => (typeof x === "string" && !/^[^\s"']+$/.test(x) ? JSON.stringify(x) : String(x));
+  if (Array.isArray(v) && v.every((x) => x === null || typeof x !== "object")) {
+    if (v.length) out.set(at, v.map(quote));
+  } else if (v && typeof v === "object") {
+    for (const [k, x] of Object.entries(v)) leaves(x, at ? `${at}.${k}` : k, out);
+  } else if (v) out.set(at, [quote(v)]);
+  return out;
+}
+
+const FIELD = {
+  kind: ["種類", "Kind"], "needs.os": ["系統", "System"], "needs.memory_mb": ["記憶體（MB）", "Memory (MB)"], "needs.cpus": ["核心", "Cores"], "needs.disk_mb": ["硬碟（MB）", "Disk (MB)"],
+  "needs.tools": ["工具", "Tools"], "needs.machine": ["只在這台", "Only on"], outputs: ["帶回", "Brings back"], timeout_minutes: ["最多幾分鐘", "At most, minutes"],
+};
+const PART = { name: ["名稱", "name"], run: ["命令", "command"], dir: ["資料夾", "folder"] };
+function fieldName(at) {
+  const [, n, rest] = /^steps\.(\d+)\.(.+)$/.exec(at) || [];
+  if (!rest) return pick(FIELD, at);
+  return T(`第 ${+n + 1} 步的`, `Step ${+n + 1}, `) + (rest.startsWith("env.") ? T("環境變數 ", "variable ") + rest.slice(4) : pick(PART, rest));
+}
+
+/** The words of both, with those only in one of them marked. */
+function wordChanges(a, b) {
+  // same[i][j]: how many words the rest of a from i and the rest of b from j have in common, in order.
+  const same = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) same[i][j] = a[i] === b[j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < a.length || j < b.length; ) {
+    if (i < a.length && j < b.length && a[i] === b[j]) out.push(a[i++], " "), j++;
+    else if (j >= b.length || (i < a.length && same[i + 1][j] >= same[i][j + 1])) out.push(el("del", {}, a[i++]), " ");
+    else out.push(el("ins", {}, b[j++]), " ");
+  }
+  return out;
+}
+
+/** What is different from the task of this name that was approved last. */
+function changes(old, now) {
+  const [a, b] = [leaves(old), leaves(now)];
+  const text = (m, k) => JSON.stringify(m.get(k));
+  return [...new Set([...a.keys(), ...b.keys()])].filter((k) => text(a, k) !== text(b, k)).flatMap((k) => [
+    el("div", { class: "dim small" }, fieldName(k)),
+    el("div", { class: "code" }, a.has(k) && b.has(k) ? wordChanges(a.get(k), b.get(k)) : a.has(k) ? el("del", {}, a.get(k).join(" ")) : [T("新增 ", "new "), el("ins", {}, b.get(k).join(" "))]),
+  ]);
+}
+
+/** Who has sent work that waits for this. */
+function sentBy(key) {
+  const jobs = new Set((S.overview?.jobs || []).filter((j) => j.approval === key).map((j) => j.work));
+  return (S.overview?.works || []).filter((w) => jobs.has(w.id)).map((w) => [w.submitter_name, w.created]);
+}
+
+/** The whole task the first time, and later what has changed, with the whole a click away. */
+function toApprove(a) {
+  const before = (S.approvals || []).filter((o) => o.approved && o.task && o.project === a.project && o.name === a.name).sort((x, y) => y.approved - x.approved)[0];
+  const diff = before ? changes(before.task, a.task) : [];
+  if (!diff.length) return taskText(a.task);
+  return [
+    dim(T(`和 ${new Date(before.approved * 1000).toLocaleString()} 核准的那一版比，改了這些：`, `Changed since the version approved on ${new Date(before.approved * 1000).toLocaleString()}:`)),
+    el("div", { class: "diff" }, diff),
+    el("details", {}, el("summary", {}, T("看完整內容", "Show all of it")), taskText(a.task)),
+  ];
+}
+
 function approvals() {
-  const waiting = (S.approvals || []).filter((a) => !a.approved);
+  const waiting = unapproved();
   if (!waiting.length) return null;
   return [
     el("h2", {}, T("等你核准", "Waiting for your approval")),
     ...waiting.map((a) => el("div", { class: "card ask" },
       el("h3", {}, `${a.project} / ${a.name} (${pick(KIND, a.task.kind)})`),
-      ...taskText(a.task),
+      sentBy(a.key).slice(0, 3).map(([who, at]) => dim(T(`${who} 在 ${new Date(at * 1000).toLocaleString()} 送出`, `Sent by ${who}, ${new Date(at * 1000).toLocaleString()}`))),
+      ...toApprove(a),
       dim(T("核准後，以後跑同樣的任務不會再問；內容一改就要重新核准。命令會執行專案裡的程式，所以只核准你自己的專案。", "Once approved, the same task is not asked about again; any change asks again. These commands run code from the project, so approve only projects of your own.")),
       el("div", { class: "row" },
         button(T("核准", "Approve"), () => ask("approve", { key: a.key }), "main"),
@@ -443,6 +550,8 @@ function approved() {
 }
 
 const openTasks = new Set();
+/** Which finished tasks are listed. */
+const filter = { project: "", failed: false, most: 10 };
 const logs = {};
 
 function jobView(j, now) {
@@ -495,10 +604,12 @@ function tasks() {
   if (!o) return null;
   const now = Date.now() / 1000;
   const jobs = Object.fromEntries(o.jobs.map((j) => [j.id, j]));
-  const cards = o.works.slice(0, 50).map((w) => {
-    const list = w.jobs.map((i) => jobs[i]).filter(Boolean);
+  const jobsOf = (w) => w.jobs.map((i) => jobs[i]).filter(Boolean);
+  const isGoing = (w) => jobsOf(w).some((j) => !["succeeded", "failed", "interrupted", "cancelled"].includes(j.state));
+  const card = (w) => {
+    const list = jobsOf(w);
     const [a, b, color] = STAGE[w.stage] || [w.stage, w.stage, "dim"];
-    const going = list.some((j) => !["succeeded", "failed", "interrupted", "cancelled"].includes(j.state));
+    const going = isGoing(w);
     const open = openTasks.has(w.id) || going || w.stage === "failed" || w.stage === "interrupted";
     const mine = w.submitter === S.me;
     const acts = [];
@@ -537,10 +648,25 @@ function tasks() {
     ] : [];
     const more = !going && !["failed", "interrupted"].includes(w.stage) && button(open ? T("收起", "Less") : T("詳細資料", "Details"), () => { open ? openTasks.delete(w.id) : openTasks.add(w.id); });
     return el("div", { class: "card" }, head, ...body.filter(Boolean), (acts.length || more) && el("div", { class: "row acts" }, ...acts, more));
-  });
+  };
+  const going = o.works.filter(isGoing), rest = o.works.filter((w) => !isGoing(w));
+  const names = [...new Set(rest.map((w) => w.project))].sort();
+  if (!names.includes(filter.project)) filter.project = "";
+  const found = rest.filter((w) => (!filter.project || w.project === filter.project) && (!filter.failed || w.stage === "failed" || w.stage === "interrupted"));
+  // Blurred first, as a part is not redrawn while a list in it is in use.
+  const project = el("select", { class: "short", "aria-label": T("專案", "Project") }, el("option", { value: "" }, T("全部專案", "All projects")), names.map((n) => el("option", { value: n, selected: n === filter.project }, n)));
+  project.addEventListener("change", () => { filter.project = project.value; project.blur(); draw(); });
+  const failed = el("input", { type: "checkbox", checked: filter.failed });
+  failed.addEventListener("change", () => { filter.failed = failed.checked; draw(); });
   return [
     el("div", { class: "row" }, el("h2", {}, T("任務", "Tasks")), el("span", { class: "grow" }), o.owner && !o.stopped && careful(T("全部停止", "Stop everything"), T("取消所有工作？", "Cancel all work?"), () => host("stop_all"))),
-    ...(cards.length ? cards : [dim(T("還沒有任務。加入專案後，在 Claude 裡說「用 masterbrain 編譯」，或在下面的專案按「編譯和測試」。", "No tasks yet. Add a project, then tell Claude “build this with masterbrain”, or press “Build and test” under Projects below."))]),
+    going.length > 0 && el("h3", {}, T("進行中", "Going on")),
+    going.map(card),
+    rest.length > 0 && el("div", { class: "row pickers" }, el("h3", {}, T("最近", "Recent")), el("span", { class: "grow" }), names.length > 1 && project, el("label", { class: "check" }, failed, T("只看失敗", "Failed only"))),
+    found.slice(0, filter.most).map(card),
+    rest.length > 0 && !found.length && dim(T("沒有符合的任務。", "No tasks like that.")),
+    found.length > filter.most && button(T(`再顯示一些（還有 ${found.length - filter.most} 個）`, `Show more (${found.length - filter.most} left)`), () => { filter.most += 20; }),
+    ...(o.works.length ? [] : [dim(T("還沒有任務。加入專案後，在 Claude 裡說「用 masterbrain 編譯」，或到「專案」按「編譯和測試」。", "No tasks yet. Add a project, then tell Claude “build this with masterbrain”, or press “Build and test” under Projects."))]),
   ];
 }
 
@@ -633,7 +759,7 @@ function setMachine(m) {
     const hub = S.overview.machines.find((x) => x.id === S.host_id);
     if (newer("0.5.0", hub?.resources.version)) return dim(T("主機更新到 0.5 版之後，才能從這裡設定。", "This works once the host is on version 0.5."));
     if (newer("0.5.0", r.version)) return dim(T("它更新到 0.5 版之後，才能從這裡設定。", "It can be set up from here once it is on version 0.5."));
-    if (!r.remote?.on) return dim(T(`${m.name} 還沒允許。到它自己的 masterbrain 頁面，在「其他」勾選「可以從指揮電腦設定這台」。只要勾一次。`, `${m.name} has not allowed this yet. On its own masterbrain page, under Other, tick “A control computer may set this one up”. Once is enough.`));
+    if (!r.remote?.on) return dim(T(`${m.name} 還沒允許。到它自己的 masterbrain 頁面，在「設定」的「其他」勾選「可以從指揮電腦設定這台」。只要勾一次。`, `${m.name} has not allowed this yet. On its own masterbrain page, in Settings under Other, tick “A control computer may set this one up”. Once is enough.`));
     const going = s && !s.over ? s.set : {};
     const g = { ...r.grants, ...going }, on = going.work_disk ?? r.disks?.find((d) => d.work)?.path;
     const send = async (set) => {
@@ -749,6 +875,7 @@ function disks() {
 
 /** Giving orders from Claude, and what to say to it. */
 function ai() {
+  if (S.role === "new" || !S.check) return null;
   const project = Object.keys(S.projects)[0];
   const say2 = [
     T("用 masterbrain 看我每台電腦現在忙不忙", "Use masterbrain to see how busy my computers are"),
@@ -765,7 +892,7 @@ function ai() {
         button(S.claude?.connected ? T("再接一次", "Connect it again") : T("接上 Claude Code", "Connect Claude Code"), () => ask("connect_claude_code").then(() => T("已接上。重新打開 Claude Code 就能用。", "Connected. Open Claude Code again to use it."))))),
     p(T("接好後，這樣跟它說：", "Then tell it, for example:")),
     say2.map(command),
-    !project && dim(T("要編譯或測試，先在下面加入專案。", "To build or test, add a project below first.")),
+    !project && dim(T("要編譯或測試，先在上面加入專案。", "To build or test, add a project above first.")),
     dim(T("第一次跑某個任務時，指揮電腦的頁面會先給你看完整的命令，等你核准才開始。", "The first time a task runs, the page of a control computer shows you the whole commands and waits for your approval.")));
 }
 
@@ -808,7 +935,6 @@ function here() {
       (S.vm_files || []).filter(([, f]) => !marked.has(f)).map(vmForm),
       !(S.vm_files || []).length && dim(T("沒有找到虛擬機。", "No virtual machines were found."))),
     disks(),
-    ai(),
     el("div", { class: "card" },
       el("h3", {}, T("其他", "Other")),
       (() => {
@@ -1064,6 +1190,11 @@ function updateSetting() {
 function draw() {
   zh = S.chinese;
   document.documentElement.lang = zh ? "zh-Hant" : "en";
+  const n = publishing ? 0 : unapproved().length;
+  document.title = (n ? `(${n}) ` : "") + "masterbrain";
+  const paged = S.role !== "new" && !publishing;
+  $("nav").hidden = $("state").hidden = !paged;
+  for (const k of Object.keys(PAGES)) $("page-" + k).hidden = !paged || k !== page;
   $("who").textContent = S.role === "new" ? "" : `${S.name} (${S.is_host ? T("主機", "host") : S.overview?.host_name ? T("主機是 ", "host: ") + S.overview.host_name : T("連線中", "connecting")})`;
   part("top", 1, () => button(zh ? "English" : "中文", () => ask("settings", { lang: zh ? "en" : "zh" })));
   const tick = Math.floor(Date.now() / 5000), o = S.overview;
@@ -1075,6 +1206,8 @@ function draw() {
   }
   part("updates", [S.updates?.offer, S.updates?.wanted, S.updates?.mine, S.role, !!S.devices, later(), o?.machines.map((m) => [m.id, m.online, m.resources.version, m.resources.update])], updates);
   if (publishing) return;
+  part("nav", [page, n], nav);
+  part("state", [o?.machines.map((m) => [m.id, m.name, m.online]), o?.jobs.filter((j) => j.state === "running" || j.state === "kept").map((j) => j.machine)], state);
   part("setup", [S.role, S.name, !!S.joining], setup);
   if (!$("near")) delete shown.near;
   else {
@@ -1083,17 +1216,23 @@ function draw() {
   }
   part("joining", S.joining, joining);
   part("last", [S.devices?.find((d) => d.id === S.host_id)?.owner, S.is_host], last);
+  // On every page while it is in use, while this is the only computer, and for a day
+  // after someone came in or tried to.
+  const past = S.phone?.past, news = ["used", "locked"].includes(past?.why) && Date.now() / 1000 - past.at < 86400;
+  const first = !!(wizard || S.phone?.open || S.devices?.length === 1 || news);
+  if (first !== ($("phone").parentElement.tagName === "MAIN")) first ? $("last").after($("phone")) : $("page-computers").prepend($("phone"));
   part("phone", [S.phone, wizard, S.reachable, S.autostart, S.devices?.map((d) => [d.id, d.owner])], phone);
   part("adding", [S.adding, S.left, S.devices?.length, S.pending?.length, S.relay, S.adding && Math.floor(tick / 6)], adding);
   part("pending", S.pending, pending);
-  part("approvals", S.approvals, approvals);
+  part("approvals", [S.approvals, unapproved().map((a) => sentBy(a.key))], approvals);
   part("approved", (S.approvals || []).filter((a) => a.approved), approved);
   const going = o?.jobs.some((j) => j.state === "running" || j.state === "kept");
-  part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
+  part("tasks", [o?.works, o?.jobs, o?.owner, o?.stopped, S.tasks_here, [...openTasks], filter, Object.keys(logs), going ? tick : Math.floor(tick / 12)], tasks);
   part("machines", [o?.machines.map((m) => [m.name, m.online, m.available_mb >> 7, m.resources.free_mb >> 7, Math.round(m.resources.cpu_busy * 20), m.resources.grants, m.resources.vms, m.resources.disks?.map((d) => [d.path, d.work, d.free_mb >> 9]), m.jobs_mb, m.resources.remote?.on, m.resources.version, m.resources.tools, m.resources.kits, m.resources.install, !!m.resources.vmware, !!m.resources.hyperv]), S.setting, S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, Math.floor(tick / 12)], machines);
   const c = S.check;
   part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.free_mb >> 9, c.total_mb], S.grants, S.remote, S.test_vms, S.vm_files, S.autostart, S.relay, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0], S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], here);
   part("projects", [S.role, S.projects], projects);
+  part("ai", [S.role, !!S.check, Object.keys(S.projects || {})[0], S.claude?.connected], ai);
   part("devices", [S.devices, S.host_id, !!S.adding || !!S.left], devices);
   // On its own, so that it does not redraw a question that is being answered.
   part("behind", [S.behind, S.unaware, !!S.devices], behind);

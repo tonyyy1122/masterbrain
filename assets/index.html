@@ -8,14 +8,17 @@
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<header>
-  <h1>masterbrain</h1>
-  <span id="who"></span>
-  <span class="grow"></span>
-  <span id="top"></span>
-</header>
+<div class="head">
+  <header>
+    <h1>masterbrain</h1>
+    <span id="who" class="dim small"></span>
+    <span class="grow"></span>
+    <span id="state"></span>
+    <span id="top"></span>
+  </header>
+  <nav id="nav"></nav>
+</div>
 <main>
-  <div id="message" role="status" aria-live="polite"></div>
   <section id="notice"></section>
   <section id="tosign"></section>
   <section id="updates"></section>
@@ -24,17 +27,27 @@
   <section id="pending"></section>
   <section id="adding"></section>
   <section id="last"></section>
-  <section id="phone"></section>
-  <section id="approvals"></section>
-  <section id="tasks"></section>
-  <section id="machines"></section>
-  <section id="here"></section>
-  <section id="projects"></section>
-  <section id="devices"></section>
-  <section id="behind"></section>
-  <section id="approved"></section>
   <section id="publisher"></section>
+  <div id="page-work" hidden>
+    <section id="approvals"></section>
+    <section id="tasks"></section>
+  </div>
+  <div id="page-computers" hidden>
+    <section id="phone"></section>
+    <section id="machines"></section>
+    <section id="devices"></section>
+    <section id="behind"></section>
+  </div>
+  <div id="page-projects" hidden>
+    <section id="projects"></section>
+    <section id="ai"></section>
+  </div>
+  <div id="page-settings" hidden>
+    <section id="here"></section>
+    <section id="approved"></section>
+  </div>
 </main>
+<div id="message" role="status" aria-live="polite"></div>
 <script src="/app.js"></script>
 </body>
 </html>

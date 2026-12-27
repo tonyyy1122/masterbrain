@@ -52,12 +52,14 @@ await play(async () => {
 
   // The laptop says what the host may do, on its own page.
   const set = (what) => laptop.page.js(`const d = document.querySelector("#machines details"); d.open = true; ${what}`);
+  await laptop.page.press("電腦");
   await laptop.page.sees("設定 HOME-PC");
   await set("[...d.querySelectorAll('label')].find((l) => l.textContent.startsWith('編譯')).querySelector('input').click()");
   await until("the host to go by it", async () => (await host.ask("state")).grants.build);
   await until("the laptop to hear of it", async () => { const s = await laptop.ask("state"); return !Object.keys(s.setting).length && s.overview.machines.some((m) => m.resources.grants.build); });
   await sleep(2500);
   await laptop.page.picture("3b-set-up", "#machines");
+  await host.page.press("設定");
   await host.page.sees("上次是 LAPTOP");
   await host.page.picture("3c-who-set-it", "#here");
   // Approving is taken from it, and it still does work.
@@ -85,6 +87,7 @@ await play(async () => {
   }
 
   const disks = await until("the disks", async () => { const { disks } = await laptop.ask("state"); return disks?.length && disks; });
+  await laptop.page.press("設定");
   await until("the disks on the page", () => laptop.page.js("return !!document.querySelector('#here .disk')"));
   if (!disks.some((d) => d.work) || disks.some((d) => !(d.total_mb > 0))) throw new Error("disks: " + JSON.stringify(disks));
   console.log("Disks:", disks.map((d) => `${d.path} (${d.label}) ${d.free_mb} of ${d.total_mb} MB${d.work ? ", work" : ""}${d.no ? ", " + d.no : ""}`).join("; "));
@@ -106,12 +109,15 @@ await play(async () => {
   mkdirSync(join(code, "my-erp"), { recursive: true });
   mkdirSync(join(code, "photos"));
   writeFileSync(join(code, "my-erp", "MyErp.sln"), "");
+  await laptop.page.press("專案");
   await laptop.page.press("選資料夾…");
   await laptop.page.sees("選一個地方開始");
   await laptop.page.picture("6-folders", "#projects");
   const { folders } = await laptop.ask("folders", { path: code });
   if (folders.map((f) => `${f.name} ${f.project}`).join() !== "my-erp true,photos false") throw new Error("folders: " + JSON.stringify(folders));
+  await host.page.press("電腦");
   await host.page.picture("7-machines", "#machines");
+  await laptop.page.press("電腦");
   await laptop.page.picture("8-devices", "#devices");
   console.log("The whole way worked.");
 });

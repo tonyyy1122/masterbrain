@@ -1,5 +1,6 @@
 //! masterbrain: hand builds and VMware tests to your other computers.
 
+mod adjust;
 mod blobs;
 mod claude;
 mod config;

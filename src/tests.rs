@@ -1003,6 +1003,158 @@ async fn a_machine_that_only_works_sees_only_its_own_jobs() {
     }
 }
 
+/// Sends a project the way an AI does, with a person at the client who gives this
+/// answer to every question. Returns what the AI is told and what the person was shown.
+async fn sent_by_ai(n: &Node, dir: &std::path::Path, answer: Value) -> (String, Vec<String>) {
+    let home = n.d.home.clone();
+    let path = dir.to_str().unwrap().to_string();
+    home.update(|c| {
+        c.projects.insert("demo".into(), path.clone());
+        Ok(())
+    })
+    .unwrap();
+    let (told, shown) = asked_by_ai(n, "run", json!({ "target": "demo" }), answer).await;
+    (told.unwrap(), shown)
+}
+
+/// The same for any tool.
+async fn asked_by_ai(n: &Node, tool: &str, args: Value, answer: Value) -> (Result<String>, Vec<String>) {
+    let (out, mut said) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let client = Arc::new(crate::mcp::Client::new(out));
+    client.hear(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"elicitation":{}}}}"#);
+    let shown = Arc::new(std::sync::Mutex::new(vec![]));
+    let person = tokio::spawn({
+        let (client, shown) = (client.clone(), shown.clone());
+        async move {
+            while let Some(line) = said.recv().await {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(v["method"], "elicitation/create");
+                shown.lock().unwrap().push(v["params"]["message"].as_str().unwrap().to_string());
+                assert!(client.hear(&json!({ "jsonrpc": "2.0", "id": v["id"], "result": answer }).to_string()));
+            }
+        }
+    });
+    let told = crate::mcp::tool(&n.d.home, &client, tool, &args).await;
+    person.abort();
+    let shown = shown.lock().unwrap().clone();
+    (told, shown)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_changes_settings_only_after_a_clear_yes() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    for n in [&host, &pc] {
+        let (_, server) = crate::daemon::serve(n.d.clone(), std::future::pending()).await.unwrap();
+        tokio::spawn(server);
+    }
+    let toml = build("echo one");
+    let dir = host.project(&toml);
+    let file = dir.join("masterbrain.toml");
+    let path = dir.to_str().unwrap();
+    let new = toml.replace("echo one", "echo two");
+    // All that could have changed.
+    let now = async || {
+        let config = serde_json::to_value(host.d.home.load().unwrap()).unwrap();
+        (json!([config["grants"], config["projects"], config["updates"]]), std::fs::read_to_string(&file).unwrap(), host.view().await.stopped)
+    };
+    let changes = [
+        ("set_machine", json!({ "machine": "host", "test": true, "memory_percent": 61 }), "61%"),
+        ("add_project", json!({ "path": path, "settings": new }), "| steps = [{ name = 'compile', run = ['sh', '-c', '''echo two''']"),
+        ("set_this_computer", json!({ "take_updates": false }), "masterbrain"),
+        ("stop_everything", json!({ "stop": true }), "masterbrain"),
+    ];
+    let before = now().await;
+    for (tool, args, part) in &changes {
+        for no in [
+            json!({ "action": "decline" }),
+            json!({ "action": "cancel" }),
+            json!({ "action": "accept" }),
+            json!({ "action": "accept", "content": { "decision": "something else" } }),
+            json!({ "action": "decline", "content": { "decision": crate::mcp::yes() } }),
+        ] {
+            let (told, shown) = asked_by_ai(&host, tool, args.clone(), no.clone()).await;
+            assert!(told.unwrap_err().to_string().contains("did not agree"), "{tool} {no}");
+            assert!(shown.len() == 1 && shown[0].contains(part), "{tool}: {shown:?}");
+            assert_eq!(now().await, before, "{tool} {no}");
+        }
+        // A client that has no window for it.
+        let silent = crate::mcp::Client::new(tokio::sync::mpsc::unbounded_channel().0);
+        assert!(crate::mcp::tool(&host.d.home, &silent, tool, args).await.unwrap_err().to_string().contains("cannot be asked"), "{tool}");
+        assert_eq!(now().await, before, "{tool}");
+    }
+
+    let yes = json!({ "action": "accept", "content": { "decision": crate::mcp::yes() } });
+    // What is too long to be seen at once is for the page.
+    let long = json!({ "path": path, "settings": build(&"echo a long one; ".repeat(300)) });
+    let (told, shown) = asked_by_ai(&host, "add_project", long, yes.clone()).await;
+    assert!(told.unwrap_err().to_string().contains("too long") && shown.is_empty());
+    // Another computer has to allow it itself, and one that only works cannot stop the others.
+    for (n, tool, args) in [(&host, "set_machine", json!({ "machine": "pc", "build": true })), (&pc, "stop_everything", json!({ "stop": true }))] {
+        let (told, shown) = asked_by_ai(n, tool, args, yes.clone()).await;
+        assert!(told.is_err() && shown.is_empty(), "{tool}: {told:?}");
+    }
+    assert_eq!(now().await, before);
+
+    for (tool, args, _) in &changes {
+        let (told, shown) = asked_by_ai(&host, tool, args.clone(), yes.clone()).await;
+        assert!(told.unwrap().contains("agreed") && shown.len() == 1, "{tool}");
+    }
+    let c = host.d.home.load().unwrap();
+    assert!(c.grants.test && !c.grants.build && c.grants.memory_percent == 61 && !c.updates, "{:?}", c.grants);
+    assert_eq!((c.projects["demo"].as_str(), std::fs::read_to_string(&file).unwrap()), (path, new));
+    assert!(host.view().await.stopped);
+    for (tool, args) in [("remove_project", json!({ "project": "demo" })), ("stop_everything", json!({ "stop": false }))] {
+        asked_by_ai(&host, tool, args, yes.clone()).await.0.unwrap();
+    }
+    assert!(host.d.home.load().unwrap().projects.is_empty() && file.is_file() && !host.view().await.stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_clear_yes_in_the_clients_window_approves() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    host.ask(Ask::Device { id: host.id_of("pc").await, owner: false, submit: true, work: true }).await.unwrap();
+    for n in [&host, &pc] {
+        let (_, server) = crate::daemon::serve(n.d.clone(), std::future::pending()).await.unwrap();
+        tokio::spawn(server);
+    }
+    let approved = async || host.ask(Ask::Approvals).await.unwrap()["approvals"].as_array().unwrap().iter().filter(|a| a["approved"] != 0).count();
+    let yes = json!({ "action": "accept", "content": { "decision": crate::mcp::yes() } });
+
+    let dir = host.project(&build("echo one"));
+    for no in [
+        json!({ "action": "decline" }),
+        json!({ "action": "cancel" }),
+        json!({ "action": "accept" }),
+        json!({ "action": "accept", "content": { "decision": "something else" } }),
+        json!({ "action": "decline", "content": { "decision": crate::mcp::yes() } }),
+    ] {
+        let (told, shown) = sent_by_ai(&host, &dir, no.clone()).await;
+        assert!(told.contains("did not approve") && shown.len() == 1, "{no}: {told}");
+        assert_eq!(approved().await, 0, "{no}");
+    }
+
+    // A computer that may only send is not even asked.
+    let (told, shown) = sent_by_ai(&pc, &pc.project(&build("echo one")), yes.clone()).await;
+    assert!(told.contains("WAITING FOR THE USER") && shown.is_empty(), "{told}");
+    assert_eq!(approved().await, 0);
+
+    // What is too long to be seen at once is for the page.
+    let long = host.project(&build(&"echo a long one; ".repeat(300)));
+    let (told, shown) = sent_by_ai(&host, &long, yes.clone()).await;
+    assert!(told.contains("WAITING FOR THE USER") && shown.is_empty(), "{told}");
+    assert_eq!(approved().await, 0);
+
+    let dir = host.project(&build("echo one"));
+    let (told, shown) = sent_by_ai(&host, &dir, yes.clone()).await;
+    assert!(told.contains("just approved") && shown[0].contains("echo one"), "{told}\n{shown:?}");
+    assert_eq!(approved().await, 1);
+    // The same task is not asked about again.
+    let (told, shown) = sent_by_ai(&host, &dir, yes).await;
+    assert!(shown.is_empty() && !told.contains("approve"), "{told}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_cannot_touch_jobs_that_are_not_its_own() {
     let host = Node::host(&lan()).await;

@@ -2,6 +2,10 @@
 # download from the run's page. Nothing is released from here.
 #
 # Actions are named by commit, because a version name can be moved to other code.
+#
+# The libraries that were built are kept from one run to the next. What a pull
+# request keeps is for that pull request only, and release.yml keeps and uses
+# nothing, so whatever gets in there cannot reach a program that people get.
 name: build
 on:
   push:
@@ -14,6 +18,9 @@ concurrency:
   cancel-in-progress: true
 env:
   MASTERBRAIN_LANG: en
+  # Smaller and quicker to build. A crash still says on which line it was.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   build:
     strategy:
@@ -21,8 +28,6 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: masterbrain-windows }
-          # Intel, because the Apple chip runners are often all taken. The app holds both.
-          - { os: macos-15-intel, target: x86_64-apple-darwin, name: masterbrain-mac }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: masterbrain-linux }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -33,7 +38,15 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 8.0.x
-      - run: rustup update stable --no-self-update && rustup default stable
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable && echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: build-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked
       # The relays belong to someone else and may be down, so this only informs.
       - name: Pair once over the public relays
@@ -68,25 +81,13 @@ jobs:
           cargo test --locked drives_a_real_vm -- --ignored --nocapture
           exit ($bad -bor $LASTEXITCODE)
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Add the Apple chip half (Mac)
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-darwin
-          cargo build --release --locked --target aarch64-apple-darwin
-          packaging/mac-app.sh target/aarch64-apple-darwin/release/masterbrain target/x86_64-apple-darwin/release/masterbrain
-      - name: Collect (Windows, Linux)
-        if: runner.os != 'macOS'
+      - name: Collect
         shell: bash
         run: mkdir -p dist && cp target/${{ matrix.target }}/release/masterbrain${{ runner.os == 'Windows' && '.exe' || '' }} dist/
       - name: Start and stop the finished program
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            ditto -x -k dist/*.zip try
-            program=$(find try -type f -path '*/Contents/MacOS/*')
-          else
-            program=$(ls dist/masterbrain*)
-          fi
+          program=$(ls dist/masterbrain*)
           "$program" --version
           "$program" start
           # A machine that is not set up yet says so.
@@ -102,7 +103,6 @@ jobs:
           case "$RUNNER_OS" in
             Windows) export CHROME="C:/Program Files/Google/Chrome/Application/chrome.exe"; program=dist/masterbrain.exe ;;
             Linux) export CHROME=google-chrome; program=dist/masterbrain ;;
-            macOS) program=$(find try -type f -path '*/Contents/MacOS/*') ;;
           esac
           node .github/phone/pair.mjs "$PWD/$program" pair-pictures near
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -136,11 +136,111 @@ jobs:
           path: dist/*
           retention-days: 14
 
+  # The same for Macs, in parts that run side by side, as one after the other took
+  # half an hour. Intel, because the Apple chip runners are often all taken.
+  mac-tests:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 8.0.x
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable && echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: mac-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked
+      # The relays belong to someone else and may be down, so this only informs.
+      - name: Pair once over the public relays
+        continue-on-error: true
+        timeout-minutes: 5
+        run: cargo test --locked over_the_public_relays -- --ignored
+      # From their makers' pages, so it can fail without anything being wrong here.
+      - name: Get missing tools
+        continue-on-error: true
+        timeout-minutes: 10
+        run: cargo test --locked gets_real_tools -- --ignored --nocapture
+  mac-half:
+    strategy:
+      matrix:
+        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable && echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - run: rustup target add ${{ matrix.target }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: mac-half-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: half-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/masterbrain
+          retention-days: 1
+
+  # One app that holds both.
+  mac-app:
+    needs: mac-half
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: half-*
+          path: halves
+      - run: |
+          mkdir -p target && chmod +x halves/*/masterbrain
+          packaging/mac-app.sh halves/half-aarch64-apple-darwin/masterbrain halves/half-x86_64-apple-darwin/masterbrain
+      - name: Start and stop the finished program
+        run: |
+          ditto -x -k dist/*.zip try
+          program=$(find try -type f -path '*/Contents/MacOS/*')
+          "$program" --version
+          "$program" start
+          # A machine that is not set up yet says so.
+          "$program" machines 2>&1 | tee said.txt || true
+          grep -q "not set up yet" said.txt
+          "$program" stop
+      - name: Pair in Chrome on one network
+        timeout-minutes: 5
+        run: node .github/phone/pair.mjs "$PWD/$(find try -type f -path '*/Contents/MacOS/*')" pair-pictures near
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: pair-pictures-macOS
+          path: pair-pictures/*
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: masterbrain-mac
+          path: dist/*
+          retention-days: 14
+
   # Opens the finished app on an Apple chip, the way a person would. These
   # machines are often all taken, so a red mark here does not fail the run.
   apple-chip:
-    needs: build
-    if: ${{ !cancelled() }}
+    needs: mac-app
     runs-on: macos-15
     continue-on-error: true
     timeout-minutes: 40
@@ -194,8 +294,7 @@ jobs:
   # and adds a laptop. Reads the QR code and the picture with Apple's own library.
   # Goes over relays that belong to someone else, so it only informs.
   phone:
-    needs: build
-    if: ${{ !cancelled() }}
+    needs: mac-app
     runs-on: macos-15-intel
     continue-on-error: true
     timeout-minutes: 15
@@ -234,7 +333,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: rustup update stable --no-self-update && rustup default stable
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable && echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: drill-${{ matrix.os }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
       - shell: bash
         run: .github/drill/build.sh programs
       - shell: bash
