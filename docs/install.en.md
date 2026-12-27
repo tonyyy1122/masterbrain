@@ -109,6 +109,14 @@ Connect it where you talk to Claude, usually the control computer.
 
 You can change settings by asking too, such as “let pc run tests and use at most 70% of its memory”, “add this folder to masterbrain” or “stop all work for now”. Claude Code opens a window that lists the change, and nothing changes until you choose **Accept**. Pairing computers, who may approve, VMs, the relay, updates and merging stay on the page. If your program cannot open such a window, make the change on the page as well.
 
+## 7. Send files
+
+1. On the computer that is to take files, open its own **Files** page and press **Take them, into Downloads**, or choose another folder.
+2. On a control computer's **Files** page, choose from which computer to which, then the file or folder. Look at the list and press **Send to …**.
+3. To fetch files from another computer, first press **Open a folder…** on that computer's **Files** page.
+
+If the connection breaks, it goes on by itself. One that stopped or did not finish can go on for 2 days with **Go on**, without starting over. You can also tell Claude “send this folder to pc”: a window lists what would go, and nothing is sent until you choose **Accept**. The host and both computers need a version that has the **Files** page.
+
 ## Relays
 
 When two networks cannot connect directly, encrypted traffic goes through a relay. iroh's free public relays are used unless you change it; they are meant for trying things out.

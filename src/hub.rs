@@ -2,6 +2,7 @@
 
 use crate::blobs::{Store, tree_hash};
 use crate::config::{Home, read_json, write_json};
+use crate::files::Files;
 use crate::ledger::{self, Load};
 use crate::net::{self, Rx, Tx, read_msg, read_small, write_msg};
 use crate::phone::{Entry, Greeting, TRIES};
@@ -269,7 +270,7 @@ impl Hub {
     // ---- Network side ----
 
     /// Accepts machines until the endpoint closes.
-    pub async fn listen(self: Arc<Self>, ep: Endpoint) {
+    pub async fn listen(self: Arc<Self>, ep: Endpoint, files: Arc<Files>) {
         let _ = self.ep.set(ep.clone());
         let slots = Arc::new(tokio::sync::Semaphore::new(64));
         // Machines that are joining wait for a person. They must not keep out those that belong here.
@@ -279,12 +280,12 @@ impl Hub {
                 incoming.refuse();
                 continue;
             };
-            let (hub, guests) = (self.clone(), guests.clone());
-            tokio::spawn(async move { hub.greet(incoming, slot, guests).await });
+            let (hub, guests, files) = (self.clone(), guests.clone(), files.clone());
+            tokio::spawn(async move { hub.greet(incoming, slot, guests, files).await });
         }
     }
 
-    async fn greet(self: Arc<Self>, incoming: Incoming, slot: tokio::sync::OwnedSemaphorePermit, guests: Arc<tokio::sync::Semaphore>) {
+    async fn greet(self: Arc<Self>, incoming: Incoming, slot: tokio::sync::OwnedSemaphorePermit, guests: Arc<tokio::sync::Semaphore>, files: Arc<Files>) {
         let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await else { return };
         let id = conn.remote_id().to_string();
         let mut slot = Some(slot);
@@ -320,6 +321,10 @@ impl Hub {
             return;
         }
         drop(slot);
+        if conn.alpn() == ALPN_FILES {
+            files.serve(conn).await;
+            return;
+        }
         {
             let mut inner = self.lock();
             let list = inner.conns.entry(id.clone()).or_default();

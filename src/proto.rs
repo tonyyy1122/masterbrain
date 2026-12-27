@@ -14,6 +14,9 @@ pub const ALPN_PHONE: &[u8] = b"masterbrain-phone/1";
 /// Fetching a pairing code by a short number. See `near`.
 pub const ALPN_OFFER: &[u8] = b"masterbrain-offer/1";
 
+/// Files from one machine straight to another. See `files`.
+pub const ALPN_FILES: &[u8] = b"masterbrain-files/1";
+
 #[cfg(not(feature = "drill"))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "drill")]
@@ -506,6 +509,20 @@ pub struct Resources {
     pub kits: Vec<KitView>,
     #[serde(default)]
     pub install: InstallView,
+    #[serde(default)]
+    pub files: FilesView,
+}
+
+/// What the others have to know to exchange files with a machine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesView {
+    /// Where it can be reached. Empty for a version that cannot do this yet.
+    pub at: HostAddr,
+    /// Control computers may take something from it.
+    pub gives: bool,
+    /// It has a folder for what they send.
+    pub takes: bool,
 }
 
 /// How far a machine is with a new version. Words rather than kinds, because an

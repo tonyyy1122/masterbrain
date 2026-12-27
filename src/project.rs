@@ -253,10 +253,15 @@ pub struct Scan {
     pub held_back: Vec<String>,
 }
 
+/// What looks like a secret, and what only does so by its name.
+pub fn secrets() -> Result<(GlobSet, GlobSet)> {
+    Ok((patterns(SECRETS)?, patterns(NOT_SECRETS)?))
+}
+
 /// Lists a project's files and stores their content, leaving out what git
 /// ignores, links, and anything that looks like a secret.
 pub fn scan(dir: &Path, p: &Project, store: &Store) -> Result<Scan> {
-    let (secret, fine) = (patterns(SECRETS)?, patterns(NOT_SECRETS)?);
+    let (secret, fine) = secrets()?;
     let (exclude, anyway, include) = (patterns(&p.exclude)?, patterns(&p.send_anyway)?, patterns(&p.include)?);
     let mut paths: Vec<PathBuf> = vec![];
     let mut walk = |ignored: bool| -> Result<()> {

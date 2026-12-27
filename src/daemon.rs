@@ -3,6 +3,7 @@
 
 use crate::blobs::Store;
 use crate::config::{Config, Home, Role, TestVm, read_json, write_json, write_private};
+use crate::files::Files;
 use crate::git::{self, Merge, Place};
 use crate::hub::Hub;
 use crate::near::{self, Looking, Offer, Tasks};
@@ -107,6 +108,43 @@ pub enum Ask {
     Folders {
         path: String,
     },
+    // Files between machines. See `files`.
+    /// How far the transfers are.
+    Files,
+    /// What is in a folder of a machine, or with no path, where to start.
+    FilesLook {
+        machine: String,
+        path: String,
+    },
+    /// What would go, for showing to the person.
+    FilesWeigh {
+        from: String,
+        to: String,
+        path: String,
+        #[serde(default)]
+        anyway: bool,
+    },
+    /// Sends it, if it is still what the person saw.
+    FilesSend {
+        from: String,
+        to: String,
+        path: String,
+        #[serde(default)]
+        anyway: bool,
+        list: String,
+    },
+    FilesAgain {
+        id: String,
+    },
+    FilesStop {
+        id: String,
+    },
+    /// What others may take from this machine, and where it puts what they send. From
+    /// its own page only.
+    FilesSet {
+        share: Option<Vec<String>>,
+        inbox: Option<String>,
+    },
     ProjectLook {
         path: String,
     },
@@ -204,6 +242,7 @@ struct Live {
     link: Link,
     worker: Arc<Worker>,
     hub: Option<Arc<Hub>>,
+    files: Arc<Files>,
     ep: iroh::Endpoint,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -420,11 +459,14 @@ impl Daemon {
                 Ok(())
             })?;
         }
+        let files = Files::new(self.home.clone(), self.trust.clone(), key.clone(), ep.clone());
+        let f = files.clone();
+        tokio::task::spawn_blocking(move || f.clean());
         let mut tasks = vec![];
         let (link, hub) = if is_host {
             let hub = Hub::open(&self.home, &key, config.name.clone())?;
             self.trust.set(Some(hub.rules()))?;
-            tasks.push(tokio::spawn(hub.clone().listen(ep.clone())));
+            tasks.push(tokio::spawn(hub.clone().listen(ep.clone(), files.clone())));
             let h = hub.clone();
             tasks.push(tokio::spawn(async move {
                 h.clean();
@@ -440,11 +482,12 @@ impl Daemon {
         } else {
             let link = Link::remote(ep.clone(), config.host.clone());
             tasks.push(tokio::spawn(remember_host(self.home.clone(), link.clone())));
+            tasks.push(tokio::spawn(files.clone().listen()));
             (link, None)
         };
-        let worker = Worker::new(self.home.clone(), link.clone(), key, self.trust.clone(), self.updates.clone())?;
+        let worker = Worker::new(self.home.clone(), link.clone(), key, self.trust.clone(), self.updates.clone(), files.clone())?;
         tasks.push(tokio::spawn(worker.clone().run()));
-        *self.live.write().await = Some(Live { link, worker, hub, ep, tasks });
+        *self.live.write().await = Some(Live { link, worker, hub, files, ep, tasks });
         Ok(())
     }
 
@@ -452,6 +495,7 @@ impl Daemon {
         self.pairing.lock().unwrap().adding = None;
         if let Some(l) = self.live.write().await.take() {
             l.worker.stop_all();
+            l.files.stop_all();
             for t in l.tasks {
                 t.abort();
             }
@@ -487,6 +531,10 @@ impl Daemon {
         self.live.read().await.as_ref().unwrap().worker.clone()
     }
     #[cfg(test)]
+    pub async fn live_files(&self) -> Arc<Files> {
+        self.live.read().await.as_ref().unwrap().files.clone()
+    }
+    #[cfg(test)]
     pub async fn live_hub(&self) -> Arc<Hub> {
         self.live.read().await.as_ref().unwrap().hub.clone().unwrap()
     }
@@ -495,6 +543,17 @@ impl Daemon {
         let live = self.live.read().await;
         let l = live.as_ref().context(t!("masterbrain 還沒設定好，請先打開它的頁面", "masterbrain is not set up yet; open its page first"))?;
         Ok(l.link.clone())
+    }
+
+    /// For exchanging files, with the machines as they are now.
+    async fn files(&self) -> Result<(Arc<Files>, Overview)> {
+        let (files, link) = {
+            let live = self.live.read().await;
+            let l = live.as_ref().context(t!("masterbrain 還沒設定好，請先打開它的頁面", "masterbrain is not set up yet; open its page first"))?;
+            (l.files.clone(), l.link.clone())
+        };
+        let Reply::Overview(o) = link.call(&Request::Overview).await? else { bail!("unexpected reply") };
+        Ok((files, *o))
     }
 
     async fn hub(&self) -> Result<Arc<Hub>> {
@@ -515,7 +574,7 @@ impl Daemon {
     /// Stops taking work, or takes it again. Says whether nothing is going on here.
     pub async fn rest(&self, yes: bool) -> bool {
         let live = self.live.read().await;
-        let idle = live.as_ref().is_none_or(|l| l.worker.rest(yes));
+        let idle = live.as_ref().is_none_or(|l| l.worker.rest(yes) && l.files.idle());
         let joining = self.joining.lock().unwrap().is_some();
         let pairing = self.pairing.lock().unwrap().codes.values().any(|c| c.until > now() && c.used.is_none()) || !self.pair_pending().is_empty();
         idle && !joining && !pairing && self.doing.load(Ordering::Relaxed) == 0
@@ -975,7 +1034,7 @@ impl Daemon {
         // Looking does not hold a new version up. Everything else is let finish.
         let looking = matches!(
             ask,
-            Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Folders { .. } | Ask::Host { request: Request::Overview }
+            Ask::State | Ask::Ticket | Ask::Quit | Ask::UpdateLook | Ask::PairPending | Ask::Folders { .. } | Ask::Files | Ask::FilesLook { .. } | Ask::Host { request: Request::Overview }
         );
         self.doing.fetch_add(usize::from(!looking), Ordering::Relaxed);
         let _doing = (!looking).then(|| Doing(&self.doing));
@@ -1137,6 +1196,39 @@ impl Daemon {
             Ask::Folders { path } => {
                 let home = self.home.clone();
                 Ok(serde_json::to_value(tokio::task::spawn_blocking(move || crate::disks::folders(&home, &path)).await??)?)
+            }
+            Ask::Files => {
+                let (files, o) = self.files().await?;
+                Ok(json!(files.all(&o).await?))
+            }
+            Ask::FilesLook { machine, path } => {
+                let (files, o) = self.files().await?;
+                Ok(json!(files.look_at(&o, &machine, &path).await?))
+            }
+            Ask::FilesWeigh { from, to, path, anyway } => {
+                let (files, o) = self.files().await?;
+                Ok(json!(files.weigh(&o, &from, &to, &path, anyway).await?))
+            }
+            Ask::FilesSend { from, to, path, anyway, list } => {
+                let (files, o) = self.files().await?;
+                Ok(json!({ "id": files.send(&o, &from, &to, &path, anyway, &list).await? }))
+            }
+            Ask::FilesAgain { id } => {
+                let (files, o) = self.files().await?;
+                files.again(&o, &id).await?;
+                Ok(json!({}))
+            }
+            Ask::FilesStop { id } => {
+                let (files, o) = self.files().await?;
+                files.stop(&o, &id).await?;
+                Ok(json!({}))
+            }
+            Ask::FilesSet { share, inbox } => {
+                let live = self.live.read().await;
+                let files = live.as_ref().context(t!("masterbrain 還沒設定好，請先打開它的頁面", "masterbrain is not set up yet; open its page first"))?.files.clone();
+                drop(live);
+                tokio::task::spawn_blocking(move || files.set(share, inbox)).await??;
+                Box::pin(self.ask(Ask::Recheck)).await
             }
             Ask::Snapshots { vmx } if hyperv::ours(&vmx) => Ok(json!({ "snapshots": tokio::task::spawn_blocking(move || hyperv::snapshots(&vmx)).await?? })),
             Ask::Snapshots { vmx } => {
@@ -1399,6 +1491,7 @@ impl Daemon {
             "projects": config.projects,
             "test_vms": config.test_vms.iter().map(|v| json!({ "name": v.name, "vmx": v.vmx, "snapshot": v.snapshot, "user": v.user })).collect::<Vec<_>>(),
             "tasks_here": self.places()?,
+            "files": { "share": config.share, "inbox": config.inbox, "usual": crate::files::usual_inbox() },
             "autostart": claude::autostart_on(&self.home),
             "kits": crate::install::known(),
             "updates": self.updates.state(self.trust.get().ok().as_ref()),

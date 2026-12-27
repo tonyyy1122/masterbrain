@@ -6,7 +6,7 @@
 
 use crate::blobs::Store;
 use crate::hub::Hub;
-use crate::proto::{ALPN_MAIN, ALPN_OFFER, ALPN_PAIR, ALPN_PHONE, HostAddr, PairRequest, Reply, Request, Signed, now};
+use crate::proto::{ALPN_FILES, ALPN_MAIN, ALPN_OFFER, ALPN_PAIR, ALPN_PHONE, HostAddr, PairRequest, Reply, Request, Signed, now};
 use crate::t;
 use crate::trust::{Rules, sha};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -116,7 +116,7 @@ async fn bind(key: SecretKey, setup: &Setup, role: As, port: u16) -> Result<Endp
                 // The host is looked up by its key, so it has to publish where it is.
                 Endpoint::builder(presets::N0)
             } else {
-                // Members only look the host up. Nobody needs to find them.
+                // Members only look the host up. It tells the others where they are.
                 Endpoint::builder(presets::Minimal)
                     .address_lookup(iroh::address_lookup::PkarrResolver::n0_dns())
                     .address_lookup(iroh::address_lookup::DnsAddressLookup::n0_dns())
@@ -130,9 +130,9 @@ async fn bind(key: SecretKey, setup: &Setup, role: As, port: u16) -> Result<Endp
         b = b.bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?;
     }
     match role {
-        As::Host => b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec()]),
+        As::Host => b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec(), ALPN_FILES.to_vec()]),
         As::Desk => b = b.alpns(vec![ALPN_OFFER.to_vec()]),
-        As::Member => {}
+        As::Member => b = b.alpns(vec![ALPN_FILES.to_vec()]),
     }
     #[cfg(test)]
     {

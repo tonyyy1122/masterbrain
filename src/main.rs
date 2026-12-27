@@ -8,6 +8,7 @@ mod daemon;
 mod develop;
 mod disks;
 mod dotnet;
+mod files;
 mod git;
 mod guest;
 mod hub;

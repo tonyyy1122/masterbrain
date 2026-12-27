@@ -52,6 +52,10 @@ pub struct Config {
     pub remote: bool,
     /// The person here publishes masterbrain, and signs new versions.
     pub publisher: bool,
+    /// Folders that control computers may take files from. See `files`.
+    pub share: Vec<String>,
+    /// Where files from other machines go. Empty: this one takes none.
+    pub inbox: String,
 }
 
 /// A VM that the person marked as safe to revert.
@@ -88,6 +92,8 @@ impl Default for Config {
             updates: true,
             remote: false,
             publisher: false,
+            share: vec![],
+            inbox: String::new(),
         }
     }
 }

@@ -12,7 +12,7 @@ use crate::release;
 use crate::testutil::{Page, Temp, temp, write};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -2246,4 +2246,234 @@ async fn builds_a_real_dotnet_project() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     bail!("the build did not end")
+}
+
+// ---- Files between machines. See `files` ----
+
+impl Node {
+    fn folder(&self, name: &str) -> String {
+        let d = self.dir.path().join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        d.to_str().unwrap().into()
+    }
+    async fn exchange(&self, share: &[&str], inbox: &str) {
+        self.ask(Ask::FilesSet { share: Some(share.iter().map(|s| s.to_string()).collect()), inbox: Some(inbox.into()) }).await.unwrap();
+    }
+    /// Waits until the host has passed on where the others are and what they take.
+    async fn knows(&self, of: &[(&str, bool, bool)]) {
+        for _ in 0..300 {
+            let o = self.view().await;
+            if of.iter().all(|(id, gives, takes)| {
+                o.machines.iter().any(|m| m.id == *id && !m.resources.files.at.direct.is_empty() && m.resources.files.gives == *gives && m.resources.files.takes == *takes)
+            }) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the others are not known");
+    }
+    async fn weigh(&self, from: &str, to: &str, path: &str) -> Result<Value> {
+        self.ask(Ask::FilesWeigh { from: from.into(), to: to.into(), path: path.into(), anyway: false }).await
+    }
+    async fn send(&self, from: &str, to: &str, path: &str) -> Result<String> {
+        let list = self.weigh(from, to, path).await?["list"].as_str().unwrap().to_string();
+        let v = self.ask(Ask::FilesSend { from: from.into(), to: to.into(), path: path.into(), anyway: false, list }).await?;
+        Ok(v["id"].as_str().unwrap().into())
+    }
+    async fn arrived(&self, id: &str) -> Value {
+        for _ in 0..600 {
+            let all = self.ask(Ask::Files).await.unwrap();
+            let m = all.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+            if ["done", "failed", "stopped"].contains(&m["state"].as_str().unwrap()) {
+                return m;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it did not end");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_go_straight_from_one_machine_to_another() {
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let (h, l, p) = (host.d.me().unwrap(), laptop.d.me().unwrap(), pc.d.me().unwrap());
+    let (from, to) = (laptop.folder("Offers"), pc.folder("In"));
+    let big: Vec<u8> = (0..3_000_000u32).flat_map(|n| n.to_le_bytes()).collect();
+    for (name, text) in [("a.txt", "one"), ("deep/報價 2.txt", "two"), ("empty.txt", ""), (".env", "PASSWORD=1"), ("deep/.git/config", "x")] {
+        write(Path::new(&from), name, text);
+    }
+    std::fs::write(Path::new(&from).join("big.bin"), &big).unwrap();
+
+    // Nothing goes to a machine that has not chosen a folder for it.
+    laptop.knows(&[(&p, false, false), (&h, false, false)]).await;
+    assert!(laptop.weigh(&l, &p, &from).await.is_err());
+    pc.exchange(&[], &to).await;
+    laptop.knows(&[(&p, false, true)]).await;
+
+    let m = laptop.weigh(&l, &p, &from).await.unwrap();
+    assert_eq!((&m["count"], &m["held"], &m["left"]), (&json!(4), &json!([".env"]), &json!(["deep/.git"])));
+    let id = laptop.send(&l, &p, &from).await.unwrap();
+    let end = laptop.arrived(&id).await;
+    assert_eq!(end["state"], "done", "{end}");
+    let there = Path::new(&to).join("Offers");
+    assert_eq!(std::fs::read(there.join("big.bin")).unwrap(), big);
+    assert_eq!(std::fs::read_to_string(there.join("deep").join("報價 2.txt")).unwrap(), "two");
+    assert_eq!(std::fs::read(there.join("empty.txt")).unwrap(), b"");
+    assert!(!there.join(".env").exists() && !there.join("deep").join(".git").exists());
+    assert!(end["place"].as_str().unwrap().ends_with("Offers"), "{end}");
+
+    // A second time it goes beside the first, and nothing of the transfer is left over.
+    let one = Path::new(&from).join("a.txt");
+    for _ in 0..2 {
+        let id = laptop.send(&l, &p, one.to_str().unwrap()).await.unwrap();
+        assert_eq!(laptop.arrived(&id).await["state"], "done");
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["Offers", "a (2).txt", "a.txt"]);
+
+    // Between two that are not in front of the person, one of them the host.
+    let out = host.folder("Out");
+    write(Path::new(&out), "h.txt", "from the host");
+    host.exchange(&[&out], "").await;
+    laptop.knows(&[(&h, true, false)]).await;
+    let id = laptop.send(&h, &p, &out).await.unwrap();
+    assert_eq!(laptop.arrived(&id).await["state"], "done");
+    assert_eq!(std::fs::read_to_string(Path::new(&to).join("Out").join("h.txt")).unwrap(), "from the host");
+
+    // What changed after the person looked does not go.
+    let list = laptop.weigh(&l, &p, &from).await.unwrap()["list"].as_str().unwrap().to_string();
+    write(Path::new(&from), "late.txt", "x");
+    assert!(laptop.ask(Ask::FilesSend { from: l, to: p, path: from, anyway: false, list }).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_only_gives_what_its_own_person_opened() {
+    use crate::files::{Carry, FileAsk};
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let (l, p) = (laptop.d.me().unwrap(), pc.d.me().unwrap());
+    let (open, shut) = (pc.folder("open"), pc.folder("shut"));
+    write(Path::new(&open), "in.txt", "yes");
+    write(Path::new(&shut), "in.txt", "no");
+    let inbox = laptop.folder("In");
+    laptop.exchange(&[], &inbox).await;
+    pc.exchange(&[&open], "").await;
+    laptop.knows(&[(&p, true, false), (&l, false, true)]).await;
+
+    let look = async |path: &str| laptop.ask(Ask::FilesLook { machine: p.clone(), path: path.into() }).await;
+    assert_eq!(look("").await.unwrap()["items"].as_array().unwrap().len(), 1);
+    assert_eq!(look(&open).await.unwrap()["items"][0]["name"], "in.txt");
+    let id = laptop.send(&p, &l, &open).await.unwrap();
+    assert_eq!(laptop.arrived(&id).await["state"], "done");
+    assert_eq!(std::fs::read_to_string(Path::new(&inbox).join("open").join("in.txt")).unwrap(), "yes");
+
+    // Not beside it, not by way of it, and not masterbrain's own folder.
+    let round = Path::new(&open).join("..").join("shut").to_str().unwrap().to_string();
+    let own = pc.d.home.0.to_str().unwrap().to_string();
+    let gone = Path::new(&shut).join("nothing.txt").to_str().unwrap().to_string();
+    for path in [&shut, &round, &own, &gone] {
+        assert!(look(path).await.is_err() && laptop.weigh(&p, &l, path).await.is_err(), "{path}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&shut, Path::new(&open).join("link")).unwrap();
+        let link = Path::new(&open).join("link").to_str().unwrap().to_string();
+        assert!(look(&link).await.is_err() && laptop.weigh(&p, &l, &link).await.is_err());
+        assert_eq!(laptop.weigh(&p, &l, &open).await.unwrap()["count"], 1);
+    }
+    assert!(pc.ask(Ask::FilesSet { share: Some(vec![own]), inbox: None }).await.is_err());
+
+    // One that only works may not ask for anything, also not with a note of its own.
+    let files = laptop.d.live_files().await;
+    for ask in [FileAsk::Look { path: String::new() }, FileAsk::Measure { path: inbox.clone(), anyway: false }, FileAsk::Progress] {
+        assert!(files.answer(&p, ask).await.is_err());
+    }
+    let c = Carry {
+        group: pc.d.trust.get().unwrap().group,
+        id: "abc".into(),
+        from: l.clone(),
+        to: p.clone(),
+        path: inbox,
+        name: "x".into(),
+        single: false,
+        count: 1,
+        bytes: 3,
+        list: String::new(),
+        anyway: false,
+        at: now(),
+    };
+    let key = |n: &Node| crate::secret::machine_key(&n.d.home).unwrap();
+    let good = Signed::new(&key(&laptop), &c).unwrap();
+    assert!(files.check(&good).is_ok());
+    let mut other = good.clone();
+    other.body = other.body.replace("\"bytes\":3", "\"bytes\":4");
+    let bad = [
+        ("signed by one that may not", Signed::new(&key(&pc), &c).unwrap()),
+        ("changed on its way", other),
+        ("old", Signed::new(&key(&laptop), &Carry { at: now() - 3 * 24 * 3600, ..c.clone() }).unwrap()),
+        ("another group", Signed::new(&key(&laptop), &Carry { group: "x".into(), ..c.clone() }).unwrap()),
+        ("a name that leads elsewhere", Signed::new(&key(&laptop), &Carry { name: "..".into(), ..c.clone() }).unwrap()),
+        ("a stranger", Signed::new(&key(&laptop), &Carry { to: iroh::SecretKey::generate().public().to_string(), ..c }).unwrap()),
+    ];
+    for (why, note) in bad {
+        assert!(files.check(&note).is_err(), "{why}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_that_was_stopped_goes_on_where_it_was() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let (h, p) = (host.d.me().unwrap(), pc.d.me().unwrap());
+    let (from, to) = (host.folder("Big"), pc.folder("In"));
+    let big: Vec<u8> = (0..60_000_000u32).map(|n| (n / 7) as u8).collect();
+    std::fs::write(Path::new(&from).join("big.bin"), &big).unwrap();
+    pc.exchange(&[], &to).await;
+    host.knows(&[(&p, false, true), (&h, false, false)]).await;
+
+    let id = host.send(&h, &p, &from).await.unwrap();
+    host.ask(Ask::FilesStop { id: id.clone() }).await.unwrap();
+    // Unless it was quicker.
+    let end = host.arrived(&id).await;
+    assert!(["stopped", "done"].contains(&end["state"].as_str().unwrap()), "{end}");
+    // Something that was damaged on the disk meanwhile is noticed.
+    let part = Path::new(&to).join(format!(".masterbrain-{id}")).join("big.bin");
+    if end["state"] == "stopped" && std::fs::metadata(&part).is_ok_and(|m| m.len() > 10) {
+        let mut raw = std::fs::read(&part).unwrap();
+        raw[5] ^= 1;
+        std::fs::write(&part, raw).unwrap();
+    }
+    host.ask(Ask::FilesAgain { id: id.clone() }).await.unwrap();
+    assert_eq!(host.arrived(&id).await["state"], "done");
+    assert!(std::fs::read(Path::new(&to).join("Big").join("big.bin")).unwrap() == big);
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1, "it is there once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_sends_files_only_after_a_clear_yes() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let (_, server) = crate::daemon::serve(host.d.clone(), std::future::pending()).await.unwrap();
+    tokio::spawn(server);
+    let (from, to) = (host.folder("Plans"), pc.folder("In"));
+    write(Path::new(&from), "a.txt", "one");
+    write(Path::new(&from), "my.key", "secret");
+    pc.exchange(&[], &to).await;
+    host.knows(&[(&pc.d.me().unwrap(), false, true), (&host.d.me().unwrap(), false, false)]).await;
+    let args = json!({ "path": from, "to": "pc" });
+    let (told, shown) = asked_by_ai(&host, "send_files", args.clone(), json!({ "action": "decline" })).await;
+    assert!(told.unwrap_err().to_string().contains("did not agree"));
+    assert!(shown.len() == 1 && ["pc", "Plans", "| a.txt", "| my.key"].iter().all(|w| shown[0].contains(w)), "{shown:?}");
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+
+    let (told, _) = asked_by_ai(&host, "send_files", args, json!({ "action": "accept" })).await;
+    assert!(told.unwrap().contains("my.key"));
+    let (told, shown) = asked_by_ai(&host, "transfers", json!({ "wait_seconds": 30 }), json!({})).await;
+    let told = told.unwrap();
+    assert!(told.contains("[done]") && told.contains("to pc") && shown.is_empty(), "{told}");
+    assert!(Path::new(&to).join("Plans").join("a.txt").is_file() && !Path::new(&to).join("Plans").join("my.key").exists());
 }

@@ -44,6 +44,18 @@ Each computer decides for itself what it may be used for. On its own page you ca
 - **Whether it arrived:** the computer signs that itself, so the host cannot answer for it. What a computer's settings are at the moment is shown as the host tells it, so what is sent is only what you change, together with your last change if that has not arrived yet.
 - **The price:** with this on, whoever gets hold of a control computer can allow builds here and approve a task of their own, and so run programs on this computer. Leave it off where something important is kept.
 
+## Files from one computer to another
+
+The two computers send files straight to each other, encrypted all the way. Where they cannot reach each other directly, a relay passes on what only they can read. The host tells each where the other is, and never gets the files.
+
+- **Only a control computer can send:** once you have seen what would go and agreed, it signs from which computer, to which, which file or folder, and a fingerprint of the whole list with names, sizes and times. Both ends check that for themselves. If a file changes after you looked, nothing is sent.
+- **A yes counts once:** a transfer that broke off can go on for 2 days, but the yes cannot be used for anything else. The same one is not taken twice.
+- **Each computer decides for itself:** which folders others may take from, and where it puts what it is sent, are only set on its own page, under **Files**. Both are off at first. Claude has no tool for changing them.
+- **Nothing beside that:** links, `..` and the like do not lead out of an open folder, and masterbrain's own folder with its keys is never given out.
+- **Nothing is replaced:** a second one of the same name becomes “name (2)”. Files get their names only once all of them are there and the SHA-256 of each is right. masterbrain does not open or run them.
+- **What looks like a secret is held back:** password files, keys and database copies, such as `.env`, `*.pfx` and `*.bak`, are listed and not sent. Only when they are on the computer in front of you can you tick on the page that they are to go too. `.git` folders and links never go.
+- **What it costs:** whoever has a control computer can see and take what is in the folders that you opened, and can put files into the folder for them on other computers. So open only a folder meant for exchange, and think before you run a program that arrived.
+
 ## A host that works but may not approve
 
 Besides doing work, the host decides who does what. Someone who has broken into it could give it every build and hand on files that were tampered with. So what such a host makes is kept apart:
