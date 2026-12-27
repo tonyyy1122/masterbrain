@@ -397,6 +397,13 @@ async fn a_job_has_a_graphics_card_to_itself() {
 
     // Not when the person at that machine keeps jobs off the card.
     pc.grant(|g| (g.build, g.gpu_percent) = (true, 0)).await;
+    // The host hears of it a moment later. Until then, it is that machine that says no.
+    for _ in 0..200 {
+        if host.view().await.machines.iter().any(|m| m.name == "pc" && m.resources.grants.gpu_percent == 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let third = id(&host.run(dir.to_str().unwrap()).await);
     let (_, jobs) = host.wait(&third, "the last to queue", |_, j| !j[0].why.is_empty() || j[0].state == State::Succeeded).await;
     assert!(jobs[0].state == State::Queued && jobs[0].gpu.is_empty(), "{:?}", jobs[0].why);
