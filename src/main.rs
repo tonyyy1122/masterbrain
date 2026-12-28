@@ -164,10 +164,31 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
-    if let Err(e) = run(Cli::parse().command.unwrap_or(Command::Open)).await {
+    let command = Cli::parse().command.unwrap_or(Command::Open);
+    // The Finder leaves what it opens to launchd, which is always process 1.
+    #[cfg(target_os = "macos")]
+    let clicked = matches!(command, Command::Open) && std::os::unix::process::parent_id() == 1;
+    if let Err(e) = run(command).await {
         eprintln!("{e:#}");
+        #[cfg(target_os = "macos")]
+        if clicked {
+            say_in_a_window(&format!("{e:#}"));
+        }
         std::process::exit(1);
     }
+}
+
+/// An app that was opened with a click has no terminal, so nobody would see what went wrong.
+/// Comes back when the person has closed the window.
+#[cfg(target_os = "macos")]
+fn say_in_a_window(what: &str) {
+    let mut c = sys::quiet("/usr/bin/osascript");
+    // In front of the other windows if it can be, but shown in any case.
+    for line in ["on run a", "try", "activate", "end try", "display alert (item 1 of a) message (item 2 of a) as critical", "end run"] {
+        c.args(["-e", line]);
+    }
+    // The words go in as arguments and are never part of the script.
+    let _ = c.args(["--", &t!("masterbrain 沒有打開", "masterbrain did not open"), what]).status();
 }
 
 async fn run(command: Command) -> Result<()> {

@@ -44,6 +44,17 @@ case $1 in
     "$program" machines 2>&1 | tee "$own/said.txt" || true
     grep -q "not set up yet" "$own/said.txt"
     "$program" stop
+    # Opened with a click where it was downloaded, it has to say in a window that it cannot
+    # stay there. The Mac runs such an app from a folder with this name.
+    mkdir "$own/AppTranslocation"
+    ditto "$own/try/masterbrain.app" "$own/AppTranslocation/masterbrain.app"
+    open -n --env "MASTERBRAIN_HOME=$own/moved" --env MASTERBRAIN_LANG=en "$own/AppTranslocation/masterbrain.app"
+    window="osascript.*did not open.*Applications folder first"
+    for _ in $(seq 20); do pgrep -f "$window" >/dev/null && break; sleep 1; done
+    # Without a window it would be over at once.
+    sleep 2
+    pgrep -f "$window" >/dev/null
+    pkill -f "$window"
     ;;
   drill)
     mkdir -p target

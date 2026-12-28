@@ -35,13 +35,13 @@ The usual page shows nothing about publishing. `masterbrain publish` opens anoth
 ## 每次 / Each time
 
 1. 改 `Cargo.toml` 的版本號，寫好 `packaging/changes.zh.txt` 和 `packaging/changes.en.txt`，合併到 main。
-2. 在自己的 Mac 上測：跟 Claude 說「用 masterbrain 測 masterbrain」，或在終端機到專案資料夾執行 `masterbrain run`。通過了再往下做。那台 Mac 要先允許它編譯和測試，並裝好 Node.js；[Rust](https://rustup.rs) 用 `masterbrain run --task mac-tools` 裝。第一次測試時，Mac 會問能不能使用區域網路，按**允許**。
+2. 在自己的 Mac 上測：跟 Claude 說「用 masterbrain 測 masterbrain」，或在終端機到專案資料夾執行 `masterbrain run`。通過了再往下做。那台 Mac 要先允許它編譯和測試，並裝好 Node.js；[Rust](https://rustup.rs) 用 `masterbrain run --task mac-tools` 裝。第一次測試時，Mac 會問能不能使用區域網路，按**允許**。測到一半會跳出「masterbrain did not open」的視窗，幾秒後自己關掉，那是測試的一部分。
 3. 在 GitHub 的 **Actions** 選 **release**，按 **Run workflow**。它會測試、編譯，做出一個只有你看得到的草稿。
 4. 在 **Releases** 打開草稿，看過再按 **Publish release**。從這一步起才公開。
 5. 在筆電打開發布用的頁面，它會顯示新版在等簽名。核對碼要和第 3 步畫面最後寫的一樣。貼上第一把鑰匙，按**簽名**，再按**全部更新**。
 6. 要讓別人也能自動更新，把頁面寫的那個 `release.signed.json` 加到同一個 Release。
 
-Before the draft, `masterbrain run` in this folder sends the code to your own Mac and tests it there. That Mac has to be allowed to build and test, and needs Node.js; `masterbrain run --task mac-tools` gets [Rust](https://rustup.rs). The first time, the Mac asks whether the local network may be used: press **Allow**. Pull requests do not wait for GitHub's Macs; those run once the change is on main.
+Before the draft, `masterbrain run` in this folder sends the code to your own Mac and tests it there. That Mac has to be allowed to build and test, and needs Node.js; `masterbrain run --task mac-tools` gets [Rust](https://rustup.rs). The first time, the Mac asks whether the local network may be used: press **Allow**. A window that says “masterbrain did not open” is part of the test and goes away after a few seconds. Pull requests do not wait for GitHub's Macs; those run once the change is on main.
 
 Nothing is public before **Publish release**, and no computer takes a version before it is signed.
 
