@@ -356,7 +356,7 @@ async fn set_this_computer(home: &Home, client: &Client, args: &Value) -> Result
     agreed(client, &lines).await?;
     if lang.is_some() || updates.is_some() || notify.is_some() {
         let lang = lang.map(str::to_string);
-        ask(home, &Ask::Settings { lang, relay: None, keep_awake: None, work_dir: None, updates, remote: None, notify }).await?;
+        ask(home, &Ask::Settings { lang, relay: None, keep_awake: None, awake_on_power: None, work_dir: None, updates, remote: None, notify }).await?;
     }
     if let Some(on) = start {
         ask(home, &Ask::Autostart { on }).await?;

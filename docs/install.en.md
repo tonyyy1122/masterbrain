@@ -64,6 +64,8 @@ Once the laptop is in, its page suggests taking approving away from the host. Yo
 
 The others become work computers, which only do what they are given. To send work from one of them, choose it under **Computers** and press **Let it send work too**.
 
+A computer that falls asleep when idle is offline and gets no work. For those that should always be there, go to their own page and tick **Do not fall asleep while on power** under **Settings**, **Other**. The screen may still turn off; on battery or with the lid closed, they still sleep. The host does not need it: it never falls asleep from being idle.
+
 Computers know each other by key and not by network address, so they reconnect by themselves after moving.
 
 ## 4. Choose what each computer may do

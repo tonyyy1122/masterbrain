@@ -69,6 +69,8 @@ pub enum Ask {
         lang: Option<String>,
         relay: Option<String>,
         keep_awake: Option<bool>,
+        #[serde(default)]
+        awake_on_power: Option<bool>,
         work_dir: Option<String>,
         #[serde(default)]
         updates: Option<bool>,
@@ -451,17 +453,33 @@ impl Daemon {
                 Ok(())
             })?;
         }
+        self.stay_awake(&config);
         if config.role == Role::New {
             return Ok(());
         }
         let result = self.go_live(&config).await;
         *self.trouble.lock().unwrap() = result.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default();
-        let hold = config.keep_awake && config.role == Role::Host;
-        let mut awake = self.awake.lock().unwrap();
-        if hold && awake.is_none() {
-            *awake = Some(sys::Awake::hold());
-        }
         result
+    }
+
+    /// The others need the host, so it stays awake by itself. A machine that only works
+    /// does so when its own person wants it, and not on battery.
+    fn stay_awake(&self, config: &Config) {
+        let only_on_power = match config.role {
+            Role::Host => config.keep_awake.then_some(false),
+            Role::Member => config.awake_on_power.then_some(true),
+            Role::New => None,
+        };
+        let mut awake = self.awake.lock().unwrap();
+        if awake.as_ref().map(|a| a.only_on_power) != only_on_power {
+            *awake = only_on_power.map(sys::Awake::hold);
+        }
+    }
+
+    /// Whether this machine is kept awake, and if so, whether only on power.
+    #[cfg(test)]
+    pub fn held_awake(&self) -> Option<bool> {
+        self.awake.lock().unwrap().as_ref().map(|a| a.only_on_power)
     }
 
     async fn go_live(&self, config: &Config) -> Result<()> {
@@ -1145,11 +1163,12 @@ impl Daemon {
                     (c.grants, c.remote, c.desktop) = (Grants::default(), false, false);
                     Ok(())
                 })?;
+                self.stay_awake(&self.home.load()?);
                 self.trust.set(None)?;
                 crate::remote::forget(&self.home);
                 Ok(json!({}))
             }
-            Ask::Settings { lang, relay, keep_awake, work_dir, updates, remote, notify } => {
+            Ask::Settings { lang, relay, keep_awake, awake_on_power, work_dir, updates, remote, notify } => {
                 let restart = relay.is_some();
                 self.home.update(|c| {
                     if let Some(l) = lang {
@@ -1161,6 +1180,9 @@ impl Daemon {
                     }
                     if let Some(k) = keep_awake {
                         c.keep_awake = k;
+                    }
+                    if let Some(a) = awake_on_power {
+                        c.awake_on_power = a;
                     }
                     if let Some(u) = updates {
                         c.updates = u;
@@ -1177,6 +1199,7 @@ impl Daemon {
                     }
                     Ok(())
                 })?;
+                self.stay_awake(&self.home.load()?);
                 if restart {
                     self.start().await?;
                 }
@@ -1542,6 +1565,7 @@ impl Daemon {
             "name": config.name,
             "relay": config.relay,
             "keep_awake": config.keep_awake,
+            "awake_on_power": config.awake_on_power,
             "work_dir": config.work_dir,
             "notify": config.notify,
             "grants": config.grants,

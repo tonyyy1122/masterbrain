@@ -369,26 +369,53 @@ pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// Keeps the machine from falling asleep for as long as the value lives.
 pub struct Awake {
+    /// On battery it may sleep.
+    pub only_on_power: bool,
+    /// Goes with the value, which ends the thread.
+    #[cfg(windows)]
+    _end: std::sync::mpsc::Sender<()>,
     #[cfg(target_os = "macos")]
     child: Option<std::process::Child>,
 }
 
 impl Awake {
-    pub fn hold() -> Awake {
+    pub fn hold(only_on_power: bool) -> Awake {
+        #[cfg(windows)]
+        let (_end, ended) = std::sync::mpsc::channel::<()>();
         #[cfg(windows)]
         // The request belongs to the calling thread, so keep one alive for it.
-        std::thread::spawn(|| {
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError;
             use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
-            unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
             loop {
-                std::thread::park();
+                let hold = !only_on_power || on_power();
+                unsafe { SetThreadExecutionState(if hold { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+                if !matches!(ended.recv_timeout(Duration::from_secs(30)), Err(RecvTimeoutError::Timeout)) {
+                    break;
+                }
             }
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
         });
         Awake {
+            only_on_power,
+            #[cfg(windows)]
+            _end,
+            // -s counts only while the Mac is on power, and -i always.
             #[cfg(target_os = "macos")]
-            child: std::process::Command::new("caffeinate").args(["-i", "-w", &std::process::id().to_string()]).spawn().ok(),
+            child: std::process::Command::new("caffeinate")
+                .args([if only_on_power { "-s" } else { "-i" }, "-w", &std::process::id().to_string()])
+                .spawn()
+                .ok(),
         }
     }
+}
+
+/// Where Windows cannot tell, it counts as on power, as a desktop computer is.
+#[cfg(windows)]
+fn on_power() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    unsafe { GetSystemPowerStatus(&mut s) == 0 || s.ACLineStatus != 0 }
 }
 
 #[cfg(target_os = "macos")]
@@ -396,6 +423,7 @@ impl Drop for Awake {
     fn drop(&mut self) {
         if let Some(c) = &mut self.child {
             let _ = c.kill();
+            let _ = c.wait();
         }
     }
 }
