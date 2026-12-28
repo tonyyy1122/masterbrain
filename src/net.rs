@@ -6,7 +6,7 @@
 
 use crate::blobs::Store;
 use crate::hub::Hub;
-use crate::proto::{ALPN_FILES, ALPN_MAIN, ALPN_OFFER, ALPN_PAIR, ALPN_PHONE, HostAddr, PairRequest, Reply, Request, Signed, now};
+use crate::proto::{ALPN_DESKTOP, ALPN_FILES, ALPN_MAIN, ALPN_OFFER, ALPN_PAIR, ALPN_PHONE, HostAddr, PairRequest, Reply, Request, Signed, now};
 use crate::t;
 use crate::trust::{Rules, sha};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -136,9 +136,9 @@ async fn bind(key: SecretKey, setup: &Setup, role: As, port: u16) -> Result<Endp
         b = b.clear_ip_transports().bind_addr((std::net::Ipv4Addr::LOCALHOST, port))?;
     }
     match role {
-        As::Host => b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec(), ALPN_FILES.to_vec()]),
+        As::Host => b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec(), ALPN_FILES.to_vec(), ALPN_DESKTOP.to_vec()]),
         As::Desk => b = b.alpns(vec![ALPN_OFFER.to_vec()]),
-        As::Member => b = b.alpns(vec![ALPN_FILES.to_vec()]),
+        As::Member => b = b.alpns(vec![ALPN_FILES.to_vec(), ALPN_DESKTOP.to_vec()]),
     }
     #[cfg(test)]
     {

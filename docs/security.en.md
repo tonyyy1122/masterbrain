@@ -10,6 +10,7 @@ This page comes from the author's own review. It is not an independent audit.
 |---|---|---|---|
 | Approve tasks, add and remove computers | yes | no | no |
 | Set up other computers that allow it | yes | no | no |
+| Open the screen of other computers that allow it | yes | no | no |
 | Send approved tasks | yes | yes | no |
 | See all progress and results, cancel | yes | yes | only its own jobs |
 
@@ -56,6 +57,21 @@ The two computers send files straight to each other, encrypted all the way. Wher
 - **Nothing is replaced:** a second one of the same name becomes “name (2)”. Files get their names only once all of them are there and the SHA-256 of each is right. masterbrain does not open or run them.
 - **What looks like a secret is held back:** password files, keys and database copies, such as `.env`, `*.pfx` and `*.bak`, are listed and not sent. Only when they are on the computer in front of you can you tick on the page that they are to go too. `.git` folders and links never go.
 - **What it costs:** whoever has a control computer can see and take what is in the folders that you opened, and can put files into the folder for them on other computers. So open only a folder meant for exchange, and think before you run a program that arrived.
+
+## Opening the screen of another computer
+
+This uses the Remote Desktop that comes with Windows. masterbrain only makes an encrypted way between the two computers, and neither looks at nor records what goes through it. Where they cannot reach each other directly, a relay passes on what only they can read.
+
+- **Each computer decides for itself:** it is only turned on on its own page, and is off at first. Claude has no tool for turning it on or off.
+- **Only a control computer gets in:** its key is proven as it connects, and the computer being opened looks at its own list rather than ask the host.
+- **It still takes the Windows password:** masterbrain never handles or keeps it, and cannot sign in for you.
+- **It leads to Remote Desktop only:** the control computer cannot name another program there, nor reach other computers on that network by way of it.
+- **Turning it off ends it:** when it is turned off there, or that computer receives the new list without the control computer, what is open breaks off within seconds.
+- **The firewall is left alone:** the line on the page does not change it. If it kept other computers on the network away from Remote Desktop before, it still does; if you once opened it for them, it is still open.
+- **Removing a computer ends it too:** when you remove a computer whose screen is open, the control computer breaks off by itself, without waiting for the other to learn of it.
+- **A new group starts with it off:** leaving, or joining another host, turns it off.
+- **The entrance on the control computer:** only programs on that computer can use it, and it closes when nobody has for 10 minutes.
+- **What it costs:** whoever has a control computer and knows the Windows password can use the other computer as if they sat at it, and that includes changing settings on its masterbrain page. Other programs on the control computer can get to its sign-in too, and try passwords there. So use a long one, and do not let Remote Desktop remember it.
 
 ## A host that works but may not approve
 

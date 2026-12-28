@@ -58,6 +58,8 @@ pub struct Config {
     pub share: Vec<String>,
     /// Where files from other machines go. Empty: this one takes none.
     pub inbox: String,
+    /// Control computers may open this machine's screen. See `desktop`.
+    pub desktop: bool,
 }
 
 /// A VM that the person marked as safe to revert.
@@ -97,6 +99,7 @@ impl Default for Config {
             publisher: false,
             share: vec![],
             inbox: String::new(),
+            desktop: false,
         }
     }
 }

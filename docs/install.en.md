@@ -141,6 +141,22 @@ When work that was sent from this computer is done or failed, a notice says so, 
 
 If the connection breaks, it goes on by itself. One that stopped or did not finish goes on with **Go on**, without starting over; what has arrived is kept for 7 days. You can also tell Claude “send this folder to pc”: a window lists what would go, and nothing is sent until you choose **Accept**. The host and both computers need a version that has the **Files** page.
 
+## 8. Open the screen of another computer
+
+On a control computer you can use another Windows computer through the Remote Desktop that comes with Windows, also when the two are on different networks. There is nothing to change on a router and nothing else to install.
+
+1. On the computer to be opened, go to its own page, choose it under **Computers** and press **Let a control computer open this screen** under **Remote Desktop**.
+2. If the page says that Windows' own Remote Desktop is off, run the line it shows once as an administrator, then press **Check again**.
+3. On the control computer, choose that computer under **Computers**, press **Remote Desktop**, and sign in with its Windows account and password.
+
+- **A warning about a certificate:** the first time, Windows says that it cannot tell who the other computer is, because that computer made its certificate itself. When you came by the button in masterbrain, its key has already shown that it is the right one, and you can go on.
+- **The password:** the account needs one, and a PIN does not work. If that computer is signed in to with a Microsoft account, the user name is `MicrosoftAccount\your email address` and the password is the one of that account.
+- **Editions of Windows:** the computer to be opened needs Pro, Enterprise or Education. Home can only open others.
+- **Its own screen locks:** one person at a time can use it.
+- **Close the window when done, and do not sign out:** masterbrain runs once you are signed in. After signing out there, or a restart that nobody has signed in after, it cannot be reached until someone signs in at that computer.
+- **From a Mac:** the page shows an address, for a Remote Desktop program that you have installed.
+- **Versions:** the host and both computers need a version that has this button.
+
 ## Relays
 
 When two networks cannot connect directly, encrypted traffic goes through a relay. iroh's free public relays are used unless you change it; they are meant for trying things out.

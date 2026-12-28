@@ -130,6 +130,7 @@ impl Worker {
         self.sampler.lock().unwrap().recheck_tools();
         self.survey.lock().unwrap().0 = None;
         crate::hyperv::recheck();
+        crate::desktop::recheck();
     }
 
     pub fn check(&self) -> Result<Resources> {
@@ -153,6 +154,7 @@ impl Worker {
         r.update = self.updates.view();
         r.remote = crate::remote::view(&self.home, &config);
         r.files = self.files.view(&config);
+        r.desktop = crate::desktop::view(&config);
         (r.kits, r.install) = (crate::install::offer(&r.tools), crate::install::view());
         *self.latest.lock().unwrap() = r.clone();
         Ok(r)

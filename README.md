@@ -29,6 +29,7 @@ Tell Claude “build this with masterbrain”, and the build runs on another com
 - **Tests in a clean VM.** Revert a VMware or Hyper-V VM to its snapshot, copy the build in, run it, take a picture, turn it off. Only VMs you marked for testing are touched.
 - **Keeps tasks apart.** Each has its own git branch, so several can go on at once. On a conflict, merging stops.
 - **Sends files straight across.** Files and folders go from one computer to another without passing through the host. A broken transfer goes on where it was, and nothing is ever replaced.
+- **Opens the screen of another computer.** With the Remote Desktop that comes with Windows, also across networks. That computer has to be opened to it on its own page, and still asks for its Windows password.
 - **Can write code elsewhere too.** A Claude Code session on another computer can make the change, which is then built and tested.
 - **Can be set up with only a phone.** Scan a code at the host with an authenticator app, and add your laptop later from home.
 

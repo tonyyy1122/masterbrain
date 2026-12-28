@@ -8,7 +8,7 @@
 //! at all: pairing and removing computers, who may approve, whether a computer
 //! lets others set it up, passwords of VMs, the relay and new versions. Merging
 //! is not here either. Neither is which folders a computer opens to the others, nor
-//! where it puts files that they send.
+//! where it puts files that they send, nor whether its screen can be opened from them.
 
 use crate::config::Home;
 use crate::daemon::Ask;
