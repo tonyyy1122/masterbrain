@@ -4,7 +4,7 @@
 //! machine may be in use in total (70% unless changed), and a job is only sent
 //! where it fits under that line.
 
-use crate::proto::{Kind, Resources, Task, Vm, VmwareInfo};
+use crate::proto::{Gpu, Kind, Resources, Task, Vm, VmwareInfo};
 use crate::t;
 use std::collections::HashSet;
 
@@ -17,6 +17,8 @@ pub struct Load {
     pub cpus: u32,
     /// The test VM it uses, if any. The VM's memory is what is reserved.
     pub vm: String,
+    /// The graphics card that it has to itself, if any.
+    pub gpu: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -75,6 +77,7 @@ pub fn book(res: &Resources, loads: &[Load]) -> Book {
 pub struct Place {
     pub machine: String,
     pub vm: String,
+    pub gpu: String,
     pub reserve_mb: u64,
     pub cpus: u32,
 }
@@ -155,6 +158,14 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
         }
     }
 
+    let gpu = match needs.gpu_mb {
+        0 => String::new(),
+        mb => match pick_gpu(m, mb) {
+            Ok(g) => g.id.clone(),
+            Err(f) => return f,
+        },
+    };
+
     let b = book(res, m.loads);
     let (vm, need_mb, need_cpus) = if task.kind == Kind::VmTest {
         match pick_vm(m, task) {
@@ -198,7 +209,46 @@ pub fn fit(m: &Machine, task: &Task) -> Fit {
             ));
         }
     }
-    Fit::Yes(Place { machine: m.id.to_string(), vm, reserve_mb: need_mb, cpus: need_cpus })
+    Fit::Yes(Place { machine: m.id.to_string(), vm, gpu, reserve_mb: need_mb, cpus: need_cpus })
+}
+
+/// A card goes to one job at a time. Two would only slow each other down, and how much
+/// of a card's memory each of them has taken cannot be told on Windows.
+fn pick_gpu<'a>(m: &'a Machine, need_mb: u64) -> Result<&'a Gpu, Fit> {
+    let (all, percent) = (&m.res.gpus, u64::from(m.res.grants.gpu_percent.min(100)));
+    if all.is_empty() {
+        return Err(Fit::No(t!("沒有找到 NVIDIA 顯示卡", "no graphics card from NVIDIA was found")));
+    }
+    if percent == 0 {
+        return Err(Fit::No(t!("你還沒有允許用它的顯示卡", "you have not allowed jobs to use its graphics card")));
+    }
+    let limit = |g: &Gpu| g.total_mb * percent / 100;
+    let room = |g: &Gpu| limit(g).saturating_sub(g.used_mb);
+    let most = all.iter().map(limit).max().unwrap_or(0);
+    if need_mb > most {
+        return Err(Fit::No(t!(
+            "需要 {} 顯示記憶體，但它最多只能用 {}（上限 {}%）",
+            "needs {} of graphics memory, but at most {} may be used (limit {}%)",
+            gb(need_mb),
+            gb(most),
+            percent
+        )));
+    }
+    let free: Vec<&Gpu> = all.iter().filter(|g| m.loads.iter().all(|l| l.gpu != g.id)).collect();
+    // The smallest one that will do, so that the larger ones stay free.
+    if let Some(g) = free.iter().copied().filter(|g| room(g) >= need_mb).min_by_key(|g| g.total_mb) {
+        return Ok(g);
+    }
+    Err(Fit::Later(match free.iter().map(|g| room(g)).max() {
+        None => t!("顯示卡正在做別的工作", "the graphics card is taken by another job"),
+        Some(left) => t!(
+            "顯示記憶體不夠：需要 {}，在 {}% 上限內只剩 {}",
+            "not enough graphics memory: needs {}, and under the {}% limit only {} is left",
+            gb(need_mb),
+            percent,
+            gb(left)
+        ),
+    }))
 }
 
 fn pick_vm<'a>(m: &'a Machine, task: &Task) -> Result<&'a Vm, Fit> {
@@ -286,7 +336,7 @@ mod tests {
         }
     }
     fn load(gb: u64, used_gb: u64) -> Load {
-        Load { kind: Some(Kind::Build), reserved_mb: gb * 1024, used_mb: used_gb * 1024, cpus: 2, vm: String::new() }
+        Load { kind: Some(Kind::Build), reserved_mb: gb * 1024, used_mb: used_gb * 1024, cpus: 2, ..Default::default() }
     }
     fn on<'a>(res: &'a Resources, loads: &'a [Load]) -> Machine<'a> {
         Machine { id: "id", name: "pc", online: true, res, loads, has_files: false, no: None }
@@ -299,6 +349,37 @@ mod tests {
         assert_eq!(b.limit_mb, 32 * 1024 * 70 / 100);
         assert_eq!(b.available_mb, b.limit_mb - 10 * 1024);
         assert!((b.limit_cpus - 11.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_graphics_card_goes_to_one_job_at_a_time() {
+        let card = |id: &str, gb: u64, used: u64| Gpu { id: id.into(), total_mb: gb * 1024, used_mb: used * 1024, ..Default::default() };
+        let wants = |gb: u64| {
+            let mut t = task(Kind::Build, 1);
+            t.needs.gpu_mb = gb * 1024;
+            t
+        };
+        let held = |id: &str| Load { gpu: id.into(), ..load(1, 1) };
+        let on_card = |res: &Resources, loads: &[Load], gb: u64| match fit(&on(res, loads), &wants(gb)) {
+            Fit::Yes(p) => p.gpu,
+            Fit::Later(_) => "later".into(),
+            Fit::No(_) => "no".into(),
+        };
+        let mut res = machine(32, 4);
+        assert_eq!(on_card(&res, &[], 4), "no", "it has no card");
+        res.gpus = vec![card("big", 24, 0), card("small", 8, 0)];
+        // 90% of 8 GB is 7.2.
+        assert_eq!((on_card(&res, &[], 7), on_card(&res, &[], 8), on_card(&res, &[], 22)), ("small".into(), "big".into(), "no".into()));
+        assert_eq!(on_card(&res, &[held("small")], 4), "big");
+        assert_eq!(on_card(&res, &[held("small"), held("big")], 4), "later");
+        assert_eq!(on_card(&res, &[held("big")], 8), "later", "it is too much for the small one");
+        // Something else on the machine uses it.
+        res.gpus = vec![card("small", 8, 5)];
+        assert_eq!((on_card(&res, &[], 2), on_card(&res, &[], 4)), ("small".into(), "later".into()));
+        res.grants.gpu_percent = 0;
+        assert_eq!(on_card(&res, &[], 2), "no", "it was not allowed");
+        // Work that wants no card is not held up by any of this.
+        assert!(matches!(fit(&on(&res, &[held("small")]), &task(Kind::Build, 1)), Fit::Yes(p) if p.gpu.is_empty()));
     }
 
     #[test]
@@ -321,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_vm_counts_once_whether_on_or_about_to_be() {
-        let claim = Load { kind: Some(Kind::VmTest), reserved_mb: 8 * 1024, used_mb: 0, cpus: 2, vm: "test".into() };
+        let claim = Load { kind: Some(Kind::VmTest), reserved_mb: 8 * 1024, used_mb: 0, cpus: 2, vm: "test".into(), ..Default::default() };
         let mut res = machine(32, 6);
         res.vms = vec![vm("test", 8, false, true)];
         let before = book(&res, std::slice::from_ref(&claim));
@@ -442,7 +523,7 @@ mod tests {
         let t = task(Kind::Build, 5);
         let mut loads = vec![];
         while let Fit::Yes(p) = fit(&on(&res, &loads), &t) {
-            loads.push(Load { kind: Some(Kind::Build), reserved_mb: p.reserve_mb, used_mb: 0, cpus: p.cpus, vm: String::new() });
+            loads.push(Load { kind: Some(Kind::Build), reserved_mb: p.reserve_mb, used_mb: 0, cpus: p.cpus, ..Default::default() });
         }
         assert_eq!(loads.len(), 3);
         assert!(6 * 1024 + loads.iter().map(|l| l.reserved_mb).sum::<u64>() <= 32 * 1024 * 70 / 100);

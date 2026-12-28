@@ -48,6 +48,8 @@ pub struct Config {
     /// Take new versions that a control computer agrees to, and on a control computer,
     /// look for them.
     pub updates: bool,
+    /// Say so when work that was sent from here is over. See `notify`.
+    pub notify: bool,
     /// Control computers may change what this machine may do. See `remote`.
     pub remote: bool,
     /// The person here publishes masterbrain, and signs new versions.
@@ -90,6 +92,7 @@ impl Default for Config {
             projects: BTreeMap::new(),
             keep_awake: true,
             updates: true,
+            notify: true,
             remote: false,
             publisher: false,
             share: vec![],

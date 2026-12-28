@@ -46,6 +46,7 @@ pub fn tools() -> Vec<Value> {
                 "develop": flag("May have its Claude Code edit code"),
                 "memory_percent": percent("Total memory in use, at most", 95),
                 "cpu_percent": percent("Processor in use, at most", 100),
+                "gpu_percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Memory of its graphics card in use, at most, in percent. 0 keeps jobs off the card; otherwise at least 10" },
                 "work_disk": text("A disk of that computer, as list_machines writes it"),
                 "install": { "type": "string", "enum": crate::install::known().iter().map(|k| k.name.clone()).collect::<Vec<_>>(), "description": "A build tool that is missing there" },
             }),
@@ -76,6 +77,7 @@ pub fn tools() -> Vec<Value> {
                 "language": { "type": "string", "enum": ["zh", "en"], "description": "Language of masterbrain" },
                 "start_at_sign_in": flag("Start masterbrain when the user signs in"),
                 "take_updates": flag("Change to a new version once the user agrees to it on a control computer"),
+                "notices": flag("Show a notice of the system's when work sent from here is done or failed"),
             }),
             json!([]),
         ),
@@ -200,7 +202,7 @@ fn allowed(on: bool) -> String {
 /// All that a set of changes says. It is taken apart field by field, so that a new
 /// field cannot be forgotten here.
 fn set_text(set: &Set, now: Option<&Resources>) -> Result<Vec<String>> {
-    let Set { build, test, vmtest, develop, memory_percent, cpu_percent, work_disk, install } = set;
+    let Set { build, test, vmtest, develop, memory_percent, cpu_percent, gpu_percent, work_disk, install } = set;
     let grants = now.map(|r| &r.grants);
     let mut out = vec![];
     for (what, new, old) in [
@@ -216,6 +218,7 @@ fn set_text(set: &Set, now: Option<&Resources>) -> Result<Vec<String>> {
     for (what, new, old) in [
         (t!("總記憶體最多用到", "Total memory in use, at most"), memory_percent, grants.map(|g| g.memory_percent)),
         (t!("處理器最多用到", "Processor in use, at most"), cpu_percent, grants.map(|g| g.cpu_percent)),
+        (t!("顯示記憶體最多用到（0% 是不給用）", "Graphics memory in use, at most (0% keeps jobs off the card)"), gpu_percent, grants.map(|g| g.gpu_percent)),
     ] {
         if let Some(new) = new {
             out.push(change(&what, old.map(|p| format!("{p}%")), &format!("{new}%")));
@@ -264,6 +267,7 @@ async fn set_machine(home: &Home, client: &Client, args: &Value) -> Result<Strin
         here || now.is_some_and(|r| r.remote.on),
         "{name} does not let itself be set up from here. The user has to tick “A control computer may set this one up” on its own masterbrain page first."
     );
+    ensure!(set.gpu_percent.is_none() || now.is_some_and(|r| !r.gpus.is_empty()), "no graphics card from NVIDIA was found on {name}, or its masterbrain is older than 0.8");
     let mut lines = vec![t!("masterbrain 要改「{}」的設定：", "masterbrain is to change the settings of {}:", word(&name))];
     lines.extend(set_text(&set, now)?);
     if owner && [set.build, set.test, set.develop].contains(&Some(true)) {
@@ -328,8 +332,9 @@ async fn remove_project(home: &Home, client: &Client, name: &str) -> Result<Stri
 
 async fn set_this_computer(home: &Home, client: &Client, args: &Value) -> Result<String> {
     let (lang, start, updates) = (args["language"].as_str(), args["start_at_sign_in"].as_bool(), args["take_updates"].as_bool());
+    let notify = args["notices"].as_bool();
     ensure!(lang.is_none_or(|l| l == "zh" || l == "en"), "language is zh or en");
-    ensure!(lang.is_some() || start.is_some() || updates.is_some(), "nothing to change was given");
+    ensure!(lang.is_some() || start.is_some() || updates.is_some() || notify.is_some(), "nothing to change was given");
     let s = ask(home, &Ask::State).await?;
     let on = |on: bool| if on { t!("開", "on") } else { t!("關", "off") };
     let mut lines = vec![t!("masterbrain 要改這台電腦的設定：", "masterbrain is to change its settings on this computer:")];
@@ -344,10 +349,13 @@ async fn set_this_computer(home: &Home, client: &Client, args: &Value) -> Result
         let what = t!("在指揮電腦上同意新版後，讓這台自動換", "Change to a new version here once you agree to it on a control computer");
         lines.push(change(&what, Some(on(s["updates"]["on"] == true)), &on(b)));
     }
+    if let Some(b) = notify {
+        lines.push(change(&t!("工作做完或失敗時通知", "Show a notice when work is done or failed"), Some(on(s["notify"] == true)), &on(b)));
+    }
     agreed(client, &lines).await?;
-    if lang.is_some() || updates.is_some() {
+    if lang.is_some() || updates.is_some() || notify.is_some() {
         let lang = lang.map(str::to_string);
-        ask(home, &Ask::Settings { lang, relay: None, keep_awake: None, work_dir: None, updates, remote: None }).await?;
+        ask(home, &Ask::Settings { lang, relay: None, keep_awake: None, work_dir: None, updates, remote: None, notify }).await?;
     }
     if let Some(on) = start {
         ask(home, &Ask::Autostart { on }).await?;
@@ -521,15 +529,15 @@ mod tests {
     #[test]
     fn every_change_to_a_machine_is_shown() {
         let set = json!({
-            "build": true, "test": false, "vmtest": true, "develop": false, "memory_percent": 61, "cpu_percent": 73, "work_disk": "disk a\nb", "install": "msbuild",
+            "build": true, "test": false, "vmtest": true, "develop": false, "memory_percent": 61, "cpu_percent": 73, "gpu_percent": 83, "work_disk": "disk a\nb", "install": "msbuild",
         });
         let set: Set = serde_json::from_value(set).unwrap();
         let mut now = Resources { disks: vec![DiskInfo { path: "disk-old".into(), work: true, ..Default::default() }], ..Default::default() };
-        (now.grants.test, now.grants.memory_percent, now.grants.cpu_percent) = (true, 42, 43);
+        (now.grants.test, now.grants.memory_percent, now.grants.cpu_percent, now.grants.gpu_percent) = (true, 42, 43, 44);
         let lines = set_text(&set, Some(&now)).unwrap();
         let (yes, no) = (allowed(true), allowed(false));
         let found = |part: &str| assert!(lines.iter().any(|l| l.contains(part)), "{part} is missing in {lines:#?}");
-        for part in ["42% → 61%", "43% → 73%", "disk-old → \"disk a\\nb\"", "Visual Studio Build Tools", "https://visualstudio.microsoft.com/license-terms/"] {
+        for part in ["42% → 61%", "43% → 73%", "44% → 83%", "disk-old → \"disk a\\nb\"", "Visual Studio Build Tools", "https://visualstudio.microsoft.com/license-terms/"] {
             found(part);
         }
         assert_eq!(lines.iter().filter(|l| l.ends_with(&format!("{no} → {yes}"))).count(), 2, "{lines:#?}");

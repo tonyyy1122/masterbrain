@@ -73,6 +73,8 @@ pub enum Ask {
         updates: Option<bool>,
         #[serde(default)]
         remote: Option<bool>,
+        #[serde(default)]
+        notify: Option<bool>,
     },
     Autostart {
         on: bool,
@@ -487,6 +489,10 @@ impl Daemon {
         };
         let worker = Worker::new(self.home.clone(), link.clone(), key, self.trust.clone(), self.updates.clone(), files.clone())?;
         tasks.push(tokio::spawn(worker.clone().run()));
+        // Tests would fill the screen of whoever runs them.
+        if cfg!(not(test)) {
+            tasks.push(tokio::spawn(crate::notify::run(self.home.clone(), link.clone(), ep.id().to_string())));
+        }
         *self.live.write().await = Some(Live { link, worker, hub, files, ep, tasks });
         Ok(())
     }
@@ -1121,7 +1127,7 @@ impl Daemon {
                 crate::remote::forget(&self.home);
                 Ok(json!({}))
             }
-            Ask::Settings { lang, relay, keep_awake, work_dir, updates, remote } => {
+            Ask::Settings { lang, relay, keep_awake, work_dir, updates, remote, notify } => {
                 let restart = relay.is_some();
                 self.home.update(|c| {
                     if let Some(l) = lang {
@@ -1139,6 +1145,9 @@ impl Daemon {
                     }
                     if let Some(r) = remote {
                         c.remote = r;
+                    }
+                    if let Some(n) = notify {
+                        c.notify = n;
                     }
                     if let Some(w) = work_dir {
                         ensure!(w.is_empty() || Path::new(&w).is_absolute(), t!("請寫完整路徑", "give a full path"));
@@ -1177,7 +1186,7 @@ impl Daemon {
             }
 
             Ask::Grants { grants } => {
-                Set { memory_percent: Some(grants.memory_percent), cpu_percent: Some(grants.cpu_percent), ..Default::default() }.check()?;
+                Set { memory_percent: Some(grants.memory_percent), cpu_percent: Some(grants.cpu_percent), gpu_percent: Some(grants.gpu_percent), ..Default::default() }.check()?;
                 self.home.update(|c| {
                     c.grants = grants;
                     Ok(())
@@ -1490,6 +1499,7 @@ impl Daemon {
             "relay": config.relay,
             "keep_awake": config.keep_awake,
             "work_dir": config.work_dir,
+            "notify": config.notify,
             "grants": config.grants,
             "remote": { "on": config.remote, "by": kept.by, "at": kept.at },
             "projects": config.projects,

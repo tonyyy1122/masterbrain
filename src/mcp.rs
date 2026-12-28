@@ -20,6 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 const INSTRUCTIONS: &str = "masterbrain runs builds, tests and tests in VMs on the user's other computers, choosing one with enough free memory. \
+A task that renders or computes on an NVIDIA graphics card says so with needs.gpu_mb in masterbrain.toml, the graphics memory it wants, and gets a card to itself. \
 Use it instead of building on this computer. Work on separate goals as separate tasks: start_task gives each its own git branch and folder, so several can go on at once. \
 Edit the code in the folder it returns, then call run. run returns at once, unless the user is asked to approve something first; use status with wait_seconds to follow it. \
 New or changed tasks wait until the user approves them, in a window that run opens or on the masterbrain page, and merging is done on that page by the user: tell them when either is needed, never work around it. \
@@ -388,7 +389,7 @@ fn approval_text(a: &Approval) -> String {
     };
     let mut out = vec![t!("masterbrain 要執行新的或改過的任務：", "masterbrain is to run a new or changed task:"), format!("{} / {} ({kind})", word(&a.project), a.name)];
 
-    let Needs { os, memory_mb, cpus, disk_mb, tools, machine } = needs;
+    let Needs { os, memory_mb, cpus, disk_mb, gpu_mb, tools, machine } = needs;
     let mut need = vec![];
     if !os.is_empty() {
         need.push(word(os));
@@ -401,6 +402,9 @@ fn approval_text(a: &Approval) -> String {
     }
     if *disk_mb > 0 {
         need.push(t!("硬碟 {}", "{} of disk", gb(*disk_mb)));
+    }
+    if *gpu_mb > 0 {
+        need.push(t!("顯示卡 {}", "{} on a graphics card", gb(*gpu_mb)));
     }
     if !tools.is_empty() {
         need.push(words(tools));
@@ -519,6 +523,10 @@ pub fn machines_text(o: &Overview, projects: &Value) -> String {
         if !r.kits.is_empty() {
             let names: Vec<String> = crate::install::known().into_iter().filter(|k| r.kits.iter().any(|h| h.name == k.name)).map(|k| format!("{} ({})", k.title, k.name)).collect();
             out += &format!("  not there, but set_machine or the masterbrain page can have it installed: {}\n", names.join(", "));
+        }
+        for g in &r.gpus {
+            let limit = if r.grants.gpu_percent == 0 { "the user has not allowed jobs to use it".into() } else { format!("limit {}%", r.grants.gpu_percent) };
+            out += &format!("  graphics card {}: {} of {} used, {:.0}% busy, {limit}\n", g.name, gb(g.used_mb), gb(g.total_mb), g.busy * 100.0);
         }
         for d in &r.disks {
             out += &format!("  disk {}: {} free of {}{}\n", d.path, gb(d.free_mb), gb(d.total_mb), if d.work { ", jobs run here" } else { "" });
@@ -649,7 +657,7 @@ mod tests {
     fn everything_that_is_approved_is_shown() {
         let task = json!({
             "kind": "vmtest",
-            "needs": { "os": "windows", "memory_mb": 3072, "cpus": 7, "disk_mb": 5120, "tools": ["tool-a"], "machine": "machine-a" },
+            "needs": { "os": "windows", "memory_mb": 3072, "cpus": 7, "disk_mb": 5120, "gpu_mb": 9216, "tools": ["tool-a"], "machine": "machine-a" },
             "steps": [{ "name": "step a\n[fake]", "run": ["program-a", "two words", ""], "dir": "dir-a", "env": { "KEY_A": "value-a" } }],
             "outputs": ["output-a"],
             "timeout_minutes": 43,
@@ -658,7 +666,7 @@ mod tests {
         });
         let text = approval_text(&Approval { key: "k".into(), project: "project-a".into(), name: "name-a".into(), task: serde_json::from_value(task).unwrap(), approved: 0 });
         for part in [
-            "project-a", "name-a", "windows", "3.0 GB", "7", "5.0 GB", "tool-a", "machine-a", "program-a \"two words\" \"\"", "dir-a", "KEY_A=value-a", "output-a",
+            "project-a", "name-a", "windows", "3.0 GB", "7", "5.0 GB", "9.0 GB", "tool-a", "machine-a", "program-a \"two words\" \"\"", "dir-a", "KEY_A=value-a", "output-a",
             "43", "vm-a", "from-a → to-a", "from-b → to-b", "37", "2.5", "model-a",
         ] {
             assert!(text.contains(part), "{part} is missing in:\n{text}");

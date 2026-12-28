@@ -35,6 +35,7 @@ struct Checked {
     id: String,
     task: Task,
     vm: String,
+    gpu: String,
     instruction: String,
 }
 
@@ -353,10 +354,15 @@ impl Worker {
         );
         // And this machine's own settings have the last word.
         ensure!(config.grants.allows(item.task.kind), t!("這台電腦沒有允許做這種工作", "this machine is not allowed to do this kind of work"));
+        let gpu_ok = match needs.gpu_mb {
+            0 => a.gpu.is_empty(),
+            _ => config.grants.gpu_percent > 0 && latest.gpus.iter().any(|g| g.id == a.gpu),
+        };
+        ensure!(gpu_ok, t!("這台電腦沒有允許用這張顯示卡，或是找不到它", "this machine does not allow that graphics card, or cannot find it"));
         project::check_task(&item.name, &item.task)?;
         let Reply::Source { files, results } = self.link.call(&Request::Source { id: a.id.clone() }).await? else { bail!("unexpected reply") };
         let files = rules.files_for(&a.order, &order, a.index, files, &results, &me.id)?;
-        let a = &Checked { id: a.id.clone(), task: item.task.clone(), vm: a.vm.clone(), instruction: order.instruction.clone() };
+        let a = &Checked { id: a.id.clone(), task: item.task.clone(), vm: a.vm.clone(), gpu: a.gpu.clone(), instruction: order.instruction.clone() };
 
         ensure!(crate::disks::ready(config, &self.home.work_dir(config)), t!("放工作的硬碟不見了：{}", "the disk for work is gone: {}", config.work_dir));
         std::fs::create_dir_all(dir)?;
@@ -402,6 +408,10 @@ impl Worker {
                 ("DOTNET_NOLOGO", "1"),
             ] {
                 cmd.env.insert(k.into(), v.into());
+            }
+            if !a.gpu.is_empty() {
+                // Programs then see this card only, and one that another job has stays out of reach.
+                cmd.env.insert("CUDA_VISIBLE_DEVICES".into(), a.gpu.clone());
             }
             cmd.env.extend(s.env.clone());
             cmd.remove_env = vec!["MASTERBRAIN_HOME".into()];

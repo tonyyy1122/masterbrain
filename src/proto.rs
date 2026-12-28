@@ -46,6 +46,10 @@ pub enum Kind {
     Develop,
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Needs {
@@ -58,6 +62,10 @@ pub struct Needs {
     pub cpus: u32,
     #[serde(default)]
     pub disk_mb: u64,
+    /// A graphics card from NVIDIA with this much memory free, which no other job uses
+    /// meanwhile. Left out when not set, so that tasks approved before stay approved.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gpu_mb: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
     /// Only this machine, by name.
@@ -216,6 +224,9 @@ pub struct Job {
     pub reserved_mb: u64,
     #[serde(default)]
     pub reserved_cpus: u32,
+    /// The graphics card that it has to itself, if it asked for one.
+    #[serde(default)]
+    pub gpu: String,
     #[serde(default)]
     pub mem_mb: u64,
     #[serde(default)]
@@ -318,12 +329,14 @@ pub struct Grants {
     /// Highest share of the machine's memory in use, by everything on it.
     pub memory_percent: u8,
     pub cpu_percent: u8,
+    /// Highest share of a graphics card's memory. 0: jobs do not get one.
+    pub gpu_percent: u8,
     pub max_sessions: u32,
 }
 
 impl Default for Grants {
     fn default() -> Self {
-        Grants { build: false, test: false, vmtest: false, develop: false, memory_percent: 70, cpu_percent: 70, max_sessions: 1 }
+        Grants { build: false, test: false, vmtest: false, develop: false, memory_percent: 70, cpu_percent: 70, gpu_percent: 90, max_sessions: 1 }
     }
 }
 
@@ -358,6 +371,19 @@ pub struct VmwareInfo {
     pub looking: bool,
 }
 
+/// A graphics card from NVIDIA. See `gpu`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gpu {
+    /// NVIDIA's own, which stays the same wherever the card is plugged in.
+    pub id: String,
+    pub name: String,
+    pub total_mb: u64,
+    pub used_mb: u64,
+    /// 0 to 1.
+    pub busy: f32,
+}
+
 /// One disk, without its name, which people choose for themselves.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -388,6 +414,8 @@ pub struct Set {
     pub memory_percent: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_percent: Option<u8>,
     /// By its path in the machine's own list of disks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_disk: Option<String>,
@@ -402,6 +430,10 @@ impl Set {
             self.memory_percent.is_none_or(|p| (10..=95).contains(&p)) && self.cpu_percent.is_none_or(|p| (10..=100).contains(&p)),
             crate::t!("上限要在 10% 到 95% 之間", "the limit must be between 10% and 95%")
         );
+        anyhow::ensure!(
+            self.gpu_percent.is_none_or(|p| p == 0 || (10..=100).contains(&p)),
+            crate::t!("顯示卡的上限要是 0，或在 10% 到 100% 之間", "the limit for graphics cards must be 0, or between 10% and 100%")
+        );
         Ok(())
     }
 
@@ -412,6 +444,7 @@ impl Set {
         g.develop = self.develop.unwrap_or(g.develop);
         g.memory_percent = self.memory_percent.unwrap_or(g.memory_percent);
         g.cpu_percent = self.cpu_percent.unwrap_or(g.cpu_percent);
+        g.gpu_percent = self.gpu_percent.unwrap_or(g.gpu_percent);
     }
 
     /// These changes on top of earlier ones.
@@ -423,6 +456,7 @@ impl Set {
             develop: self.develop.or(before.develop),
             memory_percent: self.memory_percent.or(before.memory_percent),
             cpu_percent: self.cpu_percent.or(before.cpu_percent),
+            gpu_percent: self.gpu_percent.or(before.gpu_percent),
             work_disk: self.work_disk.or(before.work_disk),
             install: self.install.or(before.install),
         }
@@ -491,6 +525,9 @@ pub struct Resources {
     pub disk_free_mb: u64,
     #[serde(default)]
     pub disks: Vec<DiskInfo>,
+    /// Graphics cards that jobs can use.
+    #[serde(default)]
+    pub gpus: Vec<Gpu>,
     pub tools: BTreeMap<String, String>,
     #[serde(default)]
     pub vmware: Option<VmwareInfo>,
@@ -656,6 +693,8 @@ pub struct Assignment {
     /// Which step of the order.
     pub index: usize,
     pub vm: String,
+    #[serde(default)]
+    pub gpu: String,
     pub keep: bool,
 }
 

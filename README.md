@@ -24,6 +24,7 @@ Tell Claude “build this with masterbrain”, and the build runs on another com
 ## What it does
 
 - **Goes by memory.** A computer is filled up to 70% of its memory and CPU unless you change it, counting the system, your other programs and running VMs.
+- **Shares out graphics cards.** A 3D render says how much graphics memory it needs, and goes to a computer whose NVIDIA card has that much free. Each card does one job at a time.
 - **Knows .NET.** Both `dotnet` and the MSBuild that older .NET Framework projects need. A project that only builds on Windows is never sent to a Mac.
 - **Tests in a clean VM.** Revert a VMware or Hyper-V VM to its snapshot, copy the build in, run it, take a picture, turn it off. Only VMs you marked for testing are touched.
 - **Keeps tasks apart.** Each has its own git branch, so several can go on at once. On a conflict, merging stops.
@@ -80,12 +81,13 @@ The finished program is `target/release/masterbrain` (`masterbrain.exe` on Windo
 
 - **you have one Linux machine to run things on.** Plain SSH is simpler.
 - **you want one build spread over many computers.** masterbrain sends each job to a single computer as a whole.
-- **you need a GPU.** It looks at memory and CPU only.
+- **you need a graphics card that is not from NVIDIA,** or one job spread over several cards.
 
 ## What to know before you try it
 
 - **Not proven in daily use.** The VMware and Claude Code session tests use stand-ins for those programs, and no Hyper-V VM with Windows in it has been tried yet. Builds with real `dotnet` and real MSBuild do run in the automatic tests.
 - **Other languages are up to you.** `masterbrain.toml` takes any build command, but only .NET is recognised by itself and built for real in the tests.
+- **Graphics cards** have been tried with a stand-in for NVIDIA's program only, not yet with a real render.
 - **VM tests need Windows inside the VM.**
 - **Not signed.** Windows and macOS warn when you first open it.
 - **Updating every computer with one press** starts with 0.4, so the next version is the first that can arrive this way. It has been tested with trial versions, but not yet from the real download page.
