@@ -1,5 +1,5 @@
 - Remote Desktop: on a control computer, choose another Windows computer under Computers and press Remote Desktop to open its screen. It also works when the two are on different networks, with nothing to change on a router.
-- It is off at first, and can only be turned on at that computer, on its own page. Signing in still takes a Windows account and password of that computer.
+- It is off at first, and can only be turned on at that computer, on its own page. Claude cannot change it. Signing in still takes a Windows account and password of that computer; a PIN does not work.
 - The computer to be opened needs Windows Pro, Enterprise or Education. Home can only open others.
 - Close the window when done, and do not sign out: after that it cannot be reached until someone signs in at that computer.
 - Mac: when masterbrain cannot open, a window now says why.
