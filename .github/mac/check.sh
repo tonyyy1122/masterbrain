@@ -1,7 +1,7 @@
 #!/bin/bash
 # What has to pass on a real Mac before a version is published. masterbrain sends the
 # code to the publisher's own Mac and runs this there: see masterbrain.toml.
-# check.sh tests | app | drill
+# check.sh network | tests | app | drill
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -23,8 +23,11 @@ unset MASTERBRAIN_HOME
 export MASTERBRAIN_LANG=en CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only
 
 case $1 in
-  tests)
+  network)
     sw_vers -productVersion
+    node .github/mac/network.mjs
+    ;;
+  tests)
     uname -m
     cargo --version
     cargo test --locked
@@ -48,7 +51,7 @@ case $1 in
     node .github/drill/drill.mjs run target/drill-programs
     ;;
   *)
-    echo "tests, app or drill" >&2
+    echo "network, tests, app or drill" >&2
     exit 2
     ;;
 esac
