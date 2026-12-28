@@ -48,7 +48,8 @@ case $1 in
   drill)
     mkdir -p target
     bash .github/drill/build.sh target/drill-programs
-    node .github/drill/drill.mjs run target/drill-programs
+    # As an app that starts at sign-in it is tried on GitHub's Macs, where nobody has to press Allow.
+    DRILL_PLAIN=1 node .github/drill/drill.mjs run target/drill-programs
     ;;
   *)
     echo "network, tests, app or drill" >&2

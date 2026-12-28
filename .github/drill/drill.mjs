@@ -3,6 +3,8 @@
 // start, one that starts but never connects, and a power cut in the middle.
 // node drill.mjs keys <folder>    makes a throwaway key
 // node drill.mjs run <folder>     with the programs that build.sh has put there
+// With DRILL_PLAIN set, a Mac's host is a plain program too: started by the system it
+// would be a program of its own there, which the person has to let use the network.
 // With CHROME set, the person's part is done by pressing the buttons on the page.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -102,7 +104,7 @@ class Machine {
     mkdirSync(this.home, { recursive: true });
     // What the person downloaded, once, long ago.
     this.download = join(root, name + "-download" + exe);
-    if (process.platform === "darwin" && name === "host") {
+    if (process.platform === "darwin" && name === "host" && !process.env.DRILL_PLAIN) {
       // Here it is an app, and is started by the system at sign-in.
       const app = join(root, "masterbrain.app");
       mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
