@@ -116,6 +116,7 @@ pub fn tools() -> Vec<Value> {
                 "path": text("The full path of the file or folder, as the computer that has it writes it"),
                 "to": text("The computer it goes to, by its name from list_machines"),
                 "from": text("The computer that has it. Leave out for this one"),
+                "database_backups": flag("true only when the user has said that database backups (.bak, .bacpac, .dump) are to go as well. They have to be on this computer. The user is shown the name of each and asked, every time. Passwords and keys still stay behind"),
             }),
             json!(["path", "to"]),
         ),
@@ -163,7 +164,7 @@ pub async fn tool(home: &Home, client: &Client, name: &str, args: &Value) -> Res
         }
         "logs" => logs(home, &need("id")?, &text("job"), args["lines"].as_u64().unwrap_or(100).clamp(1, 400) as usize).await,
         "list_files" => list_files(home, &need("machine")?, &text("path")).await,
-        "send_files" => send_files(home, client, &text("from"), &need("to")?, &need("path")?).await,
+        "send_files" => send_files(home, client, &text("from"), &need("to")?, &need("path")?, args["database_backups"] == true).await,
         "transfers" => transfers(home, args["wait_seconds"].as_u64().unwrap_or(0).min(45)).await,
         "transfer_control" => {
             let (id, stop) = (need("id")?, args["stop"].as_bool().context("missing stop")?);
@@ -378,12 +379,16 @@ async fn list_files(home: &Home, machine: &str, path: &str) -> Result<String> {
     Ok(out.join("\n"))
 }
 
-async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &str) -> Result<String> {
+async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &str, backups: bool) -> Result<String> {
     let s = ask(home, &Ask::State).await?;
     let from = if from.is_empty() { s["name"].as_str().unwrap_or_default() } else { from };
     let ((a, _), (b, _)) = (find(&s, from)?, find(&s, to)?);
+    ensure!(
+        !backups || s["me"] == a,
+        "Database backups are only sent from the computer that the user is at. They can send them on the masterbrain page, under Files, on the computer that has them."
+    );
     let path = path.trim().trim_matches('"').to_string();
-    let m: Measured = serde_json::from_value(ask(home, &Ask::FilesWeigh { from: a.clone(), to: b.clone(), path, anyway: false }).await?)?;
+    let m: Measured = serde_json::from_value(ask(home, &Ask::FilesWeigh { from: a.clone(), to: b.clone(), path, anyway: false, backups }).await?)?;
     let some = |l: &[String], most: usize, all: usize| {
         let mut out = quoted(&l.iter().take(most).map(|n| word(n)).collect::<Vec<_>>().join("\n"));
         if all > most.min(l.len()) {
@@ -393,7 +398,8 @@ async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &s
     };
     ensure!(
         m.count > 0,
-        "All of it looks like keys, passwords or database copies, so nothing is sent from here. The user can send it on the masterbrain page, under Files, on the computer that has it."
+        "All of it looks like keys, passwords or database copies, so nothing is sent from here. The user can send it on the masterbrain page, under Files, on the computer that has it.{}",
+        if backups { "" } else { " If the user has said that database backups on this computer are to go, call again with database_backups: they are then shown the name of each and asked." }
     );
     let mut lines = vec![
         t!("masterbrain 要把檔案傳到另一台電腦：", "masterbrain is to send files to another computer:"),
@@ -404,6 +410,11 @@ async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &s
     if !m.single {
         lines.extend(some(&m.some, 5, m.count as usize));
     }
+    if !m.backups.is_empty() {
+        // Every one of them. With more than a window shows, nobody is asked and nothing goes.
+        lines.push(t!("這些是資料庫備份，也會一起傳，裡面可能有客戶資料：", "These are database backups and go too. They may hold data about customers:"));
+        lines.extend(some(&m.backups, usize::MAX, m.backups.len()));
+    }
     if !m.held.is_empty() {
         lines.push(t!("這些不會傳，因為看起來像密碼、金鑰或資料庫備份：", "These stay behind, because they look like passwords, keys or database copies:"));
         lines.extend(some(&m.held, 5, m.held.len()));
@@ -413,7 +424,7 @@ async fn send_files(home: &Home, client: &Client, from: &str, to: &str, path: &s
     }
     lines.push(t!("不會蓋掉那邊的檔案，也不會打開或執行。", "Nothing there is replaced, and nothing is opened or run."));
     agreed(client, &lines).await?;
-    let v = ask(home, &Ask::FilesSend { from: a, to: b, path: m.path, anyway: false, seen: m.seen }).await?;
+    let v = ask(home, &Ask::FilesSend { from: a, to: b, path: m.path, anyway: false, backups, seen: m.seen }).await?;
     let mut out = format!("The user agreed. Transfer {} has started: {} files, {}. Use transfers to follow it.", v["id"].as_str().unwrap_or_default(), m.count, size(m.bytes));
     if !m.held.is_empty() {
         out += &format!("\nStayed behind, as they look like secrets or database copies: {}", m.held.iter().take(20).map(|h| word(h)).collect::<Vec<_>>().join(", "));

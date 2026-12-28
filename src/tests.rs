@@ -2324,11 +2324,11 @@ impl Node {
         panic!("the others are not known");
     }
     async fn weigh(&self, from: &str, to: &str, path: &str) -> Result<Value> {
-        self.ask(Ask::FilesWeigh { from: from.into(), to: to.into(), path: path.into(), anyway: false }).await
+        self.ask(Ask::FilesWeigh { from: from.into(), to: to.into(), path: path.into(), anyway: false, backups: false }).await
     }
     async fn send(&self, from: &str, to: &str, path: &str) -> Result<String> {
         let seen = self.weigh(from, to, path).await?["seen"].as_str().unwrap().to_string();
-        let v = self.ask(Ask::FilesSend { from: from.into(), to: to.into(), path: path.into(), anyway: false, seen }).await?;
+        let v = self.ask(Ask::FilesSend { from: from.into(), to: to.into(), path: path.into(), anyway: false, backups: false, seen }).await?;
         Ok(v["id"].as_str().unwrap().into())
     }
     async fn arrived(&self, id: &str) -> Value {
@@ -2397,7 +2397,7 @@ async fn files_go_straight_from_one_machine_to_another() {
     // What changed after the person looked does not go.
     let seen = laptop.weigh(&l, &p, &from).await.unwrap()["seen"].as_str().unwrap().to_string();
     write(Path::new(&from), "late.txt", "x");
-    assert!(laptop.ask(Ask::FilesSend { from: l, to: p, path: from, anyway: false, seen }).await.is_err());
+    assert!(laptop.ask(Ask::FilesSend { from: l, to: p, path: from, anyway: false, backups: false, seen }).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2440,7 +2440,7 @@ async fn a_machine_only_gives_what_its_own_person_opened() {
 
     // One that only works may not ask for anything, also not with a note of its own.
     let files = laptop.d.live_files().await;
-    for ask in [FileAsk::Look { path: String::new() }, FileAsk::Measure { path: inbox.clone(), anyway: false }, FileAsk::Progress] {
+    for ask in [FileAsk::Look { path: String::new() }, FileAsk::Measure { path: inbox.clone(), anyway: false, backups: false }, FileAsk::Progress] {
         assert!(files.answer(&p, ask).await.is_err());
     }
     let c = Carry {
@@ -2455,6 +2455,7 @@ async fn a_machine_only_gives_what_its_own_person_opened() {
         bytes: 3,
         list: String::new(),
         anyway: false,
+        backups: false,
         turn: 1,
         at: now(),
     };
@@ -2546,6 +2547,7 @@ async fn a_machine_that_does_not_play_fair_gets_nowhere() {
             bytes,
             list: hex(list.as_bytes()),
             anyway: false,
+            backups: false,
             turn: 1,
             at: now(),
         };
@@ -2625,6 +2627,61 @@ async fn an_ai_sends_files_only_after_a_clear_yes() {
     let (told, shown) = asked_by_ai(&host, "transfer_control", json!({ "id": id, "stop": false }), json!({ "action": "accept" })).await;
     assert!(told.is_err() && shown.is_empty());
     assert!(Path::new(&to).join("Plans").join("a.txt").is_file() && !Path::new(&to).join("Plans").join("my.key").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_sends_backups_only_when_the_person_saw_each_one() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let (_, server) = crate::daemon::serve(host.d.clone(), std::future::pending()).await.unwrap();
+    tokio::spawn(server);
+    let (h, p) = (host.d.me().unwrap(), pc.d.me().unwrap());
+    let (from, to, theirs) = (host.folder("Db"), pc.folder("In"), pc.folder("Theirs"));
+    for d in [&from, &theirs] {
+        write(Path::new(d), "erp.bak", "MSSQLBAK and more");
+        write(Path::new(d), "web.config.bak", "password=1");
+        write(Path::new(d), "my.key", "secret");
+    }
+    pc.exchange(&[&theirs], &to).await;
+    host.exchange(&[], &host.folder("In")).await;
+    host.knows(&[(&p, true, true), (&h, false, true)]).await;
+    let one = Path::new(&from).join("erp.bak").to_str().unwrap().to_string();
+    let yes = json!({ "action": "accept" });
+
+    // Not without a word about them. What to do then is said, and nobody is asked.
+    let (told, shown) = asked_by_ai(&host, "send_files", json!({ "path": one, "to": "pc" }), yes.clone()).await;
+    assert!(told.unwrap_err().to_string().contains("database_backups") && shown.is_empty());
+    // Nor from a computer that the person is not at, whoever asks.
+    let away = json!({ "path": theirs, "from": "pc", "to": "host", "database_backups": true });
+    let (told, shown) = asked_by_ai(&host, "send_files", away, yes.clone()).await;
+    assert!(told.unwrap_err().to_string().contains("the user is at") && shown.is_empty());
+    let v = host.ask(Ask::FilesWeigh { from: p.clone(), to: h.clone(), path: theirs, anyway: false, backups: true }).await.unwrap();
+    assert!(v["count"] == 0 && v["backups"] == json!([]) && v["held"].as_array().unwrap().len() == 3, "{v}");
+
+    let args = json!({ "path": from, "to": "pc", "database_backups": true });
+    let (told, shown) = asked_by_ai(&host, "send_files", args.clone(), json!({ "action": "decline" })).await;
+    assert!(told.unwrap_err().to_string().contains("did not agree"));
+    assert!(shown.len() == 1 && ["| erp.bak", "| web.config.bak", "| my.key"].iter().all(|w| shown[0].contains(w)), "{shown:?}");
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+
+    let (told, shown) = asked_by_ai(&host, "send_files", args, yes.clone()).await;
+    assert!(told.unwrap().contains("my.key") && shown.len() == 1);
+    let (told, _) = asked_by_ai(&host, "transfers", json!({ "wait_seconds": 30 }), json!({})).await;
+    let told = told.unwrap();
+    assert!(told.contains("[done]"), "{told}");
+    let there = |n: &str| Path::new(&to).join("Db").join(n).exists();
+    assert!(there("erp.bak") && !there("web.config.bak") && !there("my.key"));
+    // That yes was for that time.
+    let (told, shown) = asked_by_ai(&host, "send_files", json!({ "path": one, "to": "pc" }), yes.clone()).await;
+    assert!(told.is_err() && shown.is_empty());
+
+    // More than a window shows: nobody is asked about a part of them.
+    let many = host.folder("Many");
+    for i in 0..45 {
+        write(Path::new(&many), &format!("{i}.bak"), "TAPE and more");
+    }
+    let (told, shown) = asked_by_ai(&host, "send_files", json!({ "path": many, "to": "pc", "database_backups": true }), yes).await;
+    assert!(told.unwrap_err().to_string().contains("too long") && shown.is_empty());
 }
 
 // ---- The screen of another machine. See `desktop` ----

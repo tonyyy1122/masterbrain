@@ -69,6 +69,9 @@ pub struct Carry {
     pub list: String,
     /// The person wants files too that look like secrets.
     pub anyway: bool,
+    /// Of those, the person wants the database backups only.
+    #[serde(default)]
+    pub backups: bool,
     /// Goes up each time that the person lets it go on. Stopping it ends all up to that.
     pub turn: u64,
     pub at: u64,
@@ -98,12 +101,38 @@ pub struct Measured {
     /// Look like secrets or database copies. They stay behind, unless the person
     /// at that machine wants them sent anyway.
     pub held: Vec<String>,
+    /// Database backups that go along, because the person wants those.
+    #[serde(default)]
+    pub backups: Vec<String>,
     /// Stay behind because they cannot be read, or not be written elsewhere.
     pub left: Vec<String>,
     /// A hash over the list of files.
     pub list: String,
     /// A hash over all of the above, to tell whether it is still what the person saw.
     pub seen: String,
+}
+
+/// Which of the files that look like secrets go along.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Along {
+    Nothing,
+    Backups,
+    All,
+}
+
+impl Along {
+    pub fn wanted(anyway: bool, backups: bool) -> Along {
+        match (anyway, backups) {
+            (true, _) => Along::All,
+            (_, true) => Along::Backups,
+            _ => Along::Nothing,
+        }
+    }
+
+    /// Only the person at the machine that has the files can want them to go.
+    fn only_if(self, here: bool) -> Along {
+        if here { self } else { Along::Nothing }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,7 +203,12 @@ struct SentFiles {
 pub enum FileAsk {
     // From a control computer.
     Look { path: String },
-    Measure { path: String, anyway: bool },
+    Measure {
+        path: String,
+        anyway: bool,
+        #[serde(default)]
+        backups: bool,
+    },
     /// Connect to the other one and begin.
     Start { note: Signed, peer: HostAddr },
     Progress,
@@ -190,7 +224,16 @@ pub enum FileSay {
     Error { message: String },
     Listing { listing: Listing },
     /// With the list itself, so that nobody has to be believed about what is in it.
-    Measured { path: String, name: String, single: bool, files: Vec<Entry>, held: Vec<String>, left: Vec<String> },
+    Measured {
+        path: String,
+        name: String,
+        single: bool,
+        files: Vec<Entry>,
+        held: Vec<String>,
+        #[serde(default)]
+        backups: Vec<String>,
+        left: Vec<String>,
+    },
     Progress { all: Vec<Moving> },
     /// All of it has arrived, now or before, and is here.
     There { place: String },
@@ -293,8 +336,9 @@ fn name_of(path: &Path) -> String {
 }
 
 /// Lists what is in a file or folder. Links are left out: they could lead elsewhere.
-fn walk(root: &Path, own: &Path, anyway: bool) -> Result<(Vec<Entry>, Measured)> {
+fn walk(root: &Path, own: &Path, along: Along) -> Result<(Vec<Entry>, Measured)> {
     let (secret, fine) = crate::project::secrets()?;
+    let never = crate::project::never_backups()?;
     let meta = std::fs::metadata(root)?;
     let mut m = Measured { path: plain(root), name: name_of(root), single: meta.is_file(), ..Default::default() };
     let mut list = vec![];
@@ -332,9 +376,13 @@ fn walk(root: &Path, own: &Path, anyway: bool) -> Result<(Vec<Entry>, Measured)>
         }
         // By the whole path, so that what is in .ssh is one even if .ssh itself was named.
         if secret.is_match(e.path()) && !fine.is_match(e.path()) {
-            m.held.push(shown.clone());
-            if !anyway {
-                continue;
+            if along == Along::Backups && !never.is_match(e.path()) && crate::project::is_backup(e.path()) {
+                m.backups.push(shown.clone());
+            } else {
+                m.held.push(shown.clone());
+                if along != Along::All {
+                    continue;
+                }
             }
         }
         if let Ok(meta) = e.metadata() {
@@ -560,11 +608,12 @@ impl Files {
         Ok(Listing { path: plain(&dir), up: Some(up.unwrap_or_default()), items, more })
     }
 
-    fn measure(&self, path: &str, who: &str, anyway: bool) -> Result<FileSay> {
-        let (files, mut m) = walk(&self.may_take(path, who)?, &self.own(), anyway && who == self.me())?;
+    fn measure(&self, path: &str, who: &str, along: Along) -> Result<FileSay> {
+        // The backups are not cut short: the person is to see every one of them.
+        let (files, mut m) = walk(&self.may_take(path, who)?, &self.own(), along.only_if(who == self.me()))?;
         m.held.truncate(200);
         m.left.truncate(200);
-        Ok(FileSay::Measured { path: m.path, name: m.name, single: m.single, files, held: m.held, left: m.left })
+        Ok(FileSay::Measured { path: m.path, name: m.name, single: m.single, files, held: m.held, backups: m.backups, left: m.left })
     }
 
     // ---- Requests from other machines, and from this one ----
@@ -643,8 +692,8 @@ impl Files {
         let (me, by) = (self.clone(), who.to_string());
         match ask {
             FileAsk::Look { path } => Ok(FileSay::Listing { listing: tokio::task::spawn_blocking(move || me.look(&path, &by)).await?? }),
-            FileAsk::Measure { path, anyway } => {
-                tokio::task::spawn_blocking(move || me.measure(&path, &by, anyway)).await?
+            FileAsk::Measure { path, anyway, backups } => {
+                tokio::task::spawn_blocking(move || me.measure(&path, &by, Along::wanted(anyway, backups))).await?
             }
             FileAsk::Start { note, peer } => {
                 ensure!(note.by == who, "signed by another machine");
@@ -899,8 +948,8 @@ impl Files {
 
     async fn give(&self, c: &Carry, by: &str, tx: &mut SendStream, rx: &mut RecvStream, turn: u64) -> Result<()> {
         let root = self.may_take(&c.path, by).map_err(stuck)?;
-        let (from, own, anyway) = (root.clone(), self.own(), c.anyway && by == self.me());
-        let list = tokio::task::spawn_blocking(move || walk(&from, &own, anyway)).await?.map_err(stuck)?.0;
+        let (from, own, along) = (root.clone(), self.own(), Along::wanted(c.anyway, c.backups).only_if(by == self.me()));
+        let list = tokio::task::spawn_blocking(move || walk(&from, &own, along)).await?.map_err(stuck)?.0;
         if hash_of(&list)? != c.list {
             return Err(stuck(t!("核准之後，裡面的檔案改過了。請重新傳一次", "files in it have changed since this was approved; send it again")));
         }
@@ -1136,7 +1185,7 @@ impl Files {
     }
 
     /// What would be sent, and whether it could be.
-    pub async fn weigh(self: &Arc<Self>, o: &Overview, from: &str, to: &str, path: &str, anyway: bool) -> Result<Measured> {
+    pub async fn weigh(self: &Arc<Self>, o: &Overview, from: &str, to: &str, path: &str, along: Along) -> Result<Measured> {
         let (a, b) = (self.machine(o, from)?, self.machine(o, to)?);
         ensure!(from != to, t!("兩台是同一台電腦", "both are the same computer"));
         ensure!(
@@ -1147,23 +1196,24 @@ impl Files {
                 b.name
             )
         );
-        let said = self.on(&a.resources.files.at, FileAsk::Measure { path: path.into(), anyway }).await?;
-        let FileSay::Measured { path, name, single, files, held, left } = said else { bail!("unexpected reply") };
+        let said = self.on(&a.resources.files.at, FileAsk::Measure { path: path.into(), anyway: along == Along::All, backups: along == Along::Backups }).await?;
+        let FileSay::Measured { path, name, single, files, held, backups, left } = said else { bail!("unexpected reply") };
         // Counted here. What another machine says about its list is not taken over.
         ensure!(fine(&files, single) && can_go(&name) && !name.contains('/'), "that computer gave a list that cannot be right");
         ensure!(!path.chars().any(unseen), t!("路徑裡有看不見的字元，不能傳", "there are letters in the path that cannot be seen, so it is not sent"));
-        let mut m = Measured { path, name, single, held, left, ..Default::default() };
+        let mut m = Measured { path, name, single, held, backups, left, ..Default::default() };
         m.sum_up(&files)?;
         ensure!(m.count > 0 || !m.held.is_empty(), t!("裡面沒有可以傳的檔案", "there are no files in it that could be sent"));
         Ok(m)
     }
 
     /// Signs and starts what the person has agreed to. `seen` names what they saw.
-    pub async fn send(self: &Arc<Self>, o: &Overview, from: &str, to: &str, path: &str, anyway: bool, seen: &str) -> Result<String> {
-        let m = self.weigh(o, from, to, path, anyway).await?;
+    pub async fn send(self: &Arc<Self>, o: &Overview, from: &str, to: &str, path: &str, along: Along, seen: &str) -> Result<String> {
+        let m = self.weigh(o, from, to, path, along).await?;
         ensure!(m.seen == seen, t!("檔案剛改過，請再看一次", "the files have just changed; look at them again"));
         ensure!(m.count > 0, t!("裡面沒有可以傳的檔案", "there are no files in it that could be sent"));
         let id: String = (0..10).map(|_| rand::random_range(b'a'..=b'z') as char).collect();
+        let along = along.only_if(from == self.me());
         let c = Carry {
             group: self.trust.get()?.group,
             id: id.clone(),
@@ -1175,7 +1225,8 @@ impl Files {
             count: m.count,
             bytes: m.bytes,
             list: m.list,
-            anyway: anyway && from == self.me(),
+            anyway: along == Along::All,
+            backups: along == Along::Backups,
             turn: 1,
             at: now(),
         };
@@ -1324,13 +1375,45 @@ mod tests {
             write(d.path(), n, "x");
         }
         let root = std::fs::canonicalize(d.path()).unwrap();
-        let (list, m) = walk(&root, Path::new("/none"), false).unwrap();
+        let (list, m) = walk(&root, Path::new("/none"), Along::Nothing).unwrap();
         assert_eq!((list.len(), m.count, m.held.len()), (1, 1, 2));
-        assert_eq!(walk(&root, Path::new("/none"), true).unwrap().1.count, 3);
+        assert_eq!(walk(&root, Path::new("/none"), Along::All).unwrap().1.count, 3);
         // Also when the folder itself is what was named, or one file.
-        assert_eq!(walk(&root.join(".ssh"), Path::new("/none"), false).unwrap().1.count, 0);
-        let one = walk(&root.join("a.txt"), Path::new("/none"), false).unwrap();
+        assert_eq!(walk(&root.join(".ssh"), Path::new("/none"), Along::Nothing).unwrap().1.count, 0);
+        let one = walk(&root.join("a.txt"), Path::new("/none"), Along::Nothing).unwrap();
         assert!(one.1.single && one.0[0].path == "a.txt" && one.1.name == "a.txt");
+    }
+
+    #[test]
+    fn only_what_is_a_backup_goes_as_one() {
+        let d = temp();
+        for (n, t) in [
+            ("a.txt", "x"),
+            ("db/erp.bak", "MSSQLBAK and more"),
+            ("db/old.BAK", "TAPE and more"),
+            ("db/pg.dump", "PGDMP and more"),
+            // Called a backup, but not one of a database.
+            ("web.config.bak", "password=1"),
+            ("empty.bak", ""),
+            // One of a database, but where or what it is called says more.
+            (".ssh/erp.bak", "MSSQLBAK and more"),
+            (".env.bak", "MSSQLBAK and more"),
+            ("my.key", "MSSQLBAK and more"),
+            // In use rather than a backup.
+            ("db/erp.mdf", "x"),
+        ] {
+            write(d.path(), n, t);
+        }
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let (list, mut m) = walk(&root, Path::new("/none"), Along::Backups).unwrap();
+        assert_eq!(list.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["a.txt", "db/erp.bak", "db/old.BAK", "db/pg.dump"]);
+        m.backups.sort();
+        assert_eq!(m.backups, ["db/erp.bak", "db/old.BAK", "db/pg.dump"]);
+        assert_eq!(m.held.len(), 6, "{:?}", m.held);
+        // Not unless they are asked for, and all of them only on the page.
+        let (list, m) = walk(&root, Path::new("/none"), Along::Nothing).unwrap();
+        assert!(list.len() == 1 && m.backups.is_empty() && m.held.len() == 9);
+        assert_eq!(walk(&root, Path::new("/none"), Along::All).unwrap().0.len(), 10);
     }
 
     #[test]

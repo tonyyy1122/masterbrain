@@ -4,7 +4,7 @@
 use crate::blobs::Store;
 use crate::config::{Config, Home, Role, TestVm, read_json, write_json, write_private};
 use crate::desktop::Desktop;
-use crate::files::Files;
+use crate::files::{Along, Files};
 use crate::git::{self, Merge, Place};
 use crate::hub::Hub;
 use crate::near::{self, Looking, Offer, Tasks};
@@ -126,6 +126,8 @@ pub enum Ask {
         path: String,
         #[serde(default)]
         anyway: bool,
+        #[serde(default)]
+        backups: bool,
     },
     /// Sends it, if it is still what the person saw.
     FilesSend {
@@ -134,6 +136,8 @@ pub enum Ask {
         path: String,
         #[serde(default)]
         anyway: bool,
+        #[serde(default)]
+        backups: bool,
         seen: String,
     },
     FilesAgain {
@@ -1236,13 +1240,13 @@ impl Daemon {
                 let (files, o) = self.files().await?;
                 Ok(json!(files.look_at(&o, &machine, &path).await?))
             }
-            Ask::FilesWeigh { from, to, path, anyway } => {
+            Ask::FilesWeigh { from, to, path, anyway, backups } => {
                 let (files, o) = self.files().await?;
-                Ok(json!(files.weigh(&o, &from, &to, &path, anyway).await?))
+                Ok(json!(files.weigh(&o, &from, &to, &path, Along::wanted(anyway, backups)).await?))
             }
-            Ask::FilesSend { from, to, path, anyway, seen } => {
+            Ask::FilesSend { from, to, path, anyway, backups, seen } => {
                 let (files, o) = self.files().await?;
-                Ok(json!({ "id": files.send(&o, &from, &to, &path, anyway, &seen).await? }))
+                Ok(json!({ "id": files.send(&o, &from, &to, &path, Along::wanted(anyway, backups), &seen).await? }))
             }
             Ask::FilesAgain { id } => {
                 let (files, o) = self.files().await?;

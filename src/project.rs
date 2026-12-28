@@ -42,6 +42,8 @@ const SECRETS: &[&str] = &[
     ".ssh/",
 ];
 const NOT_SECRETS: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+/// Those of the above that are database backups, if what is in them says so too.
+const BACKUPS: &[&str] = &["*.bak", "*.bacpac", "*.dump"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -260,6 +262,30 @@ pub struct Scan {
 /// What looks like a secret, and what only does so by its name.
 pub fn secrets() -> Result<(GlobSet, GlobSet)> {
     Ok((patterns(SECRETS)?, patterns(NOT_SECRETS)?))
+}
+
+/// What looks like a secret by more than the name of a backup, such as anything in .ssh.
+pub fn never_backups() -> Result<GlobSet> {
+    let rest: Vec<&str> = SECRETS.iter().copied().filter(|s| !BACKUPS.contains(s)).collect();
+    patterns(&rest)
+}
+
+/// Whether a file is a database backup by its name and by how it begins. The name alone
+/// would let others pass, such as an old copy of a file with passwords.
+pub fn is_backup(path: &Path) -> bool {
+    use std::io::Read;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let starts: &[&[u8]] = match ext.as_str() {
+        // SQL Server, without and with compression.
+        "bak" => &[b"TAPE", b"MSSQLBAK"],
+        "bacpac" => &[b"PK\x03\x04"],
+        // PostgreSQL.
+        "dump" => &[b"PGDMP"],
+        _ => return false,
+    };
+    let mut head = vec![];
+    let read = std::fs::File::open(path).and_then(|f| f.take(8).read_to_end(&mut head));
+    read.is_ok() && starts.iter().any(|s| head.starts_with(s))
 }
 
 /// Lists a project's files and stores their content, leaving out what git
