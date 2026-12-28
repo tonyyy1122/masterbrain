@@ -139,7 +139,7 @@ When work that was sent from this computer is done or failed, a notice says so, 
 2. On a control computer's **Files** page, choose from which computer to which, then the file or folder. Look at the list and press **Send to …**.
 3. To fetch files from another computer, first press **Open a folder…** on that computer's **Files** page.
 
-If the connection breaks, it goes on by itself. One that stopped or did not finish goes on with **Go on**, without starting over; what has arrived is kept for 7 days. You can also tell Claude “send this folder to pc”: a window lists what would go, and nothing is sent until you choose **Accept**. The host and both computers need a version that has the **Files** page.
+If the connection breaks, it goes on by itself. One that stopped or did not finish goes on with **Go on**, without starting over; what has arrived is kept for 7 days. You can also tell Claude “send this folder to pc”: a window lists what would go, and nothing is sent until you choose **Accept**. Database backups on this computer can go that way too, if you say so, as in “send this backup to pc”. The host and both computers need a version that has the **Files** page.
 
 ## 8. Open the screen of another computer
 
