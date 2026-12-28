@@ -17,6 +17,9 @@ pub const ALPN_OFFER: &[u8] = b"masterbrain-offer/1";
 /// Files from one machine straight to another. See `files`.
 pub const ALPN_FILES: &[u8] = b"masterbrain-files/1";
 
+/// The screen of one machine on another. See `desktop`.
+pub const ALPN_DESKTOP: &[u8] = b"masterbrain-desktop/1";
+
 #[cfg(not(feature = "drill"))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "drill")]
@@ -548,6 +551,23 @@ pub struct Resources {
     pub install: InstallView,
     #[serde(default)]
     pub files: FilesView,
+    #[serde(default)]
+    pub desktop: DesktopView,
+}
+
+/// Whether the screen of a machine can be opened from a control computer. It is reached
+/// where its files are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopView {
+    /// Not so for a version that cannot do this yet.
+    pub known: bool,
+    /// The person has opened it, on the machine's own page.
+    pub on: bool,
+    /// What Windows there says. "ready", "shut" (Remote Desktop is off), "policy"
+    /// (someone laid down that it stays off), "home" (an edition without it), "none"
+    /// (not Windows).
+    pub state: String,
 }
 
 /// What the others have to know to exchange files with a machine.

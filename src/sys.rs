@@ -92,6 +92,7 @@ impl Sampler {
             kits: vec![],
             install: Default::default(),
             files: Default::default(),
+            desktop: Default::default(),
         }
     }
 

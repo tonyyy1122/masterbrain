@@ -3,6 +3,7 @@
 
 use crate::blobs::Store;
 use crate::config::{Config, Home, Role, TestVm, read_json, write_json, write_private};
+use crate::desktop::Desktop;
 use crate::files::Files;
 use crate::git::{self, Merge, Place};
 use crate::hub::Hub;
@@ -147,6 +148,15 @@ pub enum Ask {
         share: Option<Vec<String>>,
         inbox: Option<String>,
     },
+    // The screen of another machine. See `desktop`.
+    /// Opens a door to it here, and Windows' own program for it.
+    DesktopOpen {
+        machine: String,
+    },
+    /// Whether control computers may open the screen of this machine. From its own page only.
+    DesktopSet {
+        on: bool,
+    },
     ProjectLook {
         path: String,
     },
@@ -245,6 +255,7 @@ struct Live {
     worker: Arc<Worker>,
     hub: Option<Arc<Hub>>,
     files: Arc<Files>,
+    desktop: Arc<Desktop>,
     ep: iroh::Endpoint,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -432,7 +443,7 @@ impl Daemon {
             // Paired by a version that took the host's word for everything.
             config.role = Role::New;
             self.home.update(|c| {
-                (c.role, c.host, c.grants, c.remote) = (Role::New, HostAddr::default(), Grants::default(), false);
+                (c.role, c.host, c.grants, c.remote, c.desktop) = (Role::New, HostAddr::default(), Grants::default(), false, false);
                 Ok(())
             })?;
         }
@@ -462,13 +473,14 @@ impl Daemon {
             })?;
         }
         let files = Files::new(self.home.clone(), self.trust.clone(), key.clone(), ep.clone());
+        let desktop = Desktop::new(self.home.clone(), self.trust.clone(), &key, ep.clone());
         let f = files.clone();
         tokio::task::spawn_blocking(move || f.clean());
         let mut tasks = vec![];
         let (link, hub) = if is_host {
             let hub = Hub::open(&self.home, &key, config.name.clone())?;
             self.trust.set(Some(hub.rules()))?;
-            tasks.push(tokio::spawn(hub.clone().listen(ep.clone(), files.clone())));
+            tasks.push(tokio::spawn(hub.clone().listen(ep.clone(), files.clone(), desktop.clone())));
             let h = hub.clone();
             tasks.push(tokio::spawn(async move {
                 h.clean();
@@ -484,7 +496,7 @@ impl Daemon {
         } else {
             let link = Link::remote(ep.clone(), config.host.clone());
             tasks.push(tokio::spawn(remember_host(self.home.clone(), link.clone())));
-            tasks.push(tokio::spawn(files.clone().listen()));
+            tasks.push(tokio::spawn(files.clone().listen(desktop.clone())));
             (link, None)
         };
         let worker = Worker::new(self.home.clone(), link.clone(), key, self.trust.clone(), self.updates.clone(), files.clone())?;
@@ -493,7 +505,7 @@ impl Daemon {
         if cfg!(not(test)) {
             tasks.push(tokio::spawn(crate::notify::run(self.home.clone(), link.clone(), ep.id().to_string())));
         }
-        *self.live.write().await = Some(Live { link, worker, hub, files, ep, tasks });
+        *self.live.write().await = Some(Live { link, worker, hub, files, desktop, ep, tasks });
         Ok(())
     }
 
@@ -502,6 +514,7 @@ impl Daemon {
         if let Some(l) = self.live.write().await.take() {
             l.worker.stop_all();
             l.files.stop_all();
+            l.desktop.stop_all();
             for t in l.tasks {
                 t.abort();
             }
@@ -539,6 +552,10 @@ impl Daemon {
     #[cfg(test)]
     pub async fn live_files(&self) -> Arc<Files> {
         self.live.read().await.as_ref().unwrap().files.clone()
+    }
+    #[cfg(test)]
+    pub async fn live_desktop(&self) -> Arc<Desktop> {
+        self.live.read().await.as_ref().unwrap().desktop.clone()
     }
     #[cfg(test)]
     pub async fn live_hub(&self) -> Arc<Hub> {
@@ -582,7 +599,8 @@ impl Daemon {
         let live = self.live.read().await;
         // Files can take hours. Until they are there, other work goes on as well.
         let idle = live.as_ref().is_none_or(|l| {
-            let still = l.files.idle();
+            // Nor is a screen taken away from the person who is working on it.
+            let still = l.files.idle() && l.desktop.idle();
             l.worker.rest(yes && still) && still
         });
         let joining = self.joining.lock().unwrap().is_some();
@@ -972,7 +990,7 @@ impl Daemon {
         self.home.update(|c| {
             (c.role, c.name, c.relay, c.host) = (Role::Member, name, relay, addr);
             // What another host was allowed to have done here is not passed on.
-            (c.grants, c.remote) = (Grants::default(), remote);
+            (c.grants, c.remote, c.desktop) = (Grants::default(), remote, false);
             Ok(())
         })?;
         crate::remote::forget(&self.home);
@@ -1120,7 +1138,7 @@ impl Daemon {
                     ensure!(c.role == Role::Member, t!("主機不能離開自己", "the host cannot leave itself"));
                     c.role = Role::New;
                     c.host = HostAddr::default();
-                    (c.grants, c.remote) = (Grants::default(), false);
+                    (c.grants, c.remote, c.desktop) = (Grants::default(), false, false);
                     Ok(())
                 })?;
                 self.trust.set(None)?;
@@ -1241,6 +1259,28 @@ impl Daemon {
                 let files = live.as_ref().context(t!("masterbrain 還沒設定好，請先打開它的頁面", "masterbrain is not set up yet; open its page first"))?.files.clone();
                 drop(live);
                 tokio::task::spawn_blocking(move || files.set(share, inbox)).await??;
+                Box::pin(self.ask(Ask::Recheck)).await
+            }
+            Ask::DesktopOpen { machine } => {
+                let (desktop, link) = {
+                    let live = self.live.read().await;
+                    let l = live.as_ref().context(t!("masterbrain 還沒設定好，請先打開它的頁面", "masterbrain is not set up yet; open its page first"))?;
+                    (l.desktop.clone(), l.link.clone())
+                };
+                let Reply::Overview(o) = link.call(&Request::Overview).await? else { bail!("unexpected reply") };
+                // One that has just joined may not be on the list here yet.
+                if o.rules != self.trust.get()?.seq {
+                    self.trust.catch_up(&link).await?;
+                }
+                let at = desktop.open(&o, &machine).await?;
+                Ok(json!({ "at": at, "shown": crate::desktop::show(at)? }))
+            }
+            Ask::DesktopSet { on } => {
+                self.home.update(|c| {
+                    ensure!(c.role != Role::New, t!("masterbrain 還沒設定好，請先打開它的頁面", "masterbrain is not set up yet; open its page first"));
+                    c.desktop = on;
+                    Ok(())
+                })?;
                 Box::pin(self.ask(Ask::Recheck)).await
             }
             Ask::Snapshots { vmx } if hyperv::ours(&vmx) => Ok(json!({ "snapshots": tokio::task::spawn_blocking(move || hyperv::snapshots(&vmx)).await?? })),
@@ -1529,6 +1569,7 @@ impl Daemon {
             out["reachable"] = json!(net::reachable(&l.ep));
         }
         out["check"] = serde_json::to_value(l.worker.latest())?;
+        out["desktop"] = json!({ "on": config.desktop, "by": l.desktop.watching() });
         let (disks, claude) = l.worker.own();
         out["disks"] = json!(disks);
         out["claude"] = json!(claude);

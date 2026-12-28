@@ -760,7 +760,45 @@ function machine() {
         meter(k.total_mb - k.free_mb, k.total_mb)]))),
     jobs.map((j) => el("div", { class: "blue small" }, T("正在做：", "Working on: ") + `${j.project} / ${j.name}` + (j.step ? ` (${j.step})` : ""))),
     dim(can.length ? T("可以做：", "May do: ") + list(can) : T("還沒允許它做任何工作", "Not allowed to do any work yet")),
-    (r.vms || []).filter((v) => v.running || v.test).map(vmLine))];
+    (r.vms || []).filter((v) => v.running || v.test).map(vmLine),
+    screenOf(m))];
+}
+
+/** Opening the screen of another computer, or why that does not work yet. */
+function screenOf(m) {
+  const r = m.resources, d = r.desktop;
+  if (m.id === S.me || !S.overview?.owner || r.os !== "windows") return null;
+  const why = !d?.known ? T("這台或主機更新後，才能從這裡打開它的畫面。", "Its screen can be opened from here once it and the host are updated.")
+    : d.state === "home" ? T("這台是 Windows 家用版，不能用遠端桌面連進去。", "This computer has a Home edition of Windows, which cannot be reached with Remote Desktop.")
+    : d.state === "policy" ? T("那台的 Windows 被原則設定成不准遠端桌面，要由設定原則的人改。", "A policy on that computer forbids Remote Desktop. Whoever set the policy has to change it.")
+    : !d.on ? T("要在這裡打開它的畫面，先到那台自己的頁面，在「電腦群」點它自己，打開「遠端桌面」。", "To open its screen here, first go to its own page, choose it under Computers and turn on Remote Desktop.")
+    : d.state !== "ready" ? T("那台的 Windows 還沒打開遠端桌面。它自己的頁面寫了怎麼打開。", "Remote Desktop is off in Windows on that computer. Its own page says how to turn it on.") : "";
+  if (why) return dim(why);
+  return el("div", { class: "row acts" }, button(T("遠端桌面", "Remote Desktop"), async () => {
+    const v = await ask("desktop_open", { machine: m.id });
+    return v.shown ? T(`正在打開 ${m.name} 的畫面。請用那台的 Windows 帳號和密碼登入，PIN 碼不能用。`, `Opening the screen of ${m.name}. Sign in with the Windows account and password of that computer; a PIN does not work.`)
+      : T(`通道開好了。用這台的遠端桌面程式連到 ${v.at}`, `The way is open. Connect to ${v.at} with a Remote Desktop program on this computer.`);
+  }, "main"), dim(T("用完直接關視窗，不要在裡面登出，不然那台的 masterbrain 會停下來。", "When done, just close the window. Signing out in it would end masterbrain on that computer.")));
+}
+
+/** Whether a control computer may open the screen of this one. Only set here. */
+function screen() {
+  const state = S.check.desktop?.state, on = S.desktop?.on, by = S.desktop?.by || [];
+  if (S.check.os !== "windows" || !S.desktop) return null;
+  return el("div", { class: "card" },
+    el("h3", {}, T("遠端桌面", "Remote Desktop")),
+    state === "home" ? p(T("這台是 Windows 家用版，不能讓別台打開它的畫面。它可以打開別台的。", "This computer has a Home edition of Windows, so others cannot open its screen. It can open theirs.")) : [
+      p(on ? T("指揮電腦可以打開這台的畫面。每次還是要輸入這台的 Windows 帳號和密碼。", "A control computer can open the screen of this one. It still takes the Windows account and password of this computer each time.")
+        : T("現在別台不能打開這台的畫面。打開後，指揮電腦可以，但還是要輸入這台的 Windows 帳號和密碼。", "Others cannot open the screen of this computer now. Once this is on, a control computer can, with the Windows account and password of this one.")),
+      by.length > 0 && el("div", { class: "blue" }, T(`現在連著：${list(by.map(nameOf))}`, `Connected now: ${list(by.map(nameOf))}`)),
+      el("div", { class: "row acts" }, on ? button(T("關掉", "Turn off"), () => ask("desktop_set", { on: false })) : button(T("讓指揮電腦打開這台的畫面", "Let a control computer open this screen"), () => ask("desktop_set", { on: true }), "main")),
+      state === "policy" && el("div", { class: "amber" }, T("這台的 Windows 被原則設定成不准遠端桌面，要由設定原則的人（通常是公司的資訊人員）改。", "A policy on this computer forbids Remote Desktop. Whoever set the policy, usually the company’s IT staff, has to change it.")),
+      on && state === "shut" && el("div", { class: "found" },
+        el("div", { class: "amber" }, T("還差一步：Windows 自己的遠端桌面是關的，或它的服務沒在執行。", "One more step: Windows’ own Remote Desktop is off, or its service is not running.")),
+        p(T("在開始功能表找 PowerShell，按右鍵選「以系統管理員身分執行」，貼上這一行，再按上面的「重新檢查」。", "Find PowerShell in the Start menu, right-click it and choose “Run as administrator”, paste this line, then press “Check again” above.")),
+        command("Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server' fDenyTSConnections 0; Set-Service TermService -StartupType Automatic; Start-Service TermService"),
+        dim(T("這一行不會動防火牆，所以平常只有 masterbrain 連得到。如果在 Windows 設定裡打開，同一個網路的電腦也能連。", "It leaves the firewall as it is, so usually only masterbrain can reach it. If you turn it on in Windows Settings instead, computers on the same network can too."))),
+      dim(T("只能在這一頁改。Claude 沒有改這裡的工具。", "This can only be changed on this page. Claude has no tool for it."))]);
 }
 
 /** Build tools that a computer lacks, and putting them there. */
@@ -993,6 +1031,7 @@ function here() {
       (S.vm_files || []).filter(([, f]) => !marked.has(f)).map(vmForm),
       !(S.vm_files || []).length && dim(T("沒有找到虛擬機。", "No virtual machines were found."))),
     disks(),
+    screen(),
   ];
 }
 
@@ -1430,11 +1469,11 @@ function draw() {
   const on = page === "computers" ? picked() : null, r = on?.resources;
   $("here").hidden = on?.id !== S.me;
   part("machines", [on?.id, group().map((m) => [m.id, m.name, doing(m), m.resources && [m.resources.free_mb >> 8, Math.round(m.resources.cpu_busy * 20), m.resources.grants.cpu_percent], m.limit_mb]), S.host_id, S.devices?.length, !!S.adding || !!S.left], machines);
-  part("machine", [on?.id, S.devices?.map((d) => [d.id, d.owner]), S.host_id, on && [on.online, on.name, on.available_mb >> 7, on.jobs_mb, on.limit_mb], r && [r.free_mb >> 7, Math.round(r.cpu_busy * 20), r.gpus?.map((c) => [c.id, c.used_mb >> 7, Math.round(c.busy * 20)]), r.grants, r.vms, r.version, r.disks?.map((d) => [d.path, d.work, d.free_mb >> 9])], o?.jobs.filter((j) => j.machine === on?.id && (j.state === "running" || j.state === "kept")).map((j) => [j.id, j.step]), Math.floor(tick / 12)], machine);
+  part("machine", [on?.id, S.devices?.map((d) => [d.id, d.owner]), S.host_id, on && [on.online, on.name, on.available_mb >> 7, on.jobs_mb, on.limit_mb], r && [r.free_mb >> 7, Math.round(r.cpu_busy * 20), r.gpus?.map((c) => [c.id, c.used_mb >> 7, Math.round(c.busy * 20)]), r.grants, r.vms, r.version, r.desktop, r.disks?.map((d) => [d.path, d.work, d.free_mb >> 9])], o?.owner, o?.jobs.filter((j) => j.machine === on?.id && (j.state === "running" || j.state === "kept")).map((j) => [j.id, j.step]), Math.floor(tick / 12)], machine);
   // Without what changes all the time, so that it is not redrawn under a question.
   part("set", [on?.id, r && [r.os, r.grants, r.vms, r.remote?.on, r.version, r.tools, r.kits, r.install, !!r.vmware, !!r.hyperv, r.gpus?.length, r.disks?.map((d) => [d.path, d.work, d.no, d.free_mb >> 10])], S.setting?.[on?.id], S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, o?.machines.find((m) => m.id === S.host_id)?.resources.version], setMachine);
   const c = S.check;
-  part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.gpus?.length, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), S.claude, Object.keys(S.projects)[0]], here);
+  part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.gpus?.length, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), c?.desktop, S.desktop, S.desktop?.by?.map(nameOf), S.claude, Object.keys(S.projects)[0]], here);
   part("other", [S.role, !!c, S.is_host, S.remote, S.autostart, S.notify, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], other);
   part("send", [S.role, S.me, o?.owner, sending, group().map((m) => [m.id, m.name, m.online, m.resources?.files?.takes, !!m.resources?.files?.at?.id])], sendFiles);
   part("moves", [moves, o?.owner, group().map((m) => [m.id, m.name])], movesView);

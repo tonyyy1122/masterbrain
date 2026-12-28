@@ -2626,3 +2626,176 @@ async fn an_ai_sends_files_only_after_a_clear_yes() {
     assert!(told.is_err() && shown.is_empty());
     assert!(Path::new(&to).join("Plans").join("a.txt").is_file() && !Path::new(&to).join("Plans").join("my.key").exists());
 }
+
+// ---- The screen of another machine. See `desktop` ----
+
+/// Stands in for Remote Desktop: says back what it hears, and counts who came.
+async fn echo() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (port, came) = (l.local_addr().unwrap().port(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let n = came.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    (port, came)
+}
+
+/// Whether what is said on it comes back.
+async fn answers(s: &mut tokio::net::TcpStream) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut back = [0; 5];
+    s.write_all(b"hello").await.is_ok() && matches!(tokio::time::timeout(Duration::from_secs(15), s.read_exact(&mut back)).await, Ok(Ok(_))) && back == *b"hello"
+}
+
+/// Whether the other end lets go of it, without anything being said.
+async fn ends(s: &mut tokio::net::TcpStream) -> bool {
+    use tokio::io::AsyncReadExt;
+    matches!(tokio::time::timeout(Duration::from_secs(20), s.read(&mut [0; 5])).await, Ok(Ok(0) | Err(_)))
+}
+
+impl Node {
+    async fn screen(&self, of: &str) -> Result<tokio::net::TcpStream> {
+        let v = self.ask(Ask::DesktopOpen { machine: of.into() }).await?;
+        // Only Windows has a program for it, and no test opens one.
+        assert_eq!(v["shown"], false);
+        let at: std::net::SocketAddr = v["at"].as_str().unwrap().parse().unwrap();
+        assert!(at.ip().is_loopback(), "nobody else on the network may come in: {at}");
+        Ok(tokio::net::TcpStream::connect(at).await?)
+    }
+    async fn pretend(&self, port: u16) {
+        *self.d.live_desktop().await.pretend.lock().unwrap() = Some(port);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_is_opened_only_where_its_own_person_allows_it() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let (h, l, p) = (host.d.me().unwrap(), laptop.d.me().unwrap(), pc.d.me().unwrap());
+    let (port, came) = echo().await;
+    host.pretend(port).await;
+    pc.pretend(port).await;
+    laptop.knows(&[(&p, false, false), (&h, false, false)]).await;
+
+    // Off at first, on every machine, and then nothing on it is even touched.
+    for m in [&h, &p] {
+        assert!(laptop.screen(m).await.is_err());
+    }
+    assert_eq!(came.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(laptop.screen(&l).await.is_err(), "its own");
+
+    pc.ask(Ask::DesktopSet { on: true }).await.unwrap();
+    let mut one = laptop.screen(&p).await.unwrap();
+    assert!(answers(&mut one).await);
+    // The program for it connects more than once, by the same door.
+    let mut two = tokio::net::TcpStream::connect(one.peer_addr().unwrap()).await.unwrap();
+    assert!(answers(&mut two).await && answers(&mut one).await);
+    assert_eq!(laptop.screen(&p).await.unwrap().peer_addr().unwrap(), one.peer_addr().unwrap());
+    let much: Vec<u8> = (0..5_000_000u32).map(|n| (n / 3) as u8).collect();
+    let (mut r, mut w) = two.split();
+    let mut back = vec![0; much.len()];
+    let (a, b) = tokio::join!(w.write_all(&much), r.read_exact(&mut back));
+    assert!(a.is_ok() && b.is_ok() && back == much);
+
+    // It shows on both, and no new version takes over meanwhile.
+    assert_eq!(pc.ask(Ask::State).await.unwrap()["desktop"], json!({ "on": true, "by": [l] }));
+    for n in [&laptop, &pc] {
+        assert!(!n.d.live_desktop().await.idle());
+    }
+
+    // Turned off, it also ends what is going on.
+    pc.ask(Ask::DesktopSet { on: false }).await.unwrap();
+    assert!(ends(&mut one).await && ends(&mut two).await);
+    assert!(laptop.screen(&p).await.is_err());
+    for n in 0.. {
+        if laptop.d.live_desktop().await.idle() && pc.d.live_desktop().await.idle() {
+            break;
+        }
+        assert!(n < 150, "it still counts as going on");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // The host is reached the same way. Where nothing answers, no window opens.
+    host.ask(Ask::DesktopSet { on: true }).await.unwrap();
+    assert!(answers(&mut laptop.screen(&h).await.unwrap()).await);
+    let nobody = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    host.pretend(nobody).await;
+    assert!(laptop.screen(&h).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_control_computer_gets_to_a_screen() {
+    use crate::desktop::DesktopAsk;
+    let host = Node::host(&lan()).await;
+    let laptop = Node::member(&lan(), &host, "laptop", true).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let other = Node::member(&lan(), &host, "other", false).await;
+    let (l, p) = (laptop.d.me().unwrap(), pc.d.me().unwrap());
+    let (port, came) = echo().await;
+    pc.pretend(port).await;
+    pc.ask(Ask::DesktopSet { on: true }).await.unwrap();
+    laptop.knows(&[(&p, false, false)]).await;
+    let at = laptop.view().await.machines.into_iter().find(|m| m.id == p).unwrap().resources.files.at;
+
+    // One that only works, by the usual way and past it.
+    assert!(other.screen(&p).await.is_err());
+    for ask in [DesktopAsk::Try, DesktopAsk::Open] {
+        assert!(other.d.live_desktop().await.knock(&at, &ask).await.is_err());
+    }
+    // A stranger, who only knows the address.
+    let ep = net::endpoint(iroh::SecretKey::generate(), &lan(), false).await.unwrap();
+    let conn = ep.connect(net::addr_of_text(&at).unwrap(), ALPN_DESKTOP).await.unwrap();
+    let said = async {
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        net::write_msg(&mut tx, &DesktopAsk::Open).await?;
+        net::read_small::<Value>(&mut rx).await
+    };
+    assert!(tokio::time::timeout(Duration::from_secs(20), said).await.unwrap().is_err());
+    assert_eq!(came.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    // A computer that is removed is not told, so the control computer breaks off itself.
+    let o = other.d.me().unwrap();
+    other.pretend(port).await;
+    other.ask(Ask::DesktopSet { on: true }).await.unwrap();
+    let mut s = laptop.screen(&o).await.unwrap();
+    assert!(answers(&mut s).await);
+    host.ask(Ask::RemoveDevice { id: o.clone() }).await.unwrap();
+    assert!(ends(&mut s).await && laptop.screen(&o).await.is_err());
+    // What was opened to that group is not open to the next one.
+    let next = Node::host(&lan()).await;
+    let code = next.code().await;
+    other.join(&next, &code, "other", true, false).await.unwrap();
+    assert!(!other.d.home.load().unwrap().desktop);
+
+    // One that may not approve any more loses the screen, and so does one that is removed.
+    let mut s = laptop.screen(&p).await.unwrap();
+    assert!(answers(&mut s).await);
+    host.ask(Ask::Device { id: l.clone(), owner: false, submit: true, work: false }).await.unwrap();
+    assert!(ends(&mut s).await && laptop.screen(&p).await.is_err());
+    host.ask(Ask::Device { id: l.clone(), owner: true, submit: true, work: false }).await.unwrap();
+    let mut again = None;
+    for _ in 0..200 {
+        again = laptop.screen(&p).await.ok();
+        if again.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut s = again.expect("both have heard of it");
+    assert!(answers(&mut s).await);
+    host.ask(Ask::RemoveDevice { id: l }).await.unwrap();
+    assert!(ends(&mut s).await);
+    assert!(laptop.d.live_desktop().await.knock(&at, &DesktopAsk::Open).await.is_err());
+
+    // Whoever leaves the group takes nothing of this along.
+    pc.ask(Ask::Leave).await.unwrap();
+    assert!(!pc.d.home.load().unwrap().desktop);
+}

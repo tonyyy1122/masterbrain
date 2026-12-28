@@ -5,6 +5,7 @@ mod blobs;
 mod claude;
 mod config;
 mod daemon;
+mod desktop;
 mod develop;
 mod disks;
 mod dotnet;

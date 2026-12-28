@@ -10,6 +10,7 @@
 
 use crate::blobs::{safe_join, seen_as};
 use crate::config::{Home, read_json, write_json};
+use crate::desktop::Desktop;
 use crate::mcp::unseen;
 use crate::net::{addr_of, addr_of_text, not_paired, read_msg, read_small, read_up_to, write_msg};
 use crate::proto::*;
@@ -569,18 +570,18 @@ impl Files {
     // ---- Requests from other machines, and from this one ----
 
     /// For a machine that is not the host, which has nothing else to answer.
-    pub async fn listen(self: Arc<Self>) {
+    pub async fn listen(self: Arc<Self>, desktop: Arc<Desktop>) {
         let slots = Arc::new(tokio::sync::Semaphore::new(32));
         while let Some(incoming) = self.ep.accept().await {
             let Ok(slot) = slots.clone().try_acquire_owned() else {
                 incoming.refuse();
                 continue;
             };
-            let me = self.clone();
+            let (me, desktop) = (self.clone(), desktop.clone());
             tokio::spawn(async move {
                 let _slot = slot;
                 if let Ok(Ok(conn)) = timeout(Duration::from_secs(20), incoming).await {
-                    me.serve(conn).await;
+                    if conn.alpn() == ALPN_DESKTOP { desktop.serve(conn).await } else { me.serve(conn).await }
                 }
             });
         }
