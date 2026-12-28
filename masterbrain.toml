@@ -1,0 +1,24 @@
+# masterbrain is tested with itself: this runs on the publisher's own Mac before a
+# version goes out. See docs/releasing.md.
+project = "masterbrain"
+flow = ["mac"]
+
+# Once, on a Mac that has no Rust yet: masterbrain run --task mac-tools
+[tasks.mac-tools]
+kind = "build"
+needs = { memory_mb = 1024, cpus = 1, os = "macos" }
+timeout_minutes = 20
+steps = [
+  { name = "install Rust", run = ["bash", ".github/mac/tools.sh"] },
+]
+
+[tasks.mac]
+kind = "test"
+needs = { memory_mb = 3072, cpus = 4, os = "macos", tools = ["cargo", "node"] }
+timeout_minutes = 90
+steps = [
+  { name = "network", run = ["bash", ".github/mac/check.sh", "network"] },
+  { name = "tests", run = ["bash", ".github/mac/check.sh", "tests"], env = { CARGO_BUILD_JOBS = "6" } },
+  { name = "finished app", run = ["bash", ".github/mac/check.sh", "app"], env = { CARGO_BUILD_JOBS = "6" } },
+  { name = "updating", run = ["bash", ".github/mac/check.sh", "drill"], env = { CARGO_BUILD_JOBS = "6" } },
+]

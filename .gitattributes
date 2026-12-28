@@ -1,0 +1,5 @@
+# The code is also sent as it is from a Windows folder to a Mac, where a script
+# with Windows line ends does not run.
+* text=auto eol=lf
+*.png binary
+*.ico binary

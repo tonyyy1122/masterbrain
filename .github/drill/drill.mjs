@@ -3,6 +3,8 @@
 // start, one that starts but never connects, and a power cut in the middle.
 // node drill.mjs keys <folder>    makes a throwaway key
 // node drill.mjs run <folder>     with the programs that build.sh has put there
+// With DRILL_PLAIN set, nothing needs a yes from the person at a Mac in use: the host
+// is not started by the system, and the machines talk without using the network.
 // With CHROME set, the person's part is done by pressing the buttons on the page.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -102,7 +104,7 @@ class Machine {
     mkdirSync(this.home, { recursive: true });
     // What the person downloaded, once, long ago.
     this.download = join(root, name + "-download" + exe);
-    if (process.platform === "darwin" && name === "host") {
+    if (process.platform === "darwin" && name === "host" && !process.env.DRILL_PLAIN) {
       // Here it is an app, and is started by the system at sign-in.
       const app = join(root, "masterbrain.app");
       mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
@@ -150,8 +152,10 @@ const key = readFileSync(join(dir, "secret.txt"), "utf8");
 async function pair(m, owner) {
   const { code } = await until("a code", async () => { const c = await host.ask("pair_open"); return c; });
   const joined = m.ask("join", { code, name: m.name, relay: "off" });
-  joined.catch(() => {});
-  const check = await until("the number", async () => (await m.ask("state")).joining?.check);
+  // Why it could not join says more than that the number never came.
+  let why = "";
+  joined.catch((e) => (why = e.message));
+  const check = await until("the number", async () => (await m.ask("state")).joining?.check).catch((e) => { throw new Error(`${e.message}; ${m.name} says: ${why || "nothing"}`); });
   const p = await until("the other number", async () => (await host.ask("pair_pending")).pending.find((p) => p.check === check));
   await m.ask("join_confirm", { yes: true });
   await host.ask("pair_answer", { id: p.id, yes: true, owner, check: p.check });

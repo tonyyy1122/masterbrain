@@ -129,6 +129,12 @@ async fn bind(key: SecretKey, setup: &Setup, role: As, port: u16) -> Result<Endp
     if port != 0 {
         b = b.bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?;
     }
+    // A Mac in use asks its person about every new program that uses the network, and
+    // the drill makes new ones each time. Within the machine nobody has to be asked.
+    #[cfg(feature = "drill")]
+    if std::env::var_os("DRILL_PLAIN").is_some() {
+        b = b.clear_ip_transports().bind_addr((std::net::Ipv4Addr::LOCALHOST, port))?;
+    }
     match role {
         As::Host => b = b.alpns(vec![ALPN_MAIN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PHONE.to_vec(), ALPN_FILES.to_vec()]),
         As::Desk => b = b.alpns(vec![ALPN_OFFER.to_vec()]),
