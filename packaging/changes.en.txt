@@ -1,7 +1,6 @@
-- Files: send files or folders straight from one computer to another. A broken transfer goes on where it was. Nothing is replaced, and what looks like a password, a key or a database copy is held back.
-- Each computer decides on its own Files page whether it takes files and which folders it opens. Both are off at first.
-- You can tell Claude “send this folder to pc”. A window lists what would go first.
-- Graphics cards: 3D rendering and similar work says how much graphics memory it needs, and goes to a computer whose NVIDIA card has that much free. Each card does one job at a time.
-- The cards are listed under Computers. You set how much of them may be used; 0 keeps jobs off.
-- A notice tells you when work sent from this computer is done or failed. You can turn it off in Settings.
-- To send files or use a graphics card, the host and the computers involved all need this version.
+- Remote Desktop: on a control computer, choose another Windows computer under Computers and press Remote Desktop to open its screen. It also works when the two are on different networks, with nothing to change on a router.
+- It is off at first, and can only be turned on at that computer, on its own page. Claude cannot change it. Signing in still takes a Windows account and password of that computer; a PIN does not work.
+- The computer to be opened needs Windows Pro, Enterprise or Education. Home can only open others.
+- Close the window when done, and do not sign out: after that it cannot be reached until someone signs in at that computer.
+- Mac: when masterbrain cannot open, a window now says why.
+- To use Remote Desktop, the host and both computers all need this version.
