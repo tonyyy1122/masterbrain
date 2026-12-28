@@ -138,7 +138,10 @@ jobs:
 
   # The same for Macs, in parts that run side by side, as one after the other took
   # half an hour. Intel, because the Apple chip runners are often all taken.
+  # Not for a pull request, which would wait an hour for them: the publisher's own
+  # Mac does that part before a version goes out, see masterbrain.toml.
   mac-tests:
+    if: github.event_name != 'pull_request'
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -169,6 +172,7 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked gets_real_tools -- --ignored --nocapture
   mac-half:
+    if: github.event_name != 'pull_request'
     strategy:
       matrix:
         target: [x86_64-apple-darwin, aarch64-apple-darwin]
@@ -324,7 +328,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel, ubuntu-latest, macos-15, macos-26]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest", "ubuntu-latest"]' || '["windows-latest", "macos-15-intel", "ubuntu-latest", "macos-15", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     # The Apple chip runners are often all taken, so two kinds are asked for.
     continue-on-error: ${{ matrix.os == 'macos-15' || matrix.os == 'macos-26' }}

@@ -1,0 +1,14 @@
+# masterbrain is tested with itself: this runs on the publisher's own Mac before a
+# version goes out. See docs/releasing.md.
+project = "masterbrain"
+flow = ["mac"]
+
+[tasks.mac]
+kind = "test"
+needs = { memory_mb = 3072, cpus = 4, os = "macos", tools = ["cargo", "node"] }
+timeout_minutes = 90
+steps = [
+  { name = "tests", run = ["bash", ".github/mac/check.sh", "tests"], env = { CARGO_BUILD_JOBS = "6" } },
+  { name = "finished app", run = ["bash", ".github/mac/check.sh", "app"], env = { CARGO_BUILD_JOBS = "6" } },
+  { name = "updating", run = ["bash", ".github/mac/check.sh", "drill"], env = { CARGO_BUILD_JOBS = "6" } },
+]
