@@ -1432,6 +1432,7 @@ function draw() {
   document.title = (n ? `(${n}) ` : "") + "masterbrain";
   const paged = S.role !== "new" && !publishing;
   $("nav").hidden = $("state").hidden = !paged;
+  $("version").textContent = T(`版本 ${S.version}`, `version ${S.version}`);
   for (const k of Object.keys(PAGES)) $("page-" + k).hidden = !paged || k !== page;
   $("who").textContent = S.role === "new" ? "" : `${S.name} (${S.is_host ? T("主機", "host") : S.overview?.host_name ? T("主機是 ", "host: ") + S.overview.host_name : T("連線中", "connecting")})`;
   part("top", 1, () => button(zh ? "English" : "中文", () => ask("settings", { lang: zh ? "en" : "zh" })));
