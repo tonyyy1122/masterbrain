@@ -104,15 +104,18 @@ pub fn summary(log: &str) -> Vec<String> {
     const SIGNS: &[&str] = &["error", "错误", "錯誤", "fatal", "exception", "failed", "失败", "失敗"];
     let mut seen = std::collections::HashSet::new();
     let quiet = |l: &str| l.contains(" 0 error") || l.contains("0 Error(s)") || l.contains("0 个错误") || l.contains("0 個錯誤");
-    let mut out: Vec<String> = log
+    // A warning may speak of an error, as NuGet's NU1900 does for every project, and would crowd out the real one.
+    let warning = |l: &str| l.to_lowercase().contains(": warning");
+    let mut found: Vec<&str> = log
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !quiet(l) && SIGNS.iter().any(|s| l.to_lowercase().contains(s)))
+        .filter(|l| !l.is_empty() && !quiet(l) && !warning(l) && SIGNS.iter().any(|s| l.to_lowercase().contains(s)))
         // MSBuild prints each error twice: as it happens, and again in the summary.
         .filter(|l| seen.insert(l.to_string()))
-        .take(20)
-        .map(|l| l.chars().take(400).collect())
         .collect();
+    // What a compiler calls an error comes first. The sort keeps the rest in the order of the log.
+    found.sort_by_key(|l| !l.to_lowercase().contains(": error"));
+    let mut out: Vec<String> = found.into_iter().take(20).map(|l| l.chars().take(400).collect()).collect();
     if out.is_empty() {
         let tail: Vec<&str> = log.lines().rev().filter(|l| !l.trim().is_empty()).take(10).collect();
         out = tail.into_iter().rev().map(|l| l.trim().chars().take(400).collect()).collect();
@@ -150,5 +153,20 @@ mod tests {
             "restoring\nA.cs(1,2): error CS1002: ; expected [x.csproj]\nBuild FAILED.\nA.cs(1,2): error CS1002: ; expected [x.csproj]\n    0 Warning(s)\n";
         assert_eq!(summary(log), ["A.cs(1,2): error CS1002: ; expected [x.csproj]", "Build FAILED."]);
         assert_eq!(summary("one\ntwo\n\n"), ["one", "two"]);
+    }
+
+    #[test]
+    fn warnings_do_not_hide_the_error() {
+        let mut log = String::new();
+        for i in 0..30 {
+            log += &format!("P{i}.csproj : warning NU1900: 取得套件弱點資料時發生錯誤: 無法載入來源\n");
+            log += &format!("step {i} failed, trying again\n");
+        }
+        log += "A.cs(116,38): error CS0246: 找不到類型或命名空間名稱 'ICopied' [P.csproj]\n";
+        let got = summary(&log);
+        assert_eq!(got.len(), 20);
+        assert_eq!(got[0], "A.cs(116,38): error CS0246: 找不到類型或命名空間名稱 'ICopied' [P.csproj]");
+        assert_eq!(got[1], "step 0 failed, trying again");
+        assert!(!got.iter().any(|l| l.contains("warning")), "{got:?}");
     }
 }
