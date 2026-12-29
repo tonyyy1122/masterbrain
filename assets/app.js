@@ -1050,6 +1050,13 @@ function other() {
         i.addEventListener("change", async () => { try { await ask("autostart", { on: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
         return el("label", { class: "check" }, i, T("開機登入後自動執行", "Start when you sign in to this computer"));
       })(),
+      // The host does so by itself.
+      !S.is_host && ["windows", "macos"].includes(S.check.os) && (() => {
+        const i = el("input", { type: "checkbox", checked: S.awake_on_power });
+        i.addEventListener("change", async () => { try { await ask("settings", { awake_on_power: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
+        return el("label", { class: "check top" }, i, el("span", {}, T("接著電源時，不要自動休眠", "Do not fall asleep while on power"),
+          dim(T("睡著就會離線，工作派不過來。螢幕還是可以自己關掉。用電池、合上蓋子或自己按休眠時，還是會睡。", "Asleep, it is offline and gets no work. The screen may still turn off. On battery, with the lid closed or when you put it to sleep yourself, it still sleeps."))));
+      })(),
       (() => {
         const i = el("input", { type: "checkbox", checked: S.notify });
         i.addEventListener("change", async () => { try { await ask("settings", { notify: i.checked }); } catch (e) { say(e.message, true); } refresh(true); });
@@ -1475,7 +1482,7 @@ function draw() {
   part("set", [on?.id, r && [r.os, r.grants, r.vms, r.remote?.on, r.version, r.tools, r.kits, r.install, !!r.vmware, !!r.hyperv, r.gpus?.length, r.disks?.map((d) => [d.path, d.work, d.no, d.free_mb >> 10])], S.setting?.[on?.id], S.me, S.host_id, S.devices?.map((d) => d.owner), o?.owner, o?.machines.find((m) => m.id === S.host_id)?.resources.version], setMachine);
   const c = S.check;
   part("here", [S.role, S.host_id, c && [c.tools, c.kits, c.install, c.vmware, c.hyperv, c.vms, c.gpus?.length, c.free_mb >> 9, c.total_mb], S.grants, S.test_vms, S.vm_files, S.disks?.map((d) => [d.path, d.label, d.work, d.no, d.free_mb >> 9]), c?.desktop, S.desktop, S.desktop?.by?.map(nameOf), S.claude, Object.keys(S.projects)[0]], here);
-  part("other", [S.role, !!c, S.is_host, S.remote, S.autostart, S.notify, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], other);
+  part("other", [S.role, !!c, S.is_host, S.remote, S.autostart, S.awake_on_power, S.notify, S.relay, S.updates && [S.updates.can, S.updates.on, S.updates.looked, S.updates.look_error]], other);
   part("send", [S.role, S.me, o?.owner, sending, group().map((m) => [m.id, m.name, m.online, m.resources?.files?.takes, !!m.resources?.files?.at?.id])], sendFiles);
   part("moves", [moves, o?.owner, group().map((m) => [m.id, m.name])], movesView);
   part("share", [S.role, S.files], share);

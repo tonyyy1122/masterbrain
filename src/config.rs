@@ -43,8 +43,11 @@ pub struct Config {
     pub vmrun: String,
     pub test_vms: Vec<TestVm>,
     pub projects: BTreeMap<String, String>,
-    /// Do not let this machine fall asleep while masterbrain runs.
+    /// At the host: do not let this machine fall asleep while masterbrain runs.
     pub keep_awake: bool,
+    /// At any other machine: the same, but only while it is on power. The person there
+    /// chooses it.
+    pub awake_on_power: bool,
     /// Take new versions that a control computer agrees to, and on a control computer,
     /// look for them.
     pub updates: bool,
@@ -93,6 +96,7 @@ impl Default for Config {
             test_vms: vec![],
             projects: BTreeMap::new(),
             keep_awake: true,
+            awake_on_power: false,
             updates: true,
             notify: true,
             remote: false,

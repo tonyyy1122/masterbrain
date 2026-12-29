@@ -540,6 +540,27 @@ async fn a_host_that_works_without_approving_keeps_its_builds_to_itself() {
     panic!("it was not turned down");
 }
 
+/// A host stays awake by itself. Another machine does so only when that is chosen there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_stays_awake_only_when_told_to() {
+    let host = Node::host(&lan()).await;
+    let pc = Node::member(&lan(), &host, "pc", false).await;
+    let set = |on| Ask::Settings { lang: None, relay: None, keep_awake: None, awake_on_power: Some(on), work_dir: None, updates: None, remote: None, notify: None };
+    assert_eq!((host.d.held_awake(), pc.d.held_awake()), (Some(false), None));
+    assert_eq!(pc.ask(Ask::State).await.unwrap()["awake_on_power"], false);
+    pc.ask(set(true)).await.unwrap();
+    assert_eq!(pc.d.held_awake(), Some(true));
+    assert_eq!(pc.ask(Ask::State).await.unwrap()["awake_on_power"], true);
+    pc.ask(set(false)).await.unwrap();
+    assert_eq!(pc.d.held_awake(), None);
+    // At the host it changes nothing, and who has left is not kept awake any longer.
+    host.ask(set(true)).await.unwrap();
+    assert_eq!(host.d.held_awake(), Some(false));
+    pc.ask(set(true)).await.unwrap();
+    pc.ask(Ask::Leave).await.unwrap();
+    assert_eq!(pc.d.held_awake(), None);
+}
+
 /// Every machine can be set up from one place, once it allows that itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_control_computer_sets_up_the_others() {
@@ -552,7 +573,7 @@ async fn a_control_computer_sets_up_the_others() {
     let grants = || pc.d.home.load().unwrap().grants;
     // Nobody has allowed it there.
     assert!(laptop.ask(builds()).await.is_err());
-    let allow = |on| Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: None, remote: Some(on), notify: None };
+    let allow = |on| Ask::Settings { lang: None, relay: None, keep_awake: None, awake_on_power: None, work_dir: None, updates: None, remote: Some(on), notify: None };
     pc.ask(allow(true)).await.unwrap();
     let mut sent = false;
     for _ in 0..100 {
@@ -1462,7 +1483,7 @@ async fn a_removed_owner_neither_pushes_nor_blocks_a_version() {
     let real = publish(&page, "9.0.0", &release::tests::key());
     let key = crate::secret::machine_key(&lost.d.home).unwrap();
     let group = host.d.trust.get().unwrap().group;
-    host.ask(Ask::Settings { lang: None, relay: None, keep_awake: None, work_dir: None, updates: Some(false), remote: None, notify: None }).await.unwrap();
+    host.ask(Ask::Settings { lang: None, relay: None, keep_awake: None, awake_on_power: None, work_dir: None, updates: Some(false), remote: None, notify: None }).await.unwrap();
     // The thief wants to stay on this version for ever.
     let block = Signed::new(&key, &Wanted { group: group.clone(), seq: u64::MAX, at: now(), release: None }).unwrap();
     lost.d.live_link().await.call(&Request::Want { note: block.clone() }).await.unwrap();

@@ -691,9 +691,11 @@ pub mod tests {
                 let old = l[line].as_bytes()[at];
                 let new = if old == b'9' { '0' } else { char::from(old + 1) };
                 l[line].replace_range(at..=at, &new.to_string());
-                // One in 8192 of these is not noticed here. It leads to no host.
+                // One in 8192 of these passes the check of its line. It leads to no host,
+                // and mostly it is not even the key of one, which is refused without a line.
                 if let Err(e) = read_code(&l.join("\n")) {
-                    assert!(e.to_string().contains(&format!("line {} ", line + 1)), "{e}");
+                    let e = e.to_string();
+                    assert!(e.contains(&format!("line {} ", line + 1)) || e == "bad machine id", "{e}");
                 }
             }
             let mut l = lines.clone();
