@@ -11,6 +11,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const CHUNK: usize = 256 * 1024;
 
+/// How old the mark of the last use may get. Far less than what `prune` is asked
+/// for, and long enough that a project's thousands of files are not all written to
+/// each time it is sent.
+const MARK: Duration = Duration::from_secs(24 * 3600);
+
 #[derive(Debug, Clone)]
 pub struct Store(PathBuf);
 
@@ -63,9 +68,13 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
 
 /// The hash of what is in a file, as in a FileRef.
 pub fn hash_file(path: &Path) -> Result<String> {
+    Ok(hash_and_size(path)?.0)
+}
+
+fn hash_and_size(path: &Path) -> Result<(String, u64)> {
     let mut h = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
-    Ok(hex(&h.finalize()))
+    let size = std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
+    Ok((hex(&h.finalize()), size))
 }
 
 /// Identifies a whole set of files, whatever order it is in.
@@ -94,7 +103,7 @@ impl Store {
     pub fn has(&self, hash: &str) -> bool {
         let Ok(p) = self.path(hash) else { return false };
         let Ok(meta) = p.metadata() else { return false };
-        let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e > Duration::from_secs(3600));
+        let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e > MARK);
         if old && let Ok(f) = std::fs::File::options().write(true).open(&p) {
             let _ = f.set_modified(SystemTime::now());
         }
@@ -106,8 +115,15 @@ impl Store {
         hashes.into_iter().filter(|h| !self.has(h) && seen.insert(h.clone())).collect()
     }
 
-    /// Copies a file in and returns its hash and size.
+    /// Copies a file in, unless it is here already, and returns its hash and size.
     pub fn add(&self, src: &Path) -> Result<(String, u64)> {
+        // Nearly every file of a project that is sent again is here. Writing each one
+        // just to throw it away took minutes, as virus scanners look at every new file.
+        let (hash, size) = hash_and_size(src)?;
+        if self.has(&hash) {
+            return Ok((hash, size));
+        }
+        // It may have changed since, so what counts is the hash of the copy.
         let (mut input, mut new) = (std::fs::File::open(src)?, self.start()?);
         let mut buf = vec![0u8; CHUNK];
         loop {
@@ -305,6 +321,37 @@ mod tests {
         let empty = Store::at(d.path().join("s3")).unwrap();
         assert!(empty.receive(&mut &lie[..]).await.is_err());
         assert_eq!(empty.missing([a.clone()]), vec![a]);
+    }
+
+    #[test]
+    fn a_file_that_is_here_is_not_copied_again() {
+        let d = temp();
+        let (s, at) = (Store::at(d.path().join("s")).unwrap(), d.path().join("a.txt"));
+        write(d.path(), "a.txt", "one");
+        let one = s.add(&at).unwrap();
+        assert_eq!(one, (hash_file(&at).unwrap(), 3));
+        // The copy keeps its age: a new one in its place would be from now.
+        let (blob, age) = (s.path(&one.0).unwrap(), Duration::from_secs(3 * 3600));
+        std::fs::File::options().write(true).open(&blob).unwrap().set_modified(SystemTime::now() - age).unwrap();
+        // Nor is anything written next to it for a moment, which would show in the folder.
+        #[cfg(unix)]
+        let before = s.0.metadata().unwrap().modified().unwrap();
+        #[cfg(unix)]
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(s.add(&at).unwrap(), one);
+        #[cfg(unix)]
+        assert_eq!(s.0.metadata().unwrap().modified().unwrap(), before);
+        assert!(blob.metadata().unwrap().modified().unwrap().elapsed().unwrap() > age - Duration::from_secs(60));
+        // What has changed is stored as well, and both stay.
+        write(d.path(), "a.txt", "three");
+        let three = s.add(&at).unwrap();
+        assert!(three != one && three.1 == 5 && s.has(&one.0) && s.has(&three.0));
+        // Something that is still in use is not cleared away.
+        std::fs::File::options().write(true).open(&blob).unwrap().set_modified(SystemTime::now() - MARK * 13).unwrap();
+        write(d.path(), "a.txt", "one");
+        s.add(&at).unwrap();
+        s.prune(MARK * 12).unwrap();
+        assert!(s.has(&one.0));
     }
 
     #[tokio::test]
