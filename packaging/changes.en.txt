@@ -1,5 +1,7 @@
-- Staying awake: a computer that does work can be kept from falling asleep while it is on power, so that it does not go offline when left alone. Tick it on its own page, under Settings, Other. It is off at first, and on battery or with the lid closed the computer still sleeps.
-- The host needs no setting: it never falls asleep from being idle.
-- The page shows the version beside the name masterbrain.
-- Claude can send database backups (.bak, .bacpac, .dump) from this computer to another when you ask it to. A window lists every file first, and nothing goes unless you agree.
-- Files with passwords, keys and the files of a database itself can still only be sent by you, on the page.
+- Faster builds: a task in masterbrain.toml can have reuse, which keeps the last build and compiles only what has changed. Tasks without it work as before.
+- Update every computer to this version before using reuse. A task that gets it has to be approved again.
+- When a build on top of the last one fails, it is done once more from scratch, and that result counts.
+- A failed build shows its real errors first, no longer hidden by warnings. A failed test run names the tests that failed.
+- When nobody answers a question on the screen, Claude is told that, and not that you said no.
+- Claude can see the version of each computer, and which one is the host.
+- Files that were not sent because .gitignore names them are pointed out.
