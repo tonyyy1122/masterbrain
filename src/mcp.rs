@@ -816,7 +816,10 @@ mod tests {
                 let v: Value = serde_json::from_str(&line).unwrap();
                 match v["method"].as_str().unwrap() {
                     "notifications/initialized" => ready = true,
-                    "wait" => waits.push(v["id"].clone()),
+                    "wait" => {
+                        waits.push(v["id"].clone());
+                        to.write_all(b"{\"method\":\"notifications/waits\"}\n").await.unwrap();
+                    }
                     "end" => return,
                     m => {
                         assert!(ready || m == "initialize");
@@ -863,6 +866,11 @@ mod tests {
             let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} });
             self.to.write_all(format!("{line}\n").as_bytes()).await.unwrap();
         }
+        /// Something that takes a while. Returns once it is being worked on.
+        async fn begin(&mut self, id: u32) {
+            self.send(id, "wait").await;
+            assert!(self.lines.next_line().await.unwrap().unwrap().contains("notifications/waits"));
+        }
         async fn hears(&mut self, id: u32) -> Value {
             loop {
                 let line = tokio::time::timeout(Duration::from_secs(10), self.lines.next_line()).await.expect("no answer").unwrap().unwrap();
@@ -896,7 +904,7 @@ mod tests {
         assert!(ai.told.len() == 1 && ai.told[0]["method"] == "notifications/tools/list_changed", "{:?}", ai.told);
         assert!(ai.who(5).await == "99.0.0" && ai.told.len() == 1);
         // Not in the middle of something, which would then never be answered.
-        ai.send(6, "wait").await;
+        ai.begin(6).await;
         ai.update("99.1.0", "99.1.0");
         ai.send(7, "who").await;
         for id in [6, 7] {
@@ -917,7 +925,7 @@ mod tests {
         let mut ai = Ai::open().await;
         ai.update("99.0.0", "99.0.0");
         assert_eq!(ai.who(2).await, "99.0.0");
-        ai.send(3, "wait").await;
+        ai.begin(3).await;
         ai.send(4, "end").await;
         for _ in 0..2 {
             let line = ai.lines.next_line().await.unwrap().unwrap();
