@@ -2321,6 +2321,7 @@ async fn a_real_build_that_goes_on_is_never_out_of_date() {
     std::fs::remove_file(dir.join("Part.cs")).unwrap();
     let (ok, log) = go().await;
     assert!(!ok && log.contains("error CS"), "{log}");
+    assert!(log.contains("building from scratch: Part.cs") || log.contains("從頭編譯：Part.cs"), "{log}");
 }
 
 /// Builds a real project in the old format with Visual Studio's MSBuild, and

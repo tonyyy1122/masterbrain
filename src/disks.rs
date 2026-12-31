@@ -205,8 +205,10 @@ pub fn clean(home: &Home) {
     let now = home.work_dir(&config);
     for d in all {
         let _ = std::fs::remove_dir_all(d.join("jobs"));
-        // What is kept for later jobs stays only where those will be.
-        if d != now {
+        // What is kept for later jobs is of no use where those will not be.
+        if d == now {
+            crate::reuse::distrust(&d);
+        } else {
             crate::reuse::clear(&d);
         }
     }
@@ -365,8 +367,9 @@ mod tests {
         .unwrap();
         // Something of the person's own keeps it there.
         write(&dir, "notes.txt", "mine");
+        write(&dir, "kept/0123451/bin/a.dll", "built");
         clean(&home);
-        assert!(dir.join("notes.txt").exists() && dir.join(MARK).exists() && !dir.join("jobs").exists());
+        assert!(dir.join("notes.txt").exists() && dir.join(MARK).exists() && !dir.join("jobs").exists() && !dir.join("kept").exists());
         assert_eq!(home.load().unwrap().old_work_dirs.len(), 2);
         std::fs::remove_file(dir.join("notes.txt")).unwrap();
         clean(&home);

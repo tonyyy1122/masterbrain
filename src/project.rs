@@ -456,6 +456,8 @@ mod tests {
         };
         let ok = |kind, s| check_task("t", &task(kind, s)).is_ok();
         let again = |kind, folder: &str| check_task("t", &Task { reuse: vec![folder.into()], ..task(kind, step("a", "", "A", "")) }).is_ok();
+        // Tasks approved before there was such a thing stay approved.
+        assert!(!serde_json::to_string(&task(Kind::Build, step("a", "", "A", ""))).unwrap().contains("reuse"));
         assert!(again(Kind::Build, "bin") && again(Kind::Test, "src/x/obj"));
         assert!(!again(Kind::VmTest, "bin") && !again(Kind::Build, "**") && !again(Kind::Build, "") && !again(Kind::Build, "bi\u{200b}n"));
         assert!(ok(Kind::Build, step("編譯 a\nb", "src", "A_B", "x y")));

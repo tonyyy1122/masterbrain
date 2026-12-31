@@ -33,8 +33,10 @@ const SETTINGS: &[&str] = &[
     "*.*proj",
     "*.props",
     "*.targets",
+    "*.projitems",
     "*.sln",
     "*.slnx",
+    "*.slnf",
     "*.rsp",
     "*.ruleset",
     "*.runsettings",
@@ -54,6 +56,10 @@ const SETTINGS: &[&str] = &[
     "*.cmake",
     "Makefile",
 ];
+
+/// Files that can take the place of another one just by being there. Tools remember
+/// only what they read the last time.
+const HEADERS: &[&str] = &["*.h", "*.hh", "*.hpp", "*.hxx", "*.inc", "*.inl"];
 
 /// Written once a job went well, and gone while one is running. A folder without it
 /// is never used again.
@@ -111,8 +117,12 @@ fn why(note: Option<&Note>, key: &str, files: &[FileRef], time: u64) -> Result<O
         return Ok(Some(t!("{} 刪除或改名了", "{} was removed or renamed", p)));
     }
     let settings = patterns(SETTINGS)?;
-    let changed = files.iter().find(|f| settings.is_match(&f.path) && n.files.get(&f.path) != Some(&f.hash));
-    Ok(changed.map(|f| t!("{} 有改", "{} has changed", f.path)))
+    let headers = patterns(HEADERS)?;
+    let matters = |f: &&FileRef| match n.files.get(&f.path) {
+        Some(h) => *h != f.hash && settings.is_match(&f.path),
+        None => settings.is_match(&f.path) || headers.is_match(&f.path),
+    };
+    Ok(files.iter().find(matters).map(|f| t!("{} 有改", "{} has changed", f.path)))
 }
 
 /// The folders that jobs are using at the moment.
@@ -130,26 +140,40 @@ pub struct Place {
     files: Vec<FileRef>,
     reuse: GlobSet,
     since: u64,
+    good: bool,
     shelf: Shelf,
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.shelf.0.lock().unwrap().remove(&self.dir);
+        let mut busy = self.shelf.0.lock().unwrap();
+        if !self.good {
+            // After a job that did not go well the next one starts from scratch, so it
+            // must not find the results of one before that in the other folder either.
+            for dir in folders(self.dir.parent().unwrap_or(&self.dir), &self.key).filter(|d| !busy.contains(d)) {
+                let _ = forget(&dir);
+            }
+        }
+        busy.remove(&self.dir);
     }
+}
+
+/// The folders for the task with this key.
+fn folders(kept: &Path, key: &str) -> impl Iterator<Item = PathBuf> + use<> {
+    let (kept, short) = (kept.to_path_buf(), key.chars().take(6).collect::<String>());
+    (1..=EACH).map(move |n| kept.join(format!("{short}{n}")))
 }
 
 impl Shelf {
     /// Gets a folder ready for the task with this key. None if other jobs are using them all.
     pub fn take(&self, work: &Path, key: &str, files: Vec<FileRef>, reuse: &[String], store: &Store) -> Result<Option<Place>> {
         let reuse = patterns(reuse)?;
-        let short = key.get(..6).context("bad key")?;
         let time = now();
         let mut place = {
             let mut busy = self.0.lock().unwrap();
             let mut best: Option<((u8, u64), PathBuf, Option<String>, u64)> = None;
             let mut reason: Option<(u64, String)> = None;
-            for dir in (1..=EACH).map(|n| work.join(FOLDER).join(format!("{short}{n}"))).filter(|d| !busy.contains(d)) {
+            for dir in folders(&work.join(FOLDER), key).filter(|d| !busy.contains(d)) {
                 let note = read(&dir);
                 let scratch = why(note.as_ref(), key, &files, time)?;
                 // Best the one with the least to do, then one that is new, then the one that was used least lately.
@@ -171,7 +195,7 @@ impl Shelf {
             let Some((_, dir, scratch, since)) = best else { return Ok(None) };
             busy.insert(dir.clone());
             let scratch = scratch.map(|s| reason.map_or(s, |r| r.1));
-            Place { dir, scratch, changed: 0, key: key.into(), files, reuse, since, shelf: self.clone() }
+            Place { dir, scratch, changed: 0, key: key.into(), files, reuse, since, good: false, shelf: self.clone() }
         };
         forget(&place.dir)?;
         if place.scratch.is_none() {
@@ -222,6 +246,16 @@ impl Shelf {
     }
 }
 
+/// Lets no job go on from what is there now, such as after a restart: the power may have
+/// gone before everything was on the disk. The folders themselves go with `tidy`.
+pub fn distrust(work: &Path) {
+    for p in std::fs::read_dir(work.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p.extension().is_some_and(|e| e == "json") {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Everything that is kept in a folder for work that is not used any more.
 pub fn clear(work: &Path) {
     let _ = std::fs::remove_dir_all(work.join(FOLDER));
@@ -262,10 +296,12 @@ impl Place {
     }
 
     /// The job went well: the next one may go on from here.
-    pub fn done(&self) -> Result<()> {
+    pub fn done(&mut self) -> Result<()> {
         let files = self.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
         let note = Note { key: self.key.clone(), files, scratch: self.since, used: now() };
-        Ok(std::fs::write(note_of(&self.dir), serde_json::to_vec(&note)?)?)
+        std::fs::write(note_of(&self.dir), serde_json::to_vec(&note)?)?;
+        self.good = true;
+        Ok(())
     }
 }
 
@@ -347,7 +383,7 @@ mod tests {
     #[test]
     fn only_what_changed_is_touched() {
         let pc = Pc::new();
-        let p = pc.take(&[("a/one.cs", "1"), ("a/two.cs", "2"), ("a/three.cs", "3")]).unwrap();
+        let mut p = pc.take(&[("a/one.cs", "1"), ("a/two.cs", "2"), ("a/three.cs", "3")]).unwrap();
         assert!(p.scratch.is_some());
         for (f, t) in [("a/obj/out.dll", "built"), ("a/made.cs", "left by a test"), ("made/x.cs", "same"), ("a/three.cs", "changed by a test")] {
             write(&p.dir, f, t);
@@ -357,7 +393,7 @@ mod tests {
         drop(p);
 
         let start = SystemTime::now() - Duration::from_secs(5);
-        let p = pc.take(&[("a/one.cs", "1"), ("a/two.cs", "22"), ("a/three.cs", "3"), ("a/new.cs", "4")]).unwrap();
+        let mut p = pc.take(&[("a/one.cs", "1"), ("a/two.cs", "22"), ("a/three.cs", "3"), ("a/new.cs", "4")]).unwrap();
         assert_eq!((&p.dir, &p.scratch, p.changed), (&dir, &None, 3));
         assert!(p.dir.join("a/obj/out.dll").exists() && !p.dir.join("a/made.cs").exists() && !p.dir.join("made").exists());
         assert_eq!(std::fs::read_to_string(p.dir.join("a/three.cs")).unwrap(), "3");
@@ -391,13 +427,14 @@ mod tests {
         assert!(ask(Some(&good), &all[1..]).unwrap().contains("a.cs"), "a file was removed");
         assert!(ask(Some(&good), &[all[0], all[1], ("x/A.csproj", "q")]).unwrap().contains("A.csproj"), "a project file changed");
         assert!(ask(Some(&good), &[all[0], all[1], all[2], ("Directory.Build.props", "p")]).is_some(), "there are new settings");
+        assert!(ask(Some(&good), &[all[0], all[1], all[2], ("inc/a.h", "h")]).is_some(), "a new header can hide another one");
         assert!(ask(Some(&note(time - DAY - 10, time - 10)), &all).is_some(), "a day has passed");
         assert!(ask(Some(&note(time - 100, time + 3600)), &all).is_some(), "the clock went back");
         assert!(why(Some(&good), "0123456789abcdee", &pc.files(&all), time).unwrap().is_some(), "another task with a key that begins the same");
 
         // Both folders have something that cannot be used: it is gone, not mixed in.
-        let two = [pc.take(&all).unwrap(), pc.take(&all).unwrap()];
-        for p in &two {
+        let mut two = [pc.take(&all).unwrap(), pc.take(&all).unwrap()];
+        for p in &mut two {
             write(&p.dir, "obj/out.dll", "built");
             p.done().unwrap();
         }
@@ -405,9 +442,10 @@ mod tests {
         let p = pc.take(&all[1..]).unwrap();
         assert!(p.scratch.as_ref().is_some_and(|s| s.contains("a.cs")) && !p.dir.join("obj").exists() && !p.dir.join("a.cs").exists());
         let dir = p.dir.clone();
-        // That one is not handed back as good, so the next job does not go on from it.
+        // That one is not handed back as good, so the next job goes on from neither folder.
         write(&dir, "obj/half.dll", "half built");
         drop(p);
+        assert!(pc.take(&all).unwrap().scratch.is_some());
         pc.shelf.tidy(pc.d.path(), || ROOM_MB);
         assert!(!dir.exists());
     }
@@ -416,7 +454,7 @@ mod tests {
     fn jobs_at_the_same_time_do_not_share_a_folder() {
         let pc = Pc::new();
         let all = [("a.cs", "1")];
-        let (one, two) = (pc.take(&all).unwrap(), pc.take(&all).unwrap());
+        let (one, mut two) = (pc.take(&all).unwrap(), pc.take(&all).unwrap());
         assert!(one.dir != two.dir && pc.take(&all).is_none());
         // Nothing is taken away from a job that is running.
         pc.shelf.tidy(pc.d.path(), || 0);
@@ -434,7 +472,7 @@ mod tests {
         let work = pc.d.path().to_path_buf();
         let kept = || std::fs::read_dir(work.join(FOLDER)).unwrap().count();
         let good = |key: &str| {
-            let p = pc.shelf.take(&work, key, pc.files(&[("a.cs", "1")]), &["obj".into()], &pc.store).unwrap().unwrap();
+            let mut p = pc.shelf.take(&work, key, pc.files(&[("a.cs", "1")]), &["obj".into()], &pc.store).unwrap().unwrap();
             p.done().unwrap();
             p.dir.clone()
         };
@@ -457,6 +495,11 @@ mod tests {
         }
         pc.shelf.tidy(&work, || ROOM_MB);
         assert_eq!(kept(), 2 * ALL);
+        distrust(&work);
+        assert_eq!(kept(), ALL, "no notes are left");
+        pc.shelf.tidy(&work, || ROOM_MB);
+        assert_eq!(kept(), 0);
+        good(KEY);
         clear(&work);
         assert!(!work.join(FOLDER).exists());
     }

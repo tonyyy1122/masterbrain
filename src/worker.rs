@@ -174,10 +174,7 @@ impl Worker {
             if tidied.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
                 tidied = Some(Instant::now());
                 let me = self.clone();
-                tokio::task::spawn_blocking(move || {
-                    let work = me.home.work_dir(&me.home.load().unwrap_or_default());
-                    me.kept.tidy(&work, || crate::sys::disk_free(&work));
-                });
+                tokio::task::spawn_blocking(move || me.tidy());
             }
             let me = self.clone();
             if let Ok(Ok(resources)) = tokio::task::spawn_blocking(move || me.check()).await {
@@ -213,6 +210,17 @@ impl Worker {
                 }
             }
             tokio::time::sleep(EVERY).await;
+        }
+    }
+
+    /// Removes kept results that are of no use any more, all of those on a disk that work
+    /// is no longer put on.
+    fn tidy(&self) {
+        let Ok(config) = self.home.load() else { return };
+        let work = self.home.work_dir(&config);
+        self.kept.tidy(&work, || crate::sys::disk_free(&work));
+        for old in config.old_work_dirs.iter().map(PathBuf::from).chain([self.home.path("work")]).filter(|d| *d != work) {
+            self.kept.tidy(&old, || 0);
         }
     }
 
@@ -266,6 +274,8 @@ impl Worker {
                 let finish = me.job(a, cancel_rx, keep_rx).await;
                 me.report(&id, order, index, finish).await;
                 me.active.lock().unwrap().remove(&id);
+                // Nobody waits for this. It takes the job's own folder too, if it did not go well.
+                let _ = tokio::task::spawn_blocking(move || me.tidy()).await;
             });
         }
     }
@@ -305,7 +315,7 @@ impl Worker {
         log.done.send_replace(true);
         let _ = tokio::time::timeout(Duration::from_secs(60), sender).await;
 
-        let (gone, kept, work) = (dir.clone(), self.kept.clone(), self.home.work_dir(&config));
+        let gone = dir.clone();
         let _ = tokio::task::spawn_blocking(move || {
             // Windows may hold on to files for a moment after a program ends.
             for _ in 0..5 {
@@ -314,8 +324,6 @@ impl Worker {
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
-            // Also the folder that this job had, if it did not go well.
-            kept.tidy(&work, || crate::sys::disk_free(&work));
         })
         .await;
 
@@ -427,15 +435,18 @@ impl Worker {
 
     async fn run_on(&self, a: &Checked, mut place: Place, log: &Arc<JobLog>, cancel: watch::Receiver<bool>) -> Result<Finish> {
         let deadline = Instant::now() + limit(&a.task);
-        let mut f = self.run_steps(a, &place.dir, log, cancel.clone(), deadline).await?;
-        if !f.ok && !f.cancelled && place.scratch.is_none() {
+        let mut f = self.run_steps(a, &place.dir, log, cancel.clone(), deadline).await;
+        // A program that does not start can be something old as well. Past the time limit it is over.
+        let failed = f.as_ref().map_or(true, |f| !f.ok && !f.cancelled);
+        if failed && place.scratch.is_none() && Instant::now() < deadline {
             // Nobody should have to wonder whether the code is wrong or something old was in the way.
             log.say(t!("沿用上次的結果時失敗，從頭再做一次", "that failed on top of the last results, so it is done once more from scratch"));
             log.try_again();
             let store = self.store.clone();
             place = tokio::task::spawn_blocking(move || place.start_over(&store).map(|()| place)).await??;
-            f = self.run_steps(a, &place.dir, log, cancel, deadline).await?;
+            f = self.run_steps(a, &place.dir, log, cancel, deadline).await;
         }
+        let f = f?;
         if f.ok && let Err(e) = tokio::task::spawn_blocking(move || place.done()).await? {
             eprintln!("keeping results: {e:#}");
         }

@@ -138,8 +138,9 @@ steps = [
 ```
 
 - **Nothing else stays.** Every other file is first put back to what was sent this time.
-- **It builds from scratch by itself** when a file was removed or renamed, when a project file or package settings changed, when the last job did not go well, and when the last build from scratch was more than a day ago. The log says why.
-- **A failure is tried once more.** What fails on top of earlier results is done again from scratch at once, and only that counts. A real mistake therefore takes longer to come back.
+- **Old files in those folders remain.** If `outputs` points into one, you may also get files from last time, such as an installer with an older version in its name. For files that you hand on, run the whole `flow`.
+- **It builds from scratch by itself** when a file was removed or renamed, when a project file or package settings changed, when the last job did not go well, when masterbrain was restarted, and when the last build from scratch was more than a day ago. The log says why.
+- **A failure is tried once more.** What fails on top of earlier results is done again from scratch at once, and only that counts. A real mistake therefore takes longer to come back. Both together stay within the task's time limit.
 - **Before a merge it is always from scratch.** Nothing is used again when all tasks in `flow` run together. To be quick, run a task on its own that is not in `flow`.
 - **It takes up disk space.** Up to 2 copies stay for each task, and 6 on one computer. They go when nobody has used them for a week, or when the disk has less than 20 GB left.
 - **Versions:** update the computer that sends the work, the host and the one that does it to a version with this before you add `reuse`.
