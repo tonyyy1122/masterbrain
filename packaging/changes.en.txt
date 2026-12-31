@@ -1,7 +1,4 @@
-- Faster builds: a task in masterbrain.toml can have reuse, which keeps the last build and compiles only what has changed. Tasks without it work as before.
-- Update every computer to this version before using reuse. A task that gets it has to be approved again.
-- When a build on top of the last one fails, it is done once more from scratch, and that result counts.
-- A failed build shows its real errors first, no longer hidden by warnings. A failed test run names the tests that failed.
-- When nobody answers a question on the screen, Claude is told that, and not that you said no.
-- Claude can see the version of each computer, and which one is the host.
-- Files that were not sent because .gitignore names them are pointed out.
+- Sending a project is faster: only files that are not stored yet are copied, instead of writing all of them again each time. Projects with many files gain the most.
+- After an update, a Claude that is open changes to the new version by itself the next time it uses masterbrain. It no longer has to be connected again.
+- This update still needs it once: in an open Claude Code, choose masterbrain and then Reconnect under /mcp. Close and open any other program.
+- An Accept that arrives after its window has closed cannot count for another question.
