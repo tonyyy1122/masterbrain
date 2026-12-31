@@ -13,10 +13,10 @@ use crate::{swap, t};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::sync::{mpsc, oneshot};
 
 const INSTRUCTIONS: &str = "masterbrain runs builds, tests and tests in VMs on the user's other computers, choosing one with enough free memory. \
@@ -42,14 +42,13 @@ pub struct Client {
     out: mpsc::UnboundedSender<String>,
     /// It has said that it can put a form to the person.
     asks: AtomicBool,
-    asked: AtomicU64,
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     patience: Duration,
 }
 
 impl Client {
     pub fn new(out: mpsc::UnboundedSender<String>) -> Client {
-        Client { out, asks: AtomicBool::new(false), asked: AtomicU64::new(0), waiting: Mutex::default(), patience: PATIENCE }
+        Client { out, asks: AtomicBool::new(false), waiting: Mutex::default(), patience: PATIENCE }
     }
 
     fn say(&self, message: &Value) {
@@ -84,7 +83,9 @@ impl Client {
         if !self.asks.load(Ordering::Relaxed) {
             return Said::NotAsked;
         }
-        let id = format!("ask-{}", self.asked.fetch_add(1, Ordering::Relaxed));
+        // Never the same twice, also not in another version that goes on for this one:
+        // a late yes must not count for a later question.
+        let id = format!("ask-{:032x}", rand::random::<u128>());
         let (tx, rx) = oneshot::channel();
         self.waiting().insert(id.clone(), tx);
         // No fields: the window's own two buttons, to accept or to decline, are the whole answer.
@@ -170,32 +171,154 @@ pub fn tools() -> Vec<Value> {
 
 /// Serves one AI client until it closes the pipe.
 pub async fn serve(home: Home) -> Result<()> {
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    talk(home, tokio::io::stdin(), tokio::io::stdout(), start_current).await
+}
+
+/// How long a new version gets to say hello. A virus scanner may look at it first.
+const HELLO: Duration = Duration::from_secs(20);
+/// After one that did not, how long this version goes on before it tries again.
+const LATER: Duration = Duration::from_secs(60);
+
+type Input = Lines<BufReader<Box<dyn AsyncRead + Send + Unpin>>>;
+/// The two ends of another version of this program: what it hears and what it says.
+type Ends = (Box<dyn AsyncWrite + Send + Unpin>, Box<dyn AsyncRead + Send + Unpin>);
+
+fn start_current(home: &Home) -> Result<Ends> {
+    let mut child = swap::start_to_talk(home)?;
+    let ends = child.stdin.take().zip(child.stdout.take()).context("no pipe")?;
+    // It ends by itself once nobody talks to it any more.
+    tokio::spawn(async move { child.wait().await });
+    Ok((Box::new(ends.0), Box::new(ends.1)))
+}
+
+/// The version that answers now, if it is not this one.
+struct Other {
+    version: String,
+    to: Box<dyn AsyncWrite + Send + Unpin>,
+    /// Gets a word when that program has ended.
+    gone: oneshot::Receiver<()>,
+}
+
+/// An AI client keeps this program open for days. After an update, the one in the
+/// background may say things that this version does not know. So before a request,
+/// if none is being worked on, the version that runs now is started and answers from
+/// there on, and this one only passes the lines on. The client notices nothing.
+async fn talk<R, W>(home: Home, from: R, mut to: W, start: impl Fn(&Home) -> Result<Ends>) -> Result<()>
+where
+    R: AsyncRead + Send + Unpin + 'static,
+    W: AsyncWrite + Send + Unpin + 'static,
+{
+    let mut lines: Input = BufReader::new(Box::new(from) as Box<dyn AsyncRead + Send + Unpin>).lines();
     let (out, mut said) = mpsc::unbounded_channel::<String>();
+    // Requests of the client that have no answer yet.
+    let open = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let answered = open.clone();
     tokio::spawn(async move {
-        let mut to = tokio::io::stdout();
         while let Some(line) = said.recv().await {
+            // Before it goes out, as the next request may come at once.
+            let v: Value = serde_json::from_str(&line).unwrap_or_default();
+            if v["method"].is_null() {
+                answered.lock().unwrap_or_else(|e| e.into_inner()).remove(&v["id"].to_string());
+            }
             let _ = to.write_all(format!("{line}\n").as_bytes()).await;
             let _ = to.flush().await;
         }
     });
-    let client = Arc::new(Client::new(out));
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() || client.hear(&line) {
-            continue;
-        }
-        let (home, client) = (home.clone(), client.clone());
-        // Answer each on its own, so a waiting status does not hold up the rest.
-        let work = async move {
-            if let Some(reply) = handle(&home, &client, &line).await {
-                client.say(&reply);
+    let client = Arc::new(Client::new(out.clone()));
+    let mut other: Option<Other> = None;
+    let mut hello = None;
+    let mut not_before = Instant::now();
+    loop {
+        let line = tokio::select! {
+            line = lines.next_line() => line?,
+            _ = async { (&mut other.as_mut().unwrap().gone).await }, if other.is_some() => {
+                // What it was working on gets no answer from anybody else.
+                for id in open.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                    let id: Value = serde_json::from_str(id).unwrap_or_default();
+                    client.say(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "masterbrain stopped while it worked on this. Try again." } }));
+                }
+                (other, not_before) = (None, Instant::now() + LATER);
+                continue;
             }
         };
-        tokio::spawn(work);
+        let Some(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = client.hear(&line);
+        let v: Value = serde_json::from_str(&line).unwrap_or_default();
+        // Anything else needs no answer.
+        if !v["id"].is_null() && !v["method"].is_null() {
+            let idle = open.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+            if v["method"] == "initialize" {
+                hello = Some(line.clone());
+            } else if let Some(hello) = hello.as_ref().filter(|_| idle && Instant::now() >= not_before) {
+                let now = swap::read(&home).version;
+                let mine = other.as_ref().map_or(VERSION, |o| o.version.as_str());
+                if !now.is_empty() && now != mine {
+                    // This version can always go on by itself, as after an update that was undone.
+                    let next = if now == VERSION { Ok(None) } else { greet(&home, &now, hello, &out, &start).await.map(Some) };
+                    match next {
+                        Ok(next) => {
+                            other = next;
+                            // It may have other tools.
+                            client.say(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+                        }
+                        Err(e) => {
+                            eprintln!("masterbrain {now}: {e:#}");
+                            not_before = Instant::now() + LATER;
+                        }
+                    }
+                }
+            }
+            open.lock().unwrap_or_else(|e| e.into_inner()).insert(v["id"].to_string());
+        }
+        if let Some(o) = &mut other {
+            // If it has ended, that is seen to above.
+            let _ = o.to.write_all(format!("{line}\n").as_bytes()).await;
+            let _ = o.to.flush().await;
+        } else if !answer {
+            let (home, client) = (home.clone(), client.clone());
+            // Answer each on its own, so a waiting status does not hold up the rest.
+            let work = async move {
+                if let Some(reply) = handle(&home, &client, &line).await {
+                    client.say(&reply);
+                }
+            };
+            tokio::spawn(work);
+        }
     }
     // Let answers that are nearly ready go out.
     tokio::time::sleep(Duration::from_millis(200)).await;
     Ok(())
+}
+
+/// Starts the version that runs now and says to it what the client said at first.
+async fn greet(home: &Home, version: &str, hello: &str, out: &mpsc::UnboundedSender<String>, start: impl Fn(&Home) -> Result<Ends>) -> Result<Other> {
+    let (mut to, from) = start(home)?;
+    let mut lines: Input = BufReader::new(from).lines();
+    let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let greeting = async {
+        to.write_all(format!("{hello}\n").as_bytes()).await?;
+        to.flush().await?;
+        let line = lines.next_line().await?.context("it ended at once")?;
+        // In the middle of an update, the old one may still be in its place.
+        let v: Value = serde_json::from_str(&line)?;
+        ensure!(v["result"]["serverInfo"]["version"] == version, "it is not that version");
+        to.write_all(format!("{ready}\n").as_bytes()).await?;
+        to.flush().await?;
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(HELLO, greeting).await.context("it does not answer")??;
+    let (ended, gone) = oneshot::channel();
+    let out = out.clone();
+    tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let _ = out.send(line);
+        }
+        let _ = ended.send(());
+    });
+    Ok(Other { version: version.into(), to, gone })
 }
 
 async fn handle(home: &Home, client: &Client, line: &str) -> Option<Value> {
@@ -206,7 +329,7 @@ async fn handle(home: &Home, client: &Client, line: &str) -> Option<Value> {
     let result = match req["method"].as_str().unwrap_or("") {
         "initialize" => json!({
             "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": "masterbrain", "version": VERSION },
             "instructions": INSTRUCTIONS,
         }),
@@ -671,11 +794,136 @@ mod tests {
         client.patience = Duration::from_millis(20);
         client.hear(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": { "elicitation": {} } } }).to_string());
         assert!(matches!(client.put("may it?").await, Said::NoAnswer));
-        assert!(said.recv().await.unwrap().contains("may it?") && said.recv().await.unwrap().contains("notifications/cancelled"));
-        // A yes that comes after the window has closed counts for nothing.
-        assert!(client.hear(&json!({ "jsonrpc": "2.0", "id": "ask-0", "result": { "action": "accept" } }).to_string()));
+        let asked: Value = serde_json::from_str(&said.recv().await.unwrap()).unwrap();
+        assert!(asked["params"]["message"] == "may it?" && said.recv().await.unwrap().contains("notifications/cancelled"));
+        // A yes that comes after the window has closed counts for nothing, also not for the next question.
+        let late = json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "accept" } }).to_string();
+        assert!(client.hear(&late));
+        let (next, _) = tokio::join!(client.put("and this?"), async { assert!(client.hear(&late)) });
+        assert!(matches!(next, Said::NoAnswer));
         let told = answered(&Ok(Said::NoAnswer));
         assert!(told.contains("not a refusal") && told.contains("not run") && !told.contains("did not approve"), "{told}");
+    }
+
+    /// Another version. It answers a request to wait only when the next one comes.
+    fn another(version: &'static str) -> Ends {
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let (from, mut to) = tokio::io::split(far);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(from).lines();
+            let (mut ready, mut waits) = (false, vec![]);
+            while let Ok(Some(line)) = lines.next_line().await {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                match v["method"].as_str().unwrap() {
+                    "notifications/initialized" => ready = true,
+                    "wait" => waits.push(v["id"].clone()),
+                    "end" => return,
+                    m => {
+                        assert!(ready || m == "initialize");
+                        for id in waits.drain(..).chain([v["id"].clone()]) {
+                            let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "serverInfo": { "version": version } } });
+                            to.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                        }
+                    }
+                }
+            }
+        });
+        let (from, to) = tokio::io::split(near);
+        (Box::new(to), Box::new(from))
+    }
+
+    /// An AI client that stays open while the version in place changes.
+    struct Ai {
+        dir: crate::testutil::Temp,
+        /// What starting the program in place gives.
+        there: Arc<Mutex<&'static str>>,
+        lines: Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+        to: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        told: Vec<Value>,
+    }
+
+    impl Ai {
+        async fn open() -> Ai {
+            let dir = crate::testutil::temp();
+            let there = Arc::new(Mutex::new(""));
+            let (near, far) = tokio::io::duplex(1 << 16);
+            let (from, to) = tokio::io::split(far);
+            let (home, starts) = (Home::at(dir.path().into()).unwrap(), there.clone());
+            tokio::spawn(talk(home, from, to, move |_| Ok(another(*starts.lock().unwrap()))));
+            let (from, to) = tokio::io::split(near);
+            let mut ai = Ai { dir, there, lines: BufReader::new(from).lines(), to, told: vec![] };
+            assert_eq!(ai.ask(1, "initialize").await["result"]["serverInfo"]["version"], VERSION);
+            ai
+        }
+        fn update(&self, noted: &str, there: &'static str) {
+            crate::testutil::write(self.dir.path(), "app/state.json", &json!({ "version": noted }).to_string());
+            *self.there.lock().unwrap() = there;
+        }
+        async fn send(&mut self, id: u32, method: &str) {
+            let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} });
+            self.to.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        }
+        async fn hears(&mut self, id: u32) -> Value {
+            loop {
+                let line = tokio::time::timeout(Duration::from_secs(10), self.lines.next_line()).await.expect("no answer").unwrap().unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v["id"] == id {
+                    return v;
+                }
+                self.told.push(v);
+            }
+        }
+        async fn ask(&mut self, id: u32, method: &str) -> Value {
+            self.send(id, method).await;
+            self.hears(id).await
+        }
+        /// Which version answers. This one does not know the method.
+        async fn who(&mut self, id: u32) -> String {
+            let v = self.ask(id, "who").await;
+            if v["error"]["code"] == -32601 { "this one".into() } else { v["result"]["serverInfo"]["version"].as_str().unwrap().into() }
+        }
+    }
+
+    #[tokio::test]
+    async fn after_an_update_the_new_version_answers() {
+        let mut ai = Ai::open().await;
+        assert_eq!(ai.who(2).await, "this one");
+        ai.update(VERSION, "99.0.0");
+        assert!(ai.who(3).await == "this one" && ai.told.is_empty());
+        ai.update("99.0.0", "99.0.0");
+        assert_eq!(ai.who(4).await, "99.0.0");
+        // The client is told once to look at the tools again, and hears no second hello.
+        assert!(ai.told.len() == 1 && ai.told[0]["method"] == "notifications/tools/list_changed", "{:?}", ai.told);
+        assert!(ai.who(5).await == "99.0.0" && ai.told.len() == 1);
+        // Not in the middle of something, which would then never be answered.
+        ai.send(6, "wait").await;
+        ai.update("99.1.0", "99.1.0");
+        ai.send(7, "who").await;
+        for id in [6, 7] {
+            assert_eq!(ai.hears(id).await["result"]["serverInfo"]["version"], "99.0.0");
+        }
+        assert_eq!(ai.who(8).await, "99.1.0");
+        // An update that was undone.
+        ai.update(VERSION, "99.1.0");
+        assert_eq!(ai.who(9).await, "this one");
+        // Noted, but the program in place is not that one yet.
+        ai.told.clear();
+        ai.update("99.2.0", "99.1.0");
+        assert!(ai.who(10).await == "this one" && ai.told.is_empty());
+    }
+
+    #[tokio::test]
+    async fn if_the_new_version_ends_this_one_goes_on() {
+        let mut ai = Ai::open().await;
+        ai.update("99.0.0", "99.0.0");
+        assert_eq!(ai.who(2).await, "99.0.0");
+        ai.send(3, "wait").await;
+        ai.send(4, "end").await;
+        for _ in 0..2 {
+            let line = ai.lines.next_line().await.unwrap().unwrap();
+            assert!(line.contains("-32603"), "{line}");
+        }
+        assert_eq!(ai.who(5).await, "this one");
     }
 
     #[test]
