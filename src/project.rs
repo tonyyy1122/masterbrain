@@ -341,6 +341,17 @@ pub fn scan(dir: &Path, p: &Project, store: &Store) -> Result<Scan> {
     Ok(out)
 }
 
+/// Files that are in git but do not go, only because .gitignore names them. A build
+/// that needs one fails without saying why, so the person is told. Nothing is said
+/// about what the project leaves out on purpose or what was held back.
+pub fn left_out(dir: &Path, p: &Project, scan: &Scan) -> Result<Vec<String>> {
+    let exclude = patterns(&p.exclude)?;
+    let known: std::collections::HashSet<&str> = scan.files.iter().map(|f| f.path.as_str()).chain(scan.held_back.iter().map(String::as_str)).collect();
+    let mut out = crate::git::tracked_but_ignored(dir);
+    out.retain(|f| !known.contains(f.as_str()) && !exclude.is_match(f) && dir.join(f).is_file());
+    Ok(out)
+}
+
 /// Collects the files in a job's folder that match the patterns.
 pub fn collect(dir: &Path, globs: &[String], store: &Store) -> Result<Vec<FileRef>> {
     let set = patterns(globs)?;

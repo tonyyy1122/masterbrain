@@ -1692,10 +1692,11 @@ impl Daemon {
             }
         };
         let store = self.store.clone();
-        let (p, scan) = tokio::task::spawn_blocking(move || {
+        let (p, scan, left_out) = tokio::task::spawn_blocking(move || {
             let p = Project::load_near(&dir, &main)?;
             let scan = project::scan(&dir, &p, &store)?;
-            anyhow::Ok((p, scan))
+            let left_out = project::left_out(&dir, &p, &scan)?;
+            anyhow::Ok((p, scan, left_out))
         })
         .await??;
         let chain = p.chain(tasks, !instruction.is_empty())?;
@@ -1722,7 +1723,7 @@ impl Daemon {
             (p.sent, p.applied, p.order) = (tree, String::new(), Some(order));
             self.set_place(target, Some(p))?;
         }
-        Ok(json!({ "work": work, "jobs": jobs, "needs_approval": needs_approval, "files": total, "files_sent": sent, "held_back": scan.held_back }))
+        Ok(json!({ "work": work, "jobs": jobs, "needs_approval": needs_approval, "files": total, "files_sent": sent, "held_back": scan.held_back, "left_out": left_out }))
     }
 
     /// Brings what a finished develop job wrote into the task's folder, once.

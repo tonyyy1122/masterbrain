@@ -53,6 +53,13 @@ fn slug(title: &str) -> String {
     s.join("-").chars().take(30).collect::<String>().trim_matches('-').to_string()
 }
 
+/// Files that are in git although .gitignore names them. git goes on with those,
+/// while `project::scan` leaves them out. Empty where there is no git.
+pub fn tracked_but_ignored(dir: &Path) -> Vec<String> {
+    let list = git(dir, &["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"]).unwrap_or_default();
+    list.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect()
+}
+
 pub fn is_repo(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok()
 }
@@ -221,6 +228,24 @@ mod tests {
         git(&r, &["add", "-A"]).unwrap();
         git(&r, &["commit", "-m", "first"]).unwrap();
         (d, r)
+    }
+
+    #[test]
+    fn files_in_git_that_do_not_go_are_named() {
+        let (d, r) = repo();
+        for n in ["Log/a.cs", "Log/tmp.cs", "docs/log/b.md", "app.log"] {
+            write(&r, n, "x");
+        }
+        git(&r, &["add", "-A"]).unwrap();
+        // Named only now, so git goes on with them.
+        write(&r, ".gitignore", "[Ll]og/\n*.log\n");
+        write(&r, "Log/new.cs", "never in git");
+        std::fs::remove_file(r.join("Log/tmp.cs")).unwrap();
+        let store = Store::at(d.path().join("store")).unwrap();
+        let left = |p: Project| project::left_out(&r, &p, &project::scan(&r, &p, &store).unwrap()).unwrap();
+        assert_eq!(left(Project { exclude: vec!["docs/".into()], ..Default::default() }), ["Log/a.cs", "app.log"]);
+        assert!(left(Project { exclude: vec!["docs/".into()], include: vec!["Log/".into(), "*.log".into()], ..Default::default() }).is_empty());
+        assert!(project::left_out(d.path(), &Project::default(), &project::Scan::default()).unwrap().is_empty(), "no git there");
     }
 
     #[test]

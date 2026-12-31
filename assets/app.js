@@ -678,7 +678,8 @@ function tasks() {
 
 function sent(r) {
   const held = r.held_back?.length ? T(` 沒有傳送這些像密碼或資料庫的檔案：${r.held_back.slice(0, 5).join("、")}`, ` Not sent, because they look like secrets or databases: ${r.held_back.slice(0, 5).join(", ")}`) : "";
-  return T(`已送出 ${r.files} 個檔案，新傳 ${r.files_sent} 個。`, `Sent: ${r.files} files, ${r.files_sent} of them new.`) + held;
+  const left = r.left_out?.length ? T(` 有 ${r.left_out.length} 個在 git 裡的檔案沒有傳，因為 .gitignore 有列：${r.left_out.slice(0, 5).join("、")}`, ` Not sent although in git, because .gitignore names them (${r.left_out.length}): ${r.left_out.slice(0, 5).join(", ")}`) : "";
+  return T(`已送出 ${r.files} 個檔案，新傳 ${r.files_sent} 個。`, `Sent: ${r.files} files, ${r.files_sent} of them new.`) + held + left;
 }
 
 function vmLine(v) {

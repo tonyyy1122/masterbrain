@@ -13,13 +13,13 @@
 use crate::config::Home;
 use crate::daemon::Ask;
 use crate::files::{Item, Listing, Measured, Moving, size};
-use crate::mcp::{Client, Said, answered, ask, entry, fits, overview, put_to_person, unseen, word};
+use crate::mcp::{Client, NO_ANSWER, Said, answered, ask, entry, fits, overview, put_to_person, unseen, word};
 use crate::project::{Project, check_name};
 use crate::proto::*;
-use crate::t;
+use crate::{redact, t};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 pub fn tools() -> Vec<Value> {
     let text = |d: &str| json!({ "type": "string", "description": d });
@@ -92,12 +92,13 @@ pub fn tools() -> Vec<Value> {
         entry("retry", "Run the jobs of a task that failed or were interrupted again, on the same code.", false, json!({ "id": text("Task id") }), json!(["id"])),
         entry(
             "logs",
-            "The last lines that a task's job wrote, when the errors in status are not enough. Without a job, the one that failed, or else the latest.",
+            "What a task's job wrote, when the errors in status are not enough: its last lines, or with errors_only those from the whole log that tell of something wrong. Without a job, the one that failed, or else the latest.",
             true,
             json!({
                 "id": text("Task id"),
                 "job": text("Name of the job from status"),
                 "lines": { "type": "integer", "minimum": 1, "maximum": 400, "description": "How many, 100 if left out" },
+                "errors_only": flag("true for errors and failed tests from the whole log, the first ones first, without warnings and tests that passed"),
             }),
             json!(["id"]),
         ),
@@ -156,13 +157,13 @@ pub async fn tool(home: &Home, client: &Client, name: &str, args: &Value) -> Res
             let w = o.works.iter().find(|w| w.id == id).with_context(|| format!("no task {id}"))?;
             let waits = o.jobs.iter().any(|j| w.jobs.contains(&j.id) && j.state == State::NeedsApproval);
             ensure!(waits, "nothing in task {id} waits for approval");
-            Ok(answered(&put_to_person(home, client, &json!({ "jobs": w.jobs })).await).into())
+            Ok(answered(&put_to_person(home, client, &json!({ "jobs": w.jobs })).await))
         }
         "retry" => {
             ask(home, &Ask::Host { request: Request::Retry { id: need("id")? } }).await?;
             Ok("Sent again. Use status to follow it.".into())
         }
-        "logs" => logs(home, &need("id")?, &text("job"), args["lines"].as_u64().unwrap_or(100).clamp(1, 400) as usize).await,
+        "logs" => logs(home, &need("id")?, &text("job"), args["lines"].as_u64().unwrap_or(100).clamp(1, 400) as usize, args["errors_only"] == true).await,
         "list_files" => list_files(home, &need("machine")?, &text("path")).await,
         "send_files" => send_files(home, client, &text("from"), &need("to")?, &need("path")?, args["database_backups"] == true).await,
         "transfers" => transfers(home, args["wait_seconds"].as_u64().unwrap_or(0).min(45)).await,
@@ -185,6 +186,7 @@ async fn agreed(client: &Client, lines: &[String]) -> Result<()> {
     match client.put(&text).await {
         Said::Yes => Ok(()),
         Said::No => bail!("The user was asked and did not agree, so nothing was changed. Do not ask again unless they want you to."),
+        Said::NoAnswer => bail!("{NO_ANSWER} Nothing was changed. Tell them what you wanted to change, and ask again when they are back."),
         Said::NotAsked => bail!("The user cannot be asked in this program, so nothing was changed. Ask them to make the change on the masterbrain page."),
     }
 }
@@ -497,7 +499,47 @@ async fn stop_everything(home: &Home, client: &Client, stop: bool) -> Result<Str
     Ok(if stop { "The user agreed. Everything is stopped." } else { "The user agreed. Work can start again." }.into())
 }
 
-async fn logs(home: &Home, id: &str, job: &str, lines: usize) -> Result<String> {
+/// The part of a log that is shown: its last lines, or the first that tell of something wrong.
+struct Part {
+    most: usize,
+    errors: bool,
+    lines: VecDeque<String>,
+    /// Errors that no longer fit.
+    more: usize,
+    seen: HashSet<String>,
+    /// So many lines still belong to the test that failed: what it says about why.
+    about: usize,
+}
+
+impl Part {
+    fn new(most: usize, errors: bool) -> Part {
+        Part { most, errors, lines: VecDeque::new(), more: 0, seen: HashSet::new(), about: 0 }
+    }
+
+    fn take(&mut self, line: &str) {
+        let line = line.trim_end();
+        if !self.errors {
+            self.lines.push_back(line.into());
+            if self.lines.len() > self.most {
+                self.lines.pop_front();
+            }
+            return;
+        }
+        let about = self.about > 0;
+        self.about = if redact::failed_test(line) { 3 } else { self.about.saturating_sub(1) };
+        // MSBuild prints each error twice.
+        if !(about || (redact::wrong(line) && self.seen.insert(line.trim().into()))) {
+            return;
+        }
+        if self.lines.len() < self.most {
+            self.lines.push_back(line.into());
+        } else {
+            self.more += 1;
+        }
+    }
+}
+
+async fn logs(home: &Home, id: &str, job: &str, lines: usize, errors: bool) -> Result<String> {
     let o = overview(home).await?;
     let w = o.works.iter().find(|w| w.id == id).with_context(|| format!("no task {id}"))?;
     let jobs: Vec<&Job> = w.jobs.iter().filter_map(|i| o.jobs.iter().find(|j| j.id == *i)).collect();
@@ -508,7 +550,7 @@ async fn logs(home: &Home, id: &str, job: &str, lines: usize) -> Result<String> 
         jobs.iter().find(|j| j.name == job)
     };
     let j = picked.with_context(|| format!("no such job in task {id}"))?;
-    let (mut offset, mut rest, mut tail) = (0, String::new(), VecDeque::new());
+    let (mut offset, mut rest, mut part) = (0, String::new(), Part::new(lines, errors));
     loop {
         let v = ask(home, &Ask::Host { request: Request::Log { id: j.id.clone(), offset } }).await?;
         let Reply::Log { text, next } = serde_json::from_value(v)? else { bail!("unexpected reply") };
@@ -520,17 +562,21 @@ async fn logs(home: &Home, id: &str, job: &str, lines: usize) -> Result<String> 
         // A line may go on in the next part.
         if let Some(at) = rest.rfind('\n') {
             let open = rest.split_off(at + 1);
-            tail.extend(rest.lines().map(|l| l.trim_end().to_string()));
-            tail.drain(..tail.len().saturating_sub(lines));
+            rest.lines().for_each(|l| part.take(l));
             rest = open;
         }
     }
     if !rest.trim().is_empty() {
-        tail.push_back(rest);
+        part.take(&rest);
     }
     let cut = |l: &String| if l.chars().count() > 500 { l.chars().take(500).chain(['…']).collect() } else { l.clone() };
-    let shown: Vec<String> = tail.iter().skip(tail.len().saturating_sub(lines)).map(cut).collect();
-    Ok(if shown.is_empty() { format!("{} has written nothing", j.name) } else { format!("{}, last {} lines:\n{}", j.name, shown.len(), shown.join("\n")) })
+    let (shown, n) = (part.lines.iter().map(cut).collect::<Vec<_>>().join("\n"), part.lines.len());
+    Ok(match (n, errors) {
+        (0, _) if offset == 0 => format!("{} has written nothing", j.name),
+        (0, _) => format!("{}: no line tells of an error. Leave out errors_only to see the last lines.", j.name),
+        (_, true) => format!("{}, {n} lines about errors{}:\n{shown}", j.name, if part.more > 0 { format!(", and {} more", part.more) } else { String::new() }),
+        (_, false) => format!("{}, last {n} lines:\n{shown}", j.name),
+    })
 }
 
 #[cfg(test)]
@@ -555,6 +601,22 @@ mod tests {
         found(&format!("{yes} → {no}"));
         assert!(lines.iter().all(|l| !l.contains('\n')));
         assert!(set_text(&Set { install: Some("something else".into()), ..Default::default() }, None).is_err());
+    }
+
+    #[test]
+    fn a_log_is_shown_from_its_end_or_by_its_errors() {
+        let part = |most, errors, log: &str| {
+            let mut p = Part::new(most, errors);
+            log.lines().for_each(|l| p.take(l));
+            (p.lines.into_iter().collect::<Vec<_>>(), p.more)
+        };
+        let error = "A.cs(1,2): error CS0246: x [P.csproj]";
+        let log = format!("{error}\nP.csproj : warning NU1900: an error occurred\n  Passed Error_a [1 ms]\n{error}\n  Failed B [2 ms]\n  Error Message:\n   Expected 3\n   but was 4\n  Stack Trace:\nfatal: y\nend\n");
+        assert_eq!(part(2, false, &log), (vec!["fatal: y".into(), "end".into()], 0));
+        let all = [error, "  Failed B [2 ms]", "  Error Message:", "   Expected 3", "   but was 4", "fatal: y"];
+        assert_eq!(part(100, true, &log), (all.map(String::from).to_vec(), 0));
+        assert_eq!(part(2, true, &log), (all[..2].iter().map(|l| l.to_string()).collect(), 4));
+        assert_eq!(part(9, true, "fine\n"), (vec![], 0));
     }
 
     #[test]

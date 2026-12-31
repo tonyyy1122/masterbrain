@@ -91,7 +91,7 @@ The finished program is `target/release/masterbrain` (`masterbrain.exe` on Windo
 - **Graphics cards** have been tried with a stand-in for NVIDIA's program only, not yet with a real render.
 - **VM tests need Windows inside the VM.**
 - **Not signed.** Windows and macOS warn when you first open it.
-- **Updating every computer with one press** starts with 0.4, so the next version is the first that can arrive this way. It has been tested with trial versions, but not yet from the real download page.
+- **Updating every computer with one press** starts with 0.4. Windows computers have been updated this way from the real download page. A Mac has only been tested with trial versions.
 - **Linux** is built and tested automatically, but the installation guide covers only Windows and Mac.
 
 ## Security

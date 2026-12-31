@@ -246,6 +246,9 @@ async fn run(command: Command) -> Result<()> {
             for h in v["held_back"].as_array().into_iter().flatten() {
                 println!("{}", t!("沒有傳（像是密碼或資料庫）：{}", "not sent (looks like a secret or a database): {}", text(h)));
             }
+            for l in v["left_out"].as_array().into_iter().flatten() {
+                println!("{}", t!("沒有傳（在 git 裡，但 .gitignore 有列）：{}", "not sent (in git, but named in .gitignore): {}", text(l)));
+            }
             if v["needs_approval"] == true {
                 println!(
                     "{}",

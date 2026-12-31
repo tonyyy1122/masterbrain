@@ -34,6 +34,9 @@ const WAITING: &str = "WAITING FOR THE USER: these tasks are new or have changed
 /// How long a question stays open for the person.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
 
+/// So that an AI does not take an empty chair for a no.
+pub const NO_ANSWER: &str = "Nobody answered within 10 minutes and the window has closed. That is not a refusal: the user may be away.";
+
 /// The program at the other end of the pipe, such as Claude Code.
 pub struct Client {
     out: mpsc::UnboundedSender<String>,
@@ -41,11 +44,12 @@ pub struct Client {
     asks: AtomicBool,
     asked: AtomicU64,
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    patience: Duration,
 }
 
 impl Client {
     pub fn new(out: mpsc::UnboundedSender<String>) -> Client {
-        Client { out, asks: AtomicBool::new(false), asked: AtomicU64::new(0), waiting: Mutex::default() }
+        Client { out, asks: AtomicBool::new(false), asked: AtomicU64::new(0), waiting: Mutex::default(), patience: PATIENCE }
     }
 
     fn say(&self, message: &Value) {
@@ -86,10 +90,10 @@ impl Client {
         // No fields: the window's own two buttons, to accept or to decline, are the whole answer.
         let form = json!({ "type": "object", "properties": {} });
         self.say(&json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": { "message": message, "requestedSchema": form } }));
-        let Ok(answer) = tokio::time::timeout(PATIENCE, rx).await else {
+        let Ok(answer) = tokio::time::timeout(self.patience, rx).await else {
             self.waiting().remove(&id);
             self.say(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "no answer" } }));
-            return Said::No;
+            return Said::NoAnswer;
         };
         match answer {
             Ok(a) if a["result"]["action"] == "accept" => Said::Yes,
@@ -322,6 +326,8 @@ async fn known(home: &Home, target: &str) -> Result<()> {
 pub enum Said {
     Yes,
     No,
+    /// The window was open for as long as it may be. Nothing goes ahead, as with a no.
+    NoAnswer,
     /// It could not be asked here, so the page is the place for it.
     NotAsked,
 }
@@ -462,19 +468,23 @@ async fn sent(home: &Home, client: &Client, v: &Value) -> String {
     let mut out = sent_text(v);
     if v["needs_approval"] == true {
         out += "\n";
-        out += answered(&put_to_person(home, client, v).await);
+        out += &answered(&put_to_person(home, client, v).await);
     }
     out
 }
 
 /// What the AI is told about a task that was put to the person.
-pub fn answered(said: &Result<Said>) -> &'static str {
+pub fn answered(said: &Result<Said>) -> String {
     match said {
-        Ok(Said::Yes) => "The user has just approved it.",
+        Ok(Said::Yes) => "The user has just approved it.".into(),
         Ok(Said::No) => {
             "The user was asked and did not approve it, so it does not run. Do not send it again to ask once more. They can still approve it on the masterbrain page."
+                .into()
         }
-        Ok(Said::NotAsked) | Err(_) => WAITING,
+        Ok(Said::NoAnswer) => {
+            format!("{NO_ANSWER} It has not run yet. Tell them that it waits: they can approve it on the masterbrain page, or say that they are back, and then use ask_again.")
+        }
+        Ok(Said::NotAsked) | Err(_) => WAITING.into(),
     }
 }
 
@@ -484,6 +494,13 @@ fn sent_text(v: &Value) -> String {
         out += &format!(
             "\nNot sent because they look like secrets or database copies: {}",
             h.iter().filter_map(Value::as_str).take(20).collect::<Vec<_>>().join(", ")
+        );
+    }
+    if let Some(l) = v["left_out"].as_array().filter(|l| !l.is_empty()) {
+        out += &format!(
+            "\nNot sent although they are in git, because .gitignore names them ({}): {}\nIf the build needs them, name them under include in masterbrain.toml, or except them in .gitignore.",
+            l.len(),
+            l.iter().filter_map(Value::as_str).take(20).collect::<Vec<_>>().join(", ")
         );
     }
     out
@@ -497,8 +514,10 @@ pub fn machines_text(o: &Overview, projects: &Value) -> String {
     let mut out = String::new();
     for m in &o.machines {
         let r = &m.resources;
+        let host = if m.name == o.host_name { ", the host" } else { "" };
+        let version = if r.version.is_empty() { String::new() } else { format!(", masterbrain {}", r.version) };
         if !m.online {
-            out += &format!("{}: offline\n", m.name);
+            out += &format!("{}: offline{host}{version}\n", m.name);
             continue;
         }
         let can: Vec<&str> = [(r.grants.build, "build"), (r.grants.test, "test"), (r.grants.vmtest, "vmtest"), (r.grants.develop, "develop")]
@@ -507,7 +526,7 @@ pub fn machines_text(o: &Overview, projects: &Value) -> String {
             .map(|(_, n)| *n)
             .collect();
         out += &format!(
-            "{}: {}, {} free for jobs of {} total (limit {}%), {:.1} of {} cores free, may: {}\n",
+            "{}: {}{host}{version}, {} free for jobs of {} total (limit {}%), {:.1} of {} cores free, may: {}\n",
             m.name,
             crate::ledger::os_name(&r.os),
             gb(m.available_mb),
@@ -640,6 +659,47 @@ mod tests {
         assert!(handle(&home, &client, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await.is_none());
         assert_eq!(handle(&home, &client, r#"{"jsonrpc":"2.0","id":2,"method":"x"}"#).await.unwrap()["error"]["code"], -32601);
         assert_eq!(handle(&home, &client, "{").await.unwrap()["error"]["code"], -32700);
+    }
+
+    #[tokio::test]
+    async fn no_answer_is_neither_a_yes_nor_a_no() {
+        let (out, mut said) = mpsc::unbounded_channel();
+        let mut client = Client::new(out);
+        client.patience = Duration::from_millis(20);
+        client.hear(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": { "elicitation": {} } } }).to_string());
+        assert!(matches!(client.put("may it?").await, Said::NoAnswer));
+        assert!(said.recv().await.unwrap().contains("may it?") && said.recv().await.unwrap().contains("notifications/cancelled"));
+        // A yes that comes after the window has closed counts for nothing.
+        assert!(client.hear(&json!({ "jsonrpc": "2.0", "id": "ask-0", "result": { "action": "accept" } }).to_string()));
+        let told = answered(&Ok(Said::NoAnswer));
+        assert!(told.contains("not a refusal") && told.contains("not run") && !told.contains("did not approve"), "{told}");
+    }
+
+    #[test]
+    fn each_computer_is_listed_with_its_version() {
+        let machine = |name: &str, online: bool, version: &str| MachineView {
+            id: String::new(),
+            name: name.into(),
+            online,
+            last_seen: 0,
+            resources: Resources { version: version.into(), ..Default::default() },
+            limit_mb: 0,
+            available_mb: 0,
+            vms_mb: 0,
+            jobs_mb: 0,
+            free_cpus: 0.0,
+        };
+        let machines = vec![machine("a", true, "0.10.1"), machine("b", false, "0.9.0"), machine("c", false, "")];
+        let text = machines_text(&Overview { host_name: "a".into(), machines, ..Default::default() }, &json!({}));
+        for part in [", the host, masterbrain 0.10.1, ", "b: offline, masterbrain 0.9.0\n", "c: offline\n"] {
+            assert!(text.contains(part), "{part} is missing in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn what_was_not_sent_is_told() {
+        let text = sent_text(&json!({ "work": "w", "files": 2, "files_sent": 1, "held_back": [], "left_out": ["Log/a.cs"] }));
+        assert!(text.contains("(1): Log/a.cs") && !text.contains("secrets"), "{text}");
     }
 
     #[test]

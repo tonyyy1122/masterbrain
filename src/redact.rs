@@ -99,22 +99,42 @@ impl Redactor {
     }
 }
 
+/// A test that did not pass, as the test programs of .NET and Rust write it.
+pub fn failed_test(line: &str) -> bool {
+    let l = line.trim();
+    (["Failed ", "失敗 ", "失败 "].iter().any(|s| l.starts_with(s)) && l.ends_with(']')) || (l.starts_with("test ") && l.ends_with(" ... FAILED"))
+}
+
+/// Whether a line tells of something that went wrong.
+pub fn wrong(line: &str) -> bool {
+    const SIGNS: &[&str] = &["error", "错误", "錯誤", "fatal", "exception", "failed", "失败", "失敗"];
+    let l = line.trim();
+    let lower = l.to_lowercase();
+    let none = l.contains(" 0 error") || l.contains("0 Error(s)") || l.contains("0 个错误") || l.contains("0 個錯誤");
+    // A test that is fine may have a failure in its name, and a warning may speak of an
+    // error, as NuGet's NU1900 does for every project. Both would crowd out the real ones.
+    let fine = ["Passed ", "Skipped ", "已通過 ", "已通过 ", "已跳過 ", "已跳过 "].iter().any(|s| l.starts_with(s)) && l.ends_with(']');
+    let fine = fine || (l.starts_with("test ") && (l.ends_with(" ... ok") || l.ends_with(" ... ignored")));
+    !none && !fine && !lower.contains(": warning") && SIGNS.iter().any(|s| lower.contains(s))
+}
+
 /// The lines worth showing after a failure, instead of the whole log.
 pub fn summary(log: &str) -> Vec<String> {
-    const SIGNS: &[&str] = &["error", "错误", "錯誤", "fatal", "exception", "failed", "失败", "失敗"];
     let mut seen = std::collections::HashSet::new();
-    let quiet = |l: &str| l.contains(" 0 error") || l.contains("0 Error(s)") || l.contains("0 个错误") || l.contains("0 個錯誤");
-    // A warning may speak of an error, as NuGet's NU1900 does for every project, and would crowd out the real one.
-    let warning = |l: &str| l.to_lowercase().contains(": warning");
     let mut found: Vec<&str> = log
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !quiet(l) && !warning(l) && SIGNS.iter().any(|s| l.to_lowercase().contains(s)))
+        .filter(|l| wrong(l))
         // MSBuild prints each error twice: as it happens, and again in the summary.
         .filter(|l| seen.insert(l.to_string()))
         .collect();
-    // What a compiler calls an error comes first. The sort keeps the rest in the order of the log.
-    found.sort_by_key(|l| !l.to_lowercase().contains(": error"));
+    // First what a compiler calls an error, then the names of the tests that failed.
+    // The sort keeps the rest in the order of the log.
+    found.sort_by_key(|l| match l.to_lowercase().contains(": error") {
+        true => 0,
+        false if failed_test(l) => 1,
+        false => 2,
+    });
     let mut out: Vec<String> = found.into_iter().take(20).map(|l| l.chars().take(400).collect()).collect();
     if out.is_empty() {
         let tail: Vec<&str> = log.lines().rev().filter(|l| !l.trim().is_empty()).take(10).collect();
@@ -168,5 +188,20 @@ mod tests {
         assert_eq!(got[0], "A.cs(116,38): error CS0246: 找不到類型或命名空間名稱 'ICopied' [P.csproj]");
         assert_eq!(got[1], "step 0 failed, trying again");
         assert!(!got.iter().any(|l| l.contains("warning")), "{got:?}");
+    }
+
+    #[test]
+    fn the_tests_that_failed_are_named_first() {
+        let mut log = String::new();
+        for i in 0..30 {
+            log += &format!("  已跳過 存檔失敗後重按_{i} [1 ms]\n  已通過 解析Error40訊息_{i} [< 1 ms]\n");
+            log += &format!("  Passed Failed_logins_are_counted_{i} [1 ms]\ntest a_failed_start_{i} ... ok\n");
+        }
+        log += "  失敗 訂單表頭_不超出 (\"ERP\",True) [462 ms]\n  錯誤訊息:\n   Assert.AreEqual 失敗。 預期: <0>。實際: <2>。\n";
+        log += "  Failed Adds_up [8 ms]\n  Error Message:\n   Assert.Equal() Failure\ntest adds_up ... FAILED\n";
+        let got = summary(&log);
+        assert_eq!(got[..3], ["失敗 訂單表頭_不超出 (\"ERP\",True) [462 ms]", "Failed Adds_up [8 ms]", "test adds_up ... FAILED"]);
+        assert_eq!(got[3..], ["錯誤訊息:", "Assert.AreEqual 失敗。 預期: <0>。實際: <2>。", "Error Message:"]);
+        assert!(!failed_test("Failed to load the page") && wrong("Failed to load the page"));
     }
 }
