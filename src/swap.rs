@@ -373,6 +373,16 @@ fn start_with(home: &Home, words: &[&str]) -> Result<std::process::Child> {
     Ok(c.spawn()?)
 }
 
+/// The copy that runs, to answer an AI client in place of an older one.
+pub fn start_to_talk(home: &Home) -> Result<tokio::process::Child> {
+    // Otherwise it would hold on to the client's own pipes.
+    #[cfg(windows)]
+    keep_own_output();
+    let mut c = tokio::process::Command::from(crate::sys::quiet(current(home)));
+    c.arg("mcp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    Ok(c.spawn()?)
+}
+
 /// Windows gives a new program every handle that may be passed on, also the output
 /// of this one. Whoever reads that would then wait for as long as the new one runs.
 #[cfg(windows)]

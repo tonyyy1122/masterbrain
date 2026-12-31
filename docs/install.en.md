@@ -207,6 +207,7 @@ Before relying on it for daily work, run your own: `iroh-relay`, from the iroh p
 - **To keep a computer as it is,** untick **Change to a new version here once I agree to it on a control computer** on its own page.
 - **On a Mac,** the system may ask again to find devices on local networks; press **Allow**. If nobody is there, it goes over the relay until then.
 - **The file you first downloaded** does not bring the old version back when you open it.
+- **Claude can stay open.** The next time it uses masterbrain after an update, it changes to the new version by itself. When you update from 0.10.1 or earlier, connect it again once: in Claude Code, choose masterbrain and then Reconnect under `/mcp`; close and open any other program.
 
 0.4 itself still has to be put on every computer by hand.
 

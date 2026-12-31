@@ -269,6 +269,17 @@ try {
       return said.split("\n").some((l) => l.includes(`"id":${id}`) && l.includes("laptop"));
     });
   };
+  // It keeps up with updates by itself. Asking for something is what makes it look.
+  const speaks = async (nth, version) => {
+    let id = nth * 1000 + 500;
+    await until(`the AI tool to be ${version}`, async () => {
+      for (const method of ["ping", "initialize"]) tool.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params: { capabilities: {} } }) + "\n");
+      await sleep(2500);
+      return said.split("\n").some((l) => l.includes(`"id":${id}`) && l.includes(`"version":"${version}"`));
+    }, 100);
+    console.log(`-- the AI tool that was open all along is ${version}`);
+  };
+  await speaks(1, "0.4.0");
   await asks(1);
 
   const began = Date.now();
@@ -278,6 +289,8 @@ try {
   console.log(`   after ${Math.round((Date.now() - began) / 1000)} s`);
 
   await asks(2);
+  await speaks(2, "0.4.1");
+  if (!said.includes("notifications/tools/list_changed")) throw new Error("the AI tool did not say that its tools may have changed");
   if (page) {
     await page.sees("Open masterbrain again");
     if (page.wrong.length) throw new Error("the page reported: " + page.wrong.join("; "));
@@ -309,6 +322,7 @@ try {
   console.log("-- 0.4.3 starts but never connects: everyone went back to 0.4.1");
 
   await asks(3);
+  await speaks(3, "0.4.1");
   tool.kill();
 
   // Its page is gone each time the laptop tries 0.4.3 again, so nobody signs there before
