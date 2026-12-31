@@ -386,7 +386,7 @@ pub fn word(s: &str) -> String {
 fn approval_text(a: &Approval) -> String {
     let words = |l: &[String]| l.iter().map(|s| word(s)).collect::<Vec<_>>().join(" ");
     let copies = |l: &[Copy]| l.iter().map(|Copy { from, to }| format!("{} → {}", word(from), word(to))).collect::<Vec<_>>().join(", ");
-    let Task { kind, needs, steps, outputs, timeout_minutes, vm, develop } = &a.task;
+    let Task { kind, needs, steps, outputs, reuse, timeout_minutes, vm, develop } = &a.task;
     let kind = match kind {
         Kind::Build => t!("編譯", "build"),
         Kind::Test => t!("測試", "test"),
@@ -455,6 +455,9 @@ fn approval_text(a: &Approval) -> String {
     }
     if !outputs.is_empty() {
         out.push(t!("帶回：{}", "Brings back: {}", words(outputs)));
+    }
+    if !reuse.is_empty() {
+        out.push(t!("沿用上次留下的：{}", "Uses again what the last run left in: {}", words(reuse)));
     }
     out.push(t!("最多 {} 分鐘", "At most {} minutes", if *timeout_minutes == 0 { 60 } else { *timeout_minutes }));
     out.push(t!(
@@ -720,13 +723,14 @@ mod tests {
             "needs": { "os": "windows", "memory_mb": 3072, "cpus": 7, "disk_mb": 5120, "gpu_mb": 9216, "tools": ["tool-a"], "machine": "machine-a" },
             "steps": [{ "name": "step a\n[fake]", "run": ["program-a", "two words", ""], "dir": "dir-a", "env": { "KEY_A": "value-a" } }],
             "outputs": ["output-a"],
+            "reuse": ["reuse-a"],
             "timeout_minutes": 43,
             "vm": { "name": "vm-a", "copy_in": [{ "from": "from-a", "to": "to-a" }], "copy_out": [{ "from": "from-b", "to": "to-b" }], "screenshot": true, "interactive": true },
             "develop": { "max_turns": 37, "max_budget_usd": 2.5, "model": "model-a" },
         });
         let text = approval_text(&Approval { key: "k".into(), project: "project-a".into(), name: "name-a".into(), task: serde_json::from_value(task).unwrap(), approved: 0 });
         for part in [
-            "project-a", "name-a", "windows", "3.0 GB", "7", "5.0 GB", "9.0 GB", "tool-a", "machine-a", "program-a \"two words\" \"\"", "dir-a", "KEY_A=value-a", "output-a",
+            "project-a", "name-a", "windows", "3.0 GB", "7", "5.0 GB", "9.0 GB", "tool-a", "machine-a", "program-a \"two words\" \"\"", "dir-a", "KEY_A=value-a", "output-a", "reuse-a",
             "43", "vm-a", "from-a → to-a", "from-b → to-b", "37", "2.5", "model-a",
         ] {
             assert!(text.contains(part), "{part} is missing in:\n{text}");

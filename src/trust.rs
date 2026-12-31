@@ -377,7 +377,7 @@ mod tests {
         let needs = Needs { memory_mb: 1, ..Default::default() };
         ChainItem {
             name: "build".into(),
-            task: Task { kind: Kind::Build, needs, steps: vec![run], outputs: vec![], timeout_minutes: 0, vm: None, develop: None },
+            task: Task { kind: Kind::Build, needs, steps: vec![run], outputs: vec![], reuse: vec![], timeout_minutes: 0, vm: None, develop: None },
         }
     }
     fn file(path: &str, c: char) -> FileRef {

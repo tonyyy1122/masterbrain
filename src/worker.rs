@@ -8,6 +8,7 @@ use crate::net::Link;
 use crate::project::{self, Project};
 use crate::proto::*;
 use crate::redact::{Redactor, summary};
+use crate::reuse::{Place, Shelf};
 use crate::runner::{self, End, Gauge};
 use crate::sys::{ClaudeCode, Sampler};
 use crate::trust::Trust;
@@ -16,7 +17,7 @@ use crate::vmware::{self, Survey};
 use crate::{develop, t};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,6 +53,7 @@ pub struct Worker {
     files: Arc<Files>,
     home: Home,
     store: Store,
+    kept: Shelf,
     active: Mutex<HashMap<String, Running>>,
     /// Takes no new work, because a new version is about to take over. Changed
     /// only while `active` is held.
@@ -86,6 +88,7 @@ impl Worker {
             trust,
             updates,
             files,
+            kept: Default::default(),
             active: Default::default(),
             resting: Default::default(),
             setting: Default::default(),
@@ -166,7 +169,16 @@ impl Worker {
         crate::install::clean(&self.home);
         let _ = self.store.prune(Duration::from_secs(14 * 24 * 3600));
         let mut last_ok = Instant::now();
+        let mut tidied: Option<Instant> = None;
         loop {
+            if tidied.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+                tidied = Some(Instant::now());
+                let me = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    let work = me.home.work_dir(&me.home.load().unwrap_or_default());
+                    me.kept.tidy(&work, || crate::sys::disk_free(&work));
+                });
+            }
             let me = self.clone();
             if let Ok(Ok(resources)) = tokio::task::spawn_blocking(move || me.check()).await {
                 let active: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
@@ -293,7 +305,7 @@ impl Worker {
         log.done.send_replace(true);
         let _ = tokio::time::timeout(Duration::from_secs(60), sender).await;
 
-        let gone = dir.clone();
+        let (gone, kept, work) = (dir.clone(), self.kept.clone(), self.home.work_dir(&config));
         let _ = tokio::task::spawn_blocking(move || {
             // Windows may hold on to files for a moment after a program ends.
             for _ in 0..5 {
@@ -302,6 +314,8 @@ impl Worker {
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
+            // Also the folder that this job had, if it did not go well.
+            kept.tidy(&work, || crate::sys::disk_free(&work));
         })
         .await;
 
@@ -315,7 +329,7 @@ impl Worker {
         };
         f.cancelled |= *cancel.borrow();
         if !f.ok && !f.cancelled && f.summary.is_empty() {
-            f.summary = summary(&log.text());
+            f.summary = summary(&log.last_try());
         }
         {
             let r = log.redact.lock().unwrap();
@@ -364,10 +378,13 @@ impl Worker {
         project::check_task(&item.name, &item.task)?;
         let Reply::Source { files, results } = self.link.call(&Request::Source { id: a.id.clone() }).await? else { bail!("unexpected reply") };
         let files = rules.files_for(&a.order, &order, a.index, files, &results, &me.id)?;
+        // What counts for a merge is always built from scratch.
+        let reuse = !item.task.reuse.is_empty() && !order.full;
+        // Only for the same task, from the same machine.
+        let key = crate::trust::sha(serde_json::to_vec(&(&a.order.by, &order.project, &item.name, &item.task))?);
         let a = &Checked { id: a.id.clone(), task: item.task.clone(), vm: a.vm.clone(), gpu: a.gpu.clone(), instruction: order.instruction.clone() };
 
         ensure!(crate::disks::ready(config, &self.home.work_dir(config)), t!("放工作的硬碟不見了：{}", "the disk for work is gone: {}", config.work_dir));
-        std::fs::create_dir_all(dir)?;
         let mut tries = 0;
         while let Err(e) =
             self.link.download(&self.store, files.iter().map(|f| f.hash.clone()).collect(), |hashes| Request::GetSource { id: a.id.clone(), hashes }).await
@@ -376,18 +393,57 @@ impl Worker {
             ensure!(tries < 5 && !*cancel.borrow(), "{e:#}");
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
-        self.store.lay_out(&files, dir)?;
         log.say(t!("收到 {} 個檔案", "got {} files", files.len()));
+        if reuse && let Some(place) = self.place(a, key, &files, self.home.work_dir(config), log).await {
+            return self.run_on(a, place, log, cancel).await;
+        }
+        std::fs::create_dir_all(dir)?;
+        self.store.lay_out(&files, dir)?;
         match a.task.kind {
-            Kind::Build | Kind::Test => self.run_steps(a, dir, log, cancel).await,
+            Kind::Build | Kind::Test => self.run_steps(a, dir, log, cancel, Instant::now() + limit(&a.task)).await,
             Kind::VmTest => self.run_in_vm(a, config, dir, log, cancel, keep).await,
             Kind::Develop => self.run_session(a, dir, &files, log, cancel).await,
         }
     }
 
-    async fn run_steps(&self, a: &Checked, dir: &Path, log: &Arc<JobLog>, cancel: watch::Receiver<bool>) -> Result<Finish> {
-        let tools = self.latest().tools;
+    /// A folder with what the last job of this task left. None if it has to do without.
+    async fn place(&self, a: &Checked, key: String, files: &[FileRef], work: PathBuf, log: &JobLog) -> Option<Place> {
+        let (kept, store, files, reuse) = (self.kept.clone(), self.store.clone(), files.to_vec(), a.task.reuse.clone());
+        let got = tokio::task::spawn_blocking(move || kept.take(&work, &key, files, &reuse, &store)).await;
+        let (place, said) = match got.map_err(anyhow::Error::from).flatten() {
+            Ok(Some(p)) => {
+                let said = match &p.scratch {
+                    None => t!("沿用上次的結果，有 {} 個檔案不一樣", "going on from the last results; {} files are different", p.changed),
+                    Some(why) => t!("從頭編譯：{}", "building from scratch: {}", why),
+                };
+                (Some(p), said)
+            }
+            Ok(None) => (None, t!("從頭編譯：上次的結果正由別的工作使用", "building from scratch: other jobs are using the earlier results")),
+            Err(e) => (None, t!("從頭編譯：{}", "building from scratch: {}", format!("{e:#}"))),
+        };
+        log.say(said);
+        place
+    }
+
+    async fn run_on(&self, a: &Checked, mut place: Place, log: &Arc<JobLog>, cancel: watch::Receiver<bool>) -> Result<Finish> {
         let deadline = Instant::now() + limit(&a.task);
+        let mut f = self.run_steps(a, &place.dir, log, cancel.clone(), deadline).await?;
+        if !f.ok && !f.cancelled && place.scratch.is_none() {
+            // Nobody should have to wonder whether the code is wrong or something old was in the way.
+            log.say(t!("沿用上次的結果時失敗，從頭再做一次", "that failed on top of the last results, so it is done once more from scratch"));
+            log.try_again();
+            let store = self.store.clone();
+            place = tokio::task::spawn_blocking(move || place.start_over(&store).map(|()| place)).await??;
+            f = self.run_steps(a, &place.dir, log, cancel, deadline).await?;
+        }
+        if f.ok && let Err(e) = tokio::task::spawn_blocking(move || place.done()).await? {
+            eprintln!("keeping results: {e:#}");
+        }
+        Ok(f)
+    }
+
+    async fn run_steps(&self, a: &Checked, dir: &Path, log: &Arc<JobLog>, cancel: watch::Receiver<bool>, deadline: Instant) -> Result<Finish> {
+        let tools = self.latest().tools;
         for (i, s) in a.task.steps.iter().enumerate() {
             log.step(s.name.clone(), i as u32 + 1, a.task.steps.len() as u32);
             log.say(format!("> {}", s.run.join(" ")));
@@ -562,6 +618,8 @@ fn limit(t: &Task) -> Duration {
 struct JobLog {
     id: String,
     all: Mutex<String>,
+    /// Where the last try begins.
+    from: std::sync::atomic::AtomicUsize,
     at: Mutex<(String, u32, u32)>,
     kept: watch::Sender<bool>,
     done: watch::Sender<bool>,
@@ -574,6 +632,7 @@ impl JobLog {
         JobLog {
             id,
             all: Default::default(),
+            from: Default::default(),
             at: Mutex::new((t!("準備檔案", "getting files"), 0, 0)),
             kept: watch::channel(false).0,
             done: watch::channel(false).0,
@@ -607,6 +666,14 @@ impl JobLog {
 
     fn text(&self) -> String {
         self.all.lock().unwrap().clone()
+    }
+
+    fn try_again(&self) {
+        self.from.store(self.all.lock().unwrap().len(), Ordering::Relaxed);
+    }
+
+    fn last_try(&self) -> String {
+        self.all.lock().unwrap()[self.from.load(Ordering::Relaxed)..].to_string()
     }
 
     async fn send_loop(self: Arc<Self>, link: Link) {

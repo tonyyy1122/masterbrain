@@ -450,6 +450,7 @@ function taskText(t) {
   // Everything that is approved is shown, not only the commands.
   const copies = (l) => l.map((c) => `${c.from} → ${c.to}`);
   if (t.outputs?.length) out.push(dim(T("帶回：", "Brings back: ") + list(t.outputs)));
+  if (t.reuse?.length) out.push(dim(T("沿用上次留下的：", "Uses again what the last run left in: ") + list(t.reuse)));
   if (t.vm?.copy_in?.length) out.push(dim(T("放進虛擬機：", "Into the VM: ") + list(copies(t.vm.copy_in))));
   if (t.vm?.copy_out?.length) out.push(dim(T("從虛擬機取出：", "Out of the VM: ") + list(copies(t.vm.copy_out))));
   if (t.vm?.screenshot) out.push(dim(T("結束時截圖", "Takes a picture at the end")));
@@ -473,7 +474,7 @@ function leaves(v, at = "", out = new Map()) {
 
 const FIELD = {
   kind: ["種類", "Kind"], "needs.os": ["系統", "System"], "needs.memory_mb": ["記憶體（MB）", "Memory (MB)"], "needs.cpus": ["核心", "Cores"], "needs.disk_mb": ["硬碟（MB）", "Disk (MB)"], "needs.gpu_mb": ["顯示記憶體（MB）", "Graphics memory (MB)"],
-  "needs.tools": ["工具", "Tools"], "needs.machine": ["只在這台", "Only on"], outputs: ["帶回", "Brings back"], timeout_minutes: ["最多幾分鐘", "At most, minutes"],
+  "needs.tools": ["工具", "Tools"], "needs.machine": ["只在這台", "Only on"], outputs: ["帶回", "Brings back"], reuse: ["沿用上次留下的", "Uses again"], timeout_minutes: ["最多幾分鐘", "At most, minutes"],
 };
 const PART = { name: ["名稱", "name"], run: ["命令", "command"], dir: ["資料夾", "folder"] };
 function fieldName(at) {
@@ -951,7 +952,7 @@ function disks() {
   const several = all.filter((d) => !d.no).length > 1;
   return el("div", { class: "card" },
     el("h3", {}, T("硬碟", "Disks")),
-    dim(several ? T("選一顆放工作。編譯和測試時的檔案會放在那裡，做完就刪掉。", "Choose the one for work. The files of builds and tests go there, and are deleted afterwards.") : T("編譯和測試時的檔案會放在這裡，做完就刪掉。", "The files of builds and tests go here, and are deleted afterwards.")),
+    dim(several ? T("選一顆放工作。編譯和測試時的檔案會放在那裡，做完就刪掉，只留下任務設定要沿用的。", "Choose the one for work. The files of builds and tests go there, and are deleted afterwards, except what a task is set to use again.") : T("編譯和測試時的檔案會放在這裡，做完就刪掉，只留下任務設定要沿用的。", "The files of builds and tests go here, and are deleted afterwards, except what a task is set to use again.")),
     !all.some((d) => d.work) && el("div", { class: "red" }, T(`放工作的硬碟不見了（${S.work_dir}），所以這台不接工作。接回來，或選另一顆。`, `The disk for work is gone (${S.work_dir}), so this computer takes no work. Connect it again, or choose another.`)),
     all.map((d) => {
       const i = el("input", { type: "radio", name: "work-disk", checked: d.work, disabled: !!d.no || !several && d.work });

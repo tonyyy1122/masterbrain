@@ -29,6 +29,7 @@ mod proto;
 mod redact;
 mod release;
 mod remote;
+mod reuse;
 mod runner;
 mod secret;
 mod swap;

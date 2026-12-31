@@ -202,8 +202,13 @@ pub fn clean(home: &Home) {
     let Ok(config) = home.load() else { return };
     let mut all: Vec<PathBuf> = vec![home.path("work")];
     all.extend(std::iter::once(&config.work_dir).chain(&config.old_work_dirs).filter(|d| !d.is_empty()).map(PathBuf::from));
+    let now = home.work_dir(&config);
     for d in all {
         let _ = std::fs::remove_dir_all(d.join("jobs"));
+        // What is kept for later jobs stays only where those will be.
+        if d != now {
+            crate::reuse::clear(&d);
+        }
     }
     if config.old_work_dirs.is_empty() {
         return;

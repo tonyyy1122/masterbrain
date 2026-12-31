@@ -61,6 +61,13 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
+/// The hash of what is in a file, as in a FileRef.
+pub fn hash_file(path: &Path) -> Result<String> {
+    let mut h = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
+    Ok(hex(&h.finalize()))
+}
+
 /// Identifies a whole set of files, whatever order it is in.
 pub fn tree_hash(files: &[FileRef]) -> String {
     let mut lines: Vec<String> = files.iter().map(|f| format!("{}\0{}\n", f.path, f.hash)).collect();

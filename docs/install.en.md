@@ -77,7 +77,7 @@ On the control computer, under **Computers**, choose each one on the left and ti
 
 To let Claude Code edit code on a computer, it has to be installed and signed in there. masterbrain looks for your own and otherwise uses the one that comes with Claude Desktop. If something is missing, the page says what to do.
 
-With several disks, choose the one for work under **Computers**. The files of builds and tests go there, where only your account can read them, and are deleted afterwards. When you change it, running work finishes where it is. Files that were received are also kept for 14 days in masterbrain's own folder, so that they need not be sent again.
+With several disks, choose the one for work under **Computers**. The files of builds and tests go there, where only your account can read them, and are deleted afterwards, except what a task is set to [use again](#building-only-what-has-changed). When you change it, running work finishes where it is. Files that were received are also kept for 14 days in masterbrain's own folder, so that they need not be sent again.
 
 For tests in a VM, go to that computer's own page, choose it under **Computers** and press **Mark for testing** next to a VM. Testing reverts it to the snapshot and loses everything since, so never pick a VM you work in.
 
@@ -122,6 +122,27 @@ steps = [
 - **Blender** is found where its installer puts it. Another program can be given by its full path.
 - **Only jobs that ask for a card are counted.** A program could use one without `gpu_mb`; masterbrain does not prevent that.
 - **The host and the computer with the card** both need 0.8.
+
+### Building only what has changed
+
+Normally everything is built from scratch each time. For a large project, a task can name folders in `reuse` that stay until the next time, so that only what has changed is built again:
+
+```toml
+[tasks.quick]
+kind = "test"
+needs = { memory_mb = 4096, cpus = 4, os = "windows" }
+reuse = ["bin", "obj"]
+steps = [
+  { name = "test", run = ["dotnet", "test", "Demo.sln"] },
+]
+```
+
+- **Nothing else stays.** Every other file is first put back to what was sent this time.
+- **It builds from scratch by itself** when a file was removed or renamed, when a project file or package settings changed, when the last job did not go well, and when the last build from scratch was more than a day ago. The log says why.
+- **A failure is tried once more.** What fails on top of earlier results is done again from scratch at once, and only that counts. A real mistake therefore takes longer to come back.
+- **Before a merge it is always from scratch.** Nothing is used again when all tasks in `flow` run together. To be quick, run a task on its own that is not in `flow`.
+- **It takes up disk space.** Up to 2 copies stay for each task, and 6 on one computer. They go when nobody has used them for a week, or when the disk has less than 20 GB left.
+- **Versions:** update the computer that sends the work, the host and the one that does it to a version with this before you add `reuse`.
 
 ## 6. Connect Claude
 

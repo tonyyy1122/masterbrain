@@ -112,7 +112,7 @@ fn check_text(name: &str, t: &Task) -> Result<()> {
     let steps = t.steps.iter().flat_map(|s| [&s.name, &s.dir].into_iter().chain(&s.run).chain(s.env.keys()).chain(s.env.values()));
     let copies = t.vm.iter().flat_map(|v| v.copy_in.iter().chain(&v.copy_out).flat_map(|c| [&c.from, &c.to]).chain([&v.name]));
     let model = t.develop.iter().map(|d| &d.model);
-    for s in steps.chain(copies).chain(model).chain(&t.outputs).chain(&t.needs.tools).chain([&t.needs.machine]) {
+    for s in steps.chain(copies).chain(model).chain(&t.outputs).chain(&t.reuse).chain(&t.needs.tools).chain([&t.needs.machine]) {
         ensure!(plain(s), t!("{}：裡面有看不見的字元：{:?}", "{}: there are invisible characters in {:?}", name, s));
     }
     for s in &t.steps {
@@ -163,6 +163,15 @@ pub fn check_task(name: &str, t: &Task) -> Result<()> {
         t.needs.gpu_mb == 0 || matches!(t.kind, Kind::Build | Kind::Test),
         t!("{}：只有 build 和 test 能用顯示卡（needs.gpu_mb）", "{}: only a build or a test may use a graphics card (needs.gpu_mb)", name)
     );
+    ensure!(
+        t.reuse.is_empty() || matches!(t.kind, Kind::Build | Kind::Test),
+        t!("{}：只有 build 和 test 能沿用上次的結果（reuse）", "{}: only a build or a test may use earlier results again (reuse)", name)
+    );
+    ensure!(
+        t.reuse.iter().all(|r| r.chars().any(char::is_alphanumeric)),
+        t!("{}：reuse 要寫資料夾的名稱，例如 bin 和 obj", "{}: reuse takes the names of folders, such as bin and obj", name)
+    );
+    patterns(&t.reuse)?;
     patterns(&t.outputs)?;
     check_text(name, t)
 }
@@ -230,6 +239,7 @@ impl Project {
                     needs: Needs { memory_mb: d.memory_mb.max(1024), cpus: 1, tools: vec!["claude".into()], machine: d.machine.clone(), ..Default::default() },
                     steps: vec![],
                     outputs: vec![],
+                    reuse: vec![],
                     timeout_minutes: 60,
                     vm: None,
                     develop: Some(DevelopOptions {
@@ -433,6 +443,7 @@ mod tests {
             needs: Needs { memory_mb: 1, ..Default::default() },
             steps: vec![s],
             outputs: vec![],
+            reuse: vec![],
             timeout_minutes: 0,
             vm: None,
             develop: None,
@@ -444,6 +455,9 @@ mod tests {
             env: [(k.to_string(), v.to_string())].into(),
         };
         let ok = |kind, s| check_task("t", &task(kind, s)).is_ok();
+        let again = |kind, folder: &str| check_task("t", &Task { reuse: vec![folder.into()], ..task(kind, step("a", "", "A", "")) }).is_ok();
+        assert!(again(Kind::Build, "bin") && again(Kind::Test, "src/x/obj"));
+        assert!(!again(Kind::VmTest, "bin") && !again(Kind::Build, "**") && !again(Kind::Build, "") && !again(Kind::Build, "bi\u{200b}n"));
         assert!(ok(Kind::Build, step("編譯 a\nb", "src", "A_B", "x y")));
         for s in
             [step("a\u{202e}b", "", "A", ""), step("a\u{200b}", "", "A", ""), step("a\u{1b}[2K", "", "A", ""), step("a", "", "A=B", ""), step("a", "", "", "x")]
