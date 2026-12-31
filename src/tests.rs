@@ -2233,6 +2233,97 @@ esac
     assert_eq!(std::fs::read_to_string(d.join("calls")).unwrap().matches("revertToSnapshot").count(), before);
 }
 
+/// Results that are used again: only when that is safe, and never what else was left.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_goes_on_from_the_last_one_only_when_that_is_safe() {
+    let host = Node::host(&lan()).await;
+    host.grant(|g| g.build = true).await;
+    // Counts the builds that its folder has seen, and cannot stand a third.
+    let script = "test ! -e left || exit 9; touch left; mkdir -p obj out; echo x >> obj/n; grep -c x obj/n > out/n; ! grep -q bad in.txt && test $(cat out/n) -lt 3";
+    let toml = |flow: &str| build(script).replace("flow = ['build']", flow).replace("outputs = ['out/**']", "outputs = ['out/**']\nreuse = ['obj']");
+    let dir = host.project(&toml("flow = []"));
+    write(&dir, "extra.txt", "1");
+    let go = async |tasks: &[&str], ok: bool| {
+        let v = host.ask(Ask::Run { target: dir.to_str().unwrap().into(), tasks: tasks.iter().map(|t| t.to_string()).collect(), keep_vm: false }).await.unwrap();
+        host.approve_all().await;
+        let work = id(&v);
+        let (_, jobs) = host.wait(&work, "the end", |_, j| j[0].state.done()).await;
+        assert_eq!(jobs[0].state == State::Succeeded, ok, "{}", host.log(&jobs[0].id).await);
+        if !ok {
+            return 0;
+        }
+        let out = host.ask(Ask::Fetch { id: work, to: String::new() }).await.unwrap();
+        std::fs::read_to_string(PathBuf::from(out["folder"].as_str().unwrap()).join("out/n")).unwrap().trim().parse::<u32>().unwrap()
+    };
+    assert_eq!(go(&["build"], true).await, 1);
+    write(&dir, "in.txt", "changed");
+    assert_eq!(go(&["build"], true).await, 2, "it goes on from the last one");
+    assert_eq!(go(&["build"], true).await, 1, "what fails that way is done again from scratch");
+    std::fs::remove_file(dir.join("extra.txt")).unwrap();
+    assert_eq!(go(&["build"], true).await, 1, "a file is gone");
+    write(&dir, "in.txt", "bad");
+    go(&["build"], false).await;
+    write(&dir, "in.txt", "good again");
+    assert_eq!(go(&["build"], true).await, 1, "the last one failed");
+    // With all that a merge needs, nothing old may help.
+    host.project(&toml("flow = ['build']"));
+    assert_eq!(go(&[], true).await, 1);
+    assert_eq!(std::fs::read_dir(host.d.home.path("work").join("jobs")).unwrap().count(), 0);
+}
+
+/// Goes on from earlier results with the real compiler, which decides by the time of
+/// each file what to build again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_build_that_goes_on_is_never_out_of_date() {
+    if crate::sys::which("dotnet").is_none() {
+        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "this runner should have it");
+        eprintln!("skipped: no dotnet here");
+        return;
+    }
+    let host = Node::host(&lan()).await;
+    host.grant(|g| g.build = true).await;
+    let dir = host.dir.path().join("Hello");
+    for (f, t) in [
+        ("Hello.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"),
+        ("nuget.config", "<configuration><packageSources><clear/></packageSources></configuration>"),
+        ("Program.cs", "System.Console.WriteLine(\"says \" + Part.Text);"),
+        (
+            "masterbrain.toml",
+            "project = 'hello'\n[tasks.build]\nkind = 'build'\nneeds = { memory_mb = 512 }\nreuse = ['bin', 'obj']\nsteps = [\n  { name = 'build', run = ['dotnet', 'build', 'Hello.csproj', '-c', 'Release'] },\n  { name = 'run', run = ['dotnet', 'bin/Release/net8.0/Hello.dll'], env = { DOTNET_ROLL_FORWARD = 'Major' } },\n]\n",
+        ),
+    ] {
+        write(&dir, f, t);
+    }
+    let go = async || {
+        let v = host.ask(Ask::Run { target: dir.to_str().unwrap().into(), tasks: vec!["build".into()], keep_vm: false }).await.unwrap();
+        host.approve_all().await;
+        let work = id(&v);
+        for _ in 0..400 {
+            let o = host.view().await;
+            if let Some(j) = o.jobs.iter().find(|j| j.work == work && j.state.done()) {
+                return (j.state == State::Succeeded, host.log(&j.id).await);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        panic!("the build did not end");
+    };
+    let part = |text: &str| write(&dir, "Part.cs", &format!("static class Part {{ public const string Text = \"{text}\"; }}"));
+    // The second time "one" comes, its file is older than what "two" was built into.
+    for (n, text) in ["one", "two", "one"].into_iter().enumerate() {
+        part(text);
+        let (ok, log) = go().await;
+        assert!(ok && log.contains(&format!("says {text}")), "{n}:\n{log}");
+        let kept = log.contains("going on from the last results") || log.contains("沿用上次的結果，有");
+        assert_eq!(kept, n > 0, "{log}");
+    }
+    // Without its file the class is gone too, whatever is left in obj.
+    std::fs::remove_file(dir.join("Part.cs")).unwrap();
+    let (ok, log) = go().await;
+    assert!(!ok && log.contains("error CS"), "{log}");
+    assert!(log.contains("building from scratch: Part.cs") || log.contains("從頭編譯：Part.cs"), "{log}");
+}
+
 /// Builds a real project in the old format with Visual Studio's MSBuild, and
 /// checks that the job object holds on to what MSBuild starts.
 #[cfg(windows)]

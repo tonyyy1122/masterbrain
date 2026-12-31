@@ -330,6 +330,7 @@ mod tests {
             needs: Needs { memory_mb: gb * 1024, cpus: 2, ..Default::default() },
             steps: vec![],
             outputs: vec![],
+            reuse: vec![],
             timeout_minutes: 0,
             vm: None,
             develop: None,

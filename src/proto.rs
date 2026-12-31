@@ -138,6 +138,10 @@ pub struct Task {
     /// Files to bring back, as patterns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<String>,
+    /// Folders to find again as the last job left them, as patterns, such as bin and obj.
+    /// Left out when not set, so that tasks approved before stay approved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reuse: Vec<String>,
     #[serde(default)]
     pub timeout_minutes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
